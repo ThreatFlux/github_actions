@@ -24,9 +24,9 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   RUSTUP_MAX_RETRIES: 10
-  RUST_STABLE_VERSION: 1.100.0
+  RUST_STABLE_VERSION: 1.100.1
   RUST_MSRV_VERSION: 1.97.1
-  RUSTUP_TOOLCHAIN: 1.100.0
+  RUSTUP_TOOLCHAIN: 1.100.1
 
 jobs:
   quick-check:
@@ -108,7 +108,7 @@ jobs:
             rust: stable
     continue-on-error: ${{ matrix.rust == 'nightly' }}
     env:
-      RUSTUP_TOOLCHAIN: ${{ matrix.rust == 'stable' && '1.100.0' || matrix.rust }}
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust == 'stable' && '1.100.1' || matrix.rust }}
 
     steps:
       - name: Checkout
@@ -216,9 +216,9 @@ jobs:
           cargo --version
 
       - name: Install cargo-hack
-        uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
-          tool: cargo-hack@0.6.46
+          tool: cargo-hack@0.6.47
 
       - name: Cache cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -71,6 +71,8 @@ external-default-features = "allow"
 # Advisories
 # =============================================================================
 [advisories]
+# Keep the full dependency graph in scope across cargo-deny versions.
+unmaintained = "all"
 # Advisory database
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]

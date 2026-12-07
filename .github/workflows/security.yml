@@ -18,8 +18,8 @@ jobs:
     runs-on: ${{ vars.RUST_TEMPLATE_RUNNER_UBUNTU || 'ubuntu-latest' }}
     env:
       CARGO_TERM_COLOR: always
-      RUST_VERSION: 1.100.0
-      RUSTUP_TOOLCHAIN: 1.100.0
+      RUST_VERSION: 1.100.1
+      RUSTUP_TOOLCHAIN: 1.100.1
       BINARY_NAME: ${{ vars.RUST_TEMPLATE_BINARY_NAME || 'github-actions-maintainer' }}
       SBOM_MANIFEST_PATH: ${{ vars.RUST_TEMPLATE_SBOM_MANIFEST_PATH || 'Cargo.toml' }}
     steps:
@@ -61,8 +61,8 @@ jobs:
     runs-on: ${{ vars.RUST_TEMPLATE_RUNNER_UBUNTU || 'ubuntu-latest' }}
     env:
       CARGO_TERM_COLOR: always
-      RUST_VERSION: 1.100.0
-      RUSTUP_TOOLCHAIN: 1.100.0
+      RUST_VERSION: 1.100.1
+      RUSTUP_TOOLCHAIN: 1.100.1
       BINARY_NAME: ${{ vars.RUST_TEMPLATE_BINARY_NAME || 'github-actions-maintainer' }}
       SBOM_MANIFEST_PATH: ${{ vars.RUST_TEMPLATE_SBOM_MANIFEST_PATH || 'Cargo.toml' }}
     steps:
@@ -83,9 +83,9 @@ jobs:
           cargo --version
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
-          tool: cargo-deny@0.20.2
+          tool: cargo-deny@0.22.3
 
       - name: Check licenses
         run: cargo deny check licenses
@@ -101,8 +101,8 @@ jobs:
     runs-on: ${{ vars.RUST_TEMPLATE_RUNNER_UBUNTU || 'ubuntu-latest' }}
     env:
       CARGO_TERM_COLOR: always
-      RUST_VERSION: 1.100.0
-      RUSTUP_TOOLCHAIN: 1.100.0
+      RUST_VERSION: 1.100.1
+      RUSTUP_TOOLCHAIN: 1.100.1
       BINARY_NAME: ${{ vars.RUST_TEMPLATE_BINARY_NAME || 'github-actions-maintainer' }}
       SBOM_MANIFEST_PATH: ${{ vars.RUST_TEMPLATE_SBOM_MANIFEST_PATH || 'Cargo.toml' }}
     steps:

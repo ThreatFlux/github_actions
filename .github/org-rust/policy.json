@@ -9,81 +9,158 @@
   },
   "target": {
     "stable": {
-      "version": "1.100.0",
-      "date": "2026-11-12",
+      "version": "1.100.1",
+      "date": "2026-11-27",
       "manifest_url": "https://static.rust-lang.org/dist/channel-rust-stable.toml",
-      "manifest_sha256": "3051e859570f64a8c5acb9d09e87425db52c7d97287c67e8f6d57d7d34ef9258",
-      "release_url": "https://github.com/rust-lang/rust/releases/tag/1.100.0",
-      "published_at": "2026-11-12T18:19:42Z"
+      "manifest_sha256": "5b7037aed7436905b9c8ebc5af92554df9e045408a294a8f08f216ff7687d273",
+      "release_url": "https://github.com/rust-lang/rust/releases/tag/1.100.1",
+      "published_at": "2026-11-27T19:31:41Z"
     },
     "images": {
       "alpine3.24": {
-        "reference": "rust:1.100.0-alpine3.24@sha256:de1e0058543a81ed7b046629167db587c67a94bdf37cce14eb27f0ec83baaffb",
-        "index_digest": "sha256:de1e0058543a81ed7b046629167db587c67a94bdf37cce14eb27f0ec83baaffb",
+        "reference": "rust:1.100.1-alpine3.24@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915",
+        "index_digest": "sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915",
         "platforms": [
           {
             "platform": "linux/amd64",
-            "manifest_digest": "sha256:cfbeb9c8c956f048a081ae034a7c8ffbd60242f3ff76b645d3a41523f665f761",
-            "config_digest": "sha256:25c86c2c6b0d88ae0efc8294382f73963ac0a5ee0d7b5b942505b034b8300836"
+            "manifest_digest": "sha256:1516edc7c08f794dd10cb88f2d23e07d1b95867cd381c1c2178030918166d391",
+            "config_digest": "sha256:8c59f9db148d38e1667a4ed97abd5d75b8805a80381376f2fdbdb4cc70f55313"
           },
           {
             "platform": "linux/arm64",
-            "manifest_digest": "sha256:18b6dc7bc111bde4e2fccf6c4ec95cc4a3486b41e4b090e9b0202eba9540023e",
-            "config_digest": "sha256:bf99d57d5849fd556734962fa0b62a46d1c3c23d9be5d20e52a9e3a8691d906e"
+            "manifest_digest": "sha256:6744499a0202f09dc9373fc2c69126aef33d6bd331988ff11acb7011d91b8198",
+            "config_digest": "sha256:bfbee92a43538566918d5a7340a022893a52411a59a2a2e58edfba6ff6d57bcc"
           }
         ]
       },
       "bookworm": {
-        "reference": "rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea",
-        "index_digest": "sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea",
+        "reference": "rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85",
+        "index_digest": "sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85",
         "platforms": [
           {
             "platform": "linux/amd64",
-            "manifest_digest": "sha256:198cd28b4ba92b20fe849d5d8b119ace1bd28423d9e82e9c4de5ee1300d453a0",
-            "config_digest": "sha256:9a1b4f2e690d8ffe0b1dae1a72750318928a9b5d94ebf7539dbb4f4c765104da"
+            "manifest_digest": "sha256:544d4010f765adba2f996d292a7c7e17ba6e980e9e55752568d861fa292bd601",
+            "config_digest": "sha256:dac2e4657b59c7fd06ff487c902ce97cf616f6e4eb2db9a2e2198a410b6b9af9"
           },
           {
             "platform": "linux/arm64",
-            "manifest_digest": "sha256:7dabf6d6fc774b4a25df2c10bd97cd9dfd444d1e3667bb607d29b31b4cd54d8c",
-            "config_digest": "sha256:43186a73cb7c990ee832ea0ab6cdaca434c61bd708e215298b3cb7ccce4e8a82"
+            "manifest_digest": "sha256:6757e19ce30d85d3a0bcbdcbdd629812e31e1ccc6e19a996e04a30777df51a8a",
+            "config_digest": "sha256:d53fff6893a79f1b3089e0ce7aa38382c25b3d6ada74bb74bf45c5653140c936"
           }
         ]
       },
       "slim-trixie": {
-        "reference": "rust:1.100.0-slim-trixie@sha256:e9d95b74296f7126a83ae3d041aeaba1ff4c478f13abc5cc034fcf7c131c3d4a",
-        "index_digest": "sha256:e9d95b74296f7126a83ae3d041aeaba1ff4c478f13abc5cc034fcf7c131c3d4a",
+        "reference": "rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578",
+        "index_digest": "sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578",
         "platforms": [
           {
             "platform": "linux/amd64",
-            "manifest_digest": "sha256:4b68057dc8c103af4fa66b5cd29f21b18afec79fadfcd8fb91e295e939f0690c",
-            "config_digest": "sha256:a5dfbb6ea0391a9c8373a4329d9f53d092d746a17aea8aa744b9b7187f0033b6"
+            "manifest_digest": "sha256:6a8589f7477584a6dc4e8a573a3469fd8ce973e6c8124089da5bf37820d1c780",
+            "config_digest": "sha256:ac93a4ef1d6b985ab0c3b997d862fed30d29efbaef20f98ba53eb054ef1f0240"
           },
           {
             "platform": "linux/arm64",
-            "manifest_digest": "sha256:11acfd0f07018a7c60d33b5e95618275feb39e465c4fbc9a73b438b1ee1e43ce",
-            "config_digest": "sha256:4c378312b6e03005c4d6885352bf14e82d5a25c4141dc02ded9cb86b999dc862"
+            "manifest_digest": "sha256:4e4881bdd28ccff20817061dbc2a2d40c1086887ef3a28f9255020012b9a241c",
+            "config_digest": "sha256:f5aa1761b9395c14af03c7236813cc5cb8dd659bbebdfb372d0a87cc8a97507c"
           }
         ]
       },
       "trixie": {
-        "reference": "rust:1.100.0-trixie@sha256:e19840879045c951c905d0eaa9887f3439c62000e429963371b376bac8d38c31",
-        "index_digest": "sha256:e19840879045c951c905d0eaa9887f3439c62000e429963371b376bac8d38c31",
+        "reference": "rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2",
+        "index_digest": "sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2",
         "platforms": [
           {
             "platform": "linux/amd64",
-            "manifest_digest": "sha256:ebc54bef33ec8f9a5cd05799366010f35efbb73b354fb4f2cb086ec6b9460ef5",
-            "config_digest": "sha256:8fc1fffca677434f4d714847e4166988b30251ffd369f97a6957f988847d54b4"
+            "manifest_digest": "sha256:0571742fdbe2bffe2064dbbcad9475471b77777589ea7d45f06a54670c96faa0",
+            "config_digest": "sha256:b79a5d2e546e551c5276c6b92c8a3df07ce00474c276376e2ed4d9e0aea6e1e9"
           },
           {
             "platform": "linux/arm64",
-            "manifest_digest": "sha256:66431732f567e2fd1301ecfbdc124ac32989c8953afeac895577cb114117454c",
-            "config_digest": "sha256:65630931ba8c125ada0ab8cdfc8ee3f62f9636b139b2445c09e0c8f3840a8731"
+            "manifest_digest": "sha256:bfbcdbf8300b0afbb32f5bbd2795c563d6bf7cdcbafae9d88933992d020330fa",
+            "config_digest": "sha256:77380462a445999979cc61fea372a8a4463e78f018ceaa89fc9133f7288c1d31"
           }
         ]
       }
     }
   },
-  "accepted_states": [],
+  "accepted_states": [
+    {
+      "stable": {
+        "version": "1.100.0",
+        "date": "2026-11-12",
+        "manifest_url": "https://static.rust-lang.org/dist/channel-rust-stable.toml",
+        "manifest_sha256": "3051e859570f64a8c5acb9d09e87425db52c7d97287c67e8f6d57d7d34ef9258",
+        "release_url": "https://github.com/rust-lang/rust/releases/tag/1.100.0",
+        "published_at": "2026-11-12T18:19:42Z"
+      },
+      "images": {
+        "alpine3.24": {
+          "reference": "rust:1.100.0-alpine3.24@sha256:de1e0058543a81ed7b046629167db587c67a94bdf37cce14eb27f0ec83baaffb",
+          "index_digest": "sha256:de1e0058543a81ed7b046629167db587c67a94bdf37cce14eb27f0ec83baaffb",
+          "platforms": [
+            {
+              "platform": "linux/amd64",
+              "manifest_digest": "sha256:cfbeb9c8c956f048a081ae034a7c8ffbd60242f3ff76b645d3a41523f665f761",
+              "config_digest": "sha256:25c86c2c6b0d88ae0efc8294382f73963ac0a5ee0d7b5b942505b034b8300836"
+            },
+            {
+              "platform": "linux/arm64",
+              "manifest_digest": "sha256:18b6dc7bc111bde4e2fccf6c4ec95cc4a3486b41e4b090e9b0202eba9540023e",
+              "config_digest": "sha256:bf99d57d5849fd556734962fa0b62a46d1c3c23d9be5d20e52a9e3a8691d906e"
+            }
+          ]
+        },
+        "bookworm": {
+          "reference": "rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea",
+          "index_digest": "sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea",
+          "platforms": [
+            {
+              "platform": "linux/amd64",
+              "manifest_digest": "sha256:198cd28b4ba92b20fe849d5d8b119ace1bd28423d9e82e9c4de5ee1300d453a0",
+              "config_digest": "sha256:9a1b4f2e690d8ffe0b1dae1a72750318928a9b5d94ebf7539dbb4f4c765104da"
+            },
+            {
+              "platform": "linux/arm64",
+              "manifest_digest": "sha256:7dabf6d6fc774b4a25df2c10bd97cd9dfd444d1e3667bb607d29b31b4cd54d8c",
+              "config_digest": "sha256:43186a73cb7c990ee832ea0ab6cdaca434c61bd708e215298b3cb7ccce4e8a82"
+            }
+          ]
+        },
+        "slim-trixie": {
+          "reference": "rust:1.100.0-slim-trixie@sha256:e9d95b74296f7126a83ae3d041aeaba1ff4c478f13abc5cc034fcf7c131c3d4a",
+          "index_digest": "sha256:e9d95b74296f7126a83ae3d041aeaba1ff4c478f13abc5cc034fcf7c131c3d4a",
+          "platforms": [
+            {
+              "platform": "linux/amd64",
+              "manifest_digest": "sha256:4b68057dc8c103af4fa66b5cd29f21b18afec79fadfcd8fb91e295e939f0690c",
+              "config_digest": "sha256:a5dfbb6ea0391a9c8373a4329d9f53d092d746a17aea8aa744b9b7187f0033b6"
+            },
+            {
+              "platform": "linux/arm64",
+              "manifest_digest": "sha256:11acfd0f07018a7c60d33b5e95618275feb39e465c4fbc9a73b438b1ee1e43ce",
+              "config_digest": "sha256:4c378312b6e03005c4d6885352bf14e82d5a25c4141dc02ded9cb86b999dc862"
+            }
+          ]
+        },
+        "trixie": {
+          "reference": "rust:1.100.0-trixie@sha256:e19840879045c951c905d0eaa9887f3439c62000e429963371b376bac8d38c31",
+          "index_digest": "sha256:e19840879045c951c905d0eaa9887f3439c62000e429963371b376bac8d38c31",
+          "platforms": [
+            {
+              "platform": "linux/amd64",
+              "manifest_digest": "sha256:ebc54bef33ec8f9a5cd05799366010f35efbb73b354fb4f2cb086ec6b9460ef5",
+              "config_digest": "sha256:8fc1fffca677434f4d714847e4166988b30251ffd369f97a6957f988847d54b4"
+            },
+            {
+              "platform": "linux/arm64",
+              "manifest_digest": "sha256:66431732f567e2fd1301ecfbdc124ac32989c8953afeac895577cb114117454c",
+              "config_digest": "sha256:65630931ba8c125ada0ab8cdfc8ee3f62f9636b139b2445c09e0c8f3840a8731"
+            }
+          ]
+        }
+      }
+    }
+  ],
   "repositories": [
     {
       "repository": "ThreatFlux/FluxEncrypt",

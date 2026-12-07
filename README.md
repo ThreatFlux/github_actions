@@ -3,17 +3,16 @@
 [![CI](https://github.com/ThreatFlux/github-actions-maintainer/actions/workflows/ci.yml/badge.svg)](https://github.com/ThreatFlux/github_actions/actions/workflows/ci.yml)
 [![Security](https://github.com/ThreatFlux/github-actions-maintainer/actions/workflows/security.yml/badge.svg)](https://github.com/ThreatFlux/github_actions/actions/workflows/security.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.100.0-orange.svg)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/rust-1.100.1-orange.svg)](https://www.rust-lang.org)
 
 General-purpose dependency maintenance in Rust, built from the ThreatFlux Rust CI/CD template. The shipped capabilities cover secure GitHub Action pinning plus latest-version reporting and updates for both GitHub Actions and cargo packages.
 
-Development and stable CI use Rust 1.100.0; the minimum supported compiler remains
+Development and stable CI use Rust 1.100.1; the minimum supported compiler remains
 1.97.1. See [the modernization evidence](docs/MODERNIZATION.md) for dependency,
 workflow and compatibility validation.
 
-The Docker builder digest supplies rustup while the official Rust 1.100.0 image
-is pending. It installs and verifies 1.100.0 and removes the older compiler
-before any project build.
+The Docker builder uses the official Rust 1.100.1 image pinned by digest. It
+installs and verifies 1.100.1 before building the project.
 
 ## What It Does
 
