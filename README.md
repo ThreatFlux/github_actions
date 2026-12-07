@@ -11,9 +11,8 @@ Development and stable CI use Rust 1.100.1; the minimum supported compiler remai
 1.97.1. See [the modernization evidence](docs/MODERNIZATION.md) for dependency,
 workflow and compatibility validation.
 
-The Docker builder digest supplies rustup while the official Rust 1.100.1 image
-is pending. It installs and verifies 1.100.1 and removes the older compiler
-before any project build.
+The Docker builder uses the official Rust 1.100.1 image pinned by digest. It
+installs and verifies 1.100.1 before building the project.
 
 ## What It Does
 
