@@ -776,7 +776,7 @@ fn refresh_replaces_a_release_pull_request_whose_base_main_moved_past() {
         );
         let close = server
             .mock("PATCH", format!("/repos/acme/demo/pulls/{open}").as_str())
-            .match_body(Matcher::JsonString(r#"{"state":"closed"}"#.into()))
+            .match_body(closes_with_replacement_marker())
             .with_status(200)
             .with_body(format!(
                 r#"{{"number":{open},"html_url":"https://github.com/acme/demo/pull/{open}"}}"#
@@ -867,7 +867,7 @@ fn refresh_reopens_the_proposal_when_its_replacement_cannot_be_opened() {
     let _build = mock_build_chain(&mut server);
     let close = server
         .mock("PATCH", "/repos/acme/demo/pulls/88")
-        .match_body(Matcher::JsonString(r#"{"state":"closed"}"#.into()))
+        .match_body(closes_with_replacement_marker())
         .expect(1)
         .with_status(200)
         .with_body(r#"{"number":88,"html_url":"https://github.com/acme/demo/pull/88"}"#)
@@ -878,6 +878,8 @@ fn refresh_reopens_the_proposal_when_its_replacement_cannot_be_opened() {
         .with_status(422)
         .with_body(r#"{"message":"Validation Failed"}"#)
         .create();
+    let no_newer_proposal =
+        server.mock("GET", FIND_RELEASE_PR).expect(1).with_status(200).with_body("[]").create();
     let reopen = server
         .mock("PATCH", "/repos/acme/demo/pulls/88")
         .match_body(Matcher::JsonString(r#"{"state":"open"}"#.into()))
@@ -898,5 +900,189 @@ fn refresh_reopens_the_proposal_when_its_replacement_cannot_be_opened() {
     );
     close.assert();
     create.assert();
+    no_newer_proposal.assert();
     reopen.assert();
+}
+
+/// Matches the request that closes a stale proposal: it closes the pull
+/// request and names the proposal commit that is still pending.
+fn closes_with_replacement_marker() -> Matcher {
+    Matcher::AllOf(vec![
+        Matcher::PartialJsonString(r#"{"state":"closed"}"#.into()),
+        Matcher::Regex("<!-- automated-release-replacing: newcommitsha -->".into()),
+    ])
+}
+
+const FIND_CLOSED_RELEASE_PR: &str = "/repos/acme/demo/pulls?state=closed&head=acme%3Aautomation%2Frelease&base=main&sort=updated&direction=desc&per_page=1";
+
+/// The release branch holds `replacingsha`, a proposal for 1.0.0, while no
+/// release pull request is open.
+fn mock_proposal_without_open_pull_request(
+    server: &mut ServerGuard,
+    closed_body: &str,
+) -> Vec<Mock> {
+    vec![
+        server
+            .mock("GET", "/repos/acme/demo/git/ref/heads/automation/release")
+            .with_status(200)
+            .with_body(r#"{"object":{"sha":"replacingsha"}}"#)
+            .create(),
+        server.mock("GET", FIND_RELEASE_PR).expect(2).with_status(200).with_body("[]").create(),
+        server
+            .mock("GET", FIND_CLOSED_RELEASE_PR)
+            .expect(1)
+            .with_status(200)
+            .with_body(format!(
+                r#"[{{"number":88,"body":"{}","merged_at":null}}]"#,
+                closed_body.replace('\n', "\\n")
+            ))
+            .create(),
+        server
+            .mock("PATCH", "/repos/acme/demo/git/refs/heads/automation/release")
+            .match_body(Matcher::JsonString(r#"{"sha":"newcommitsha","force":false}"#.into()))
+            .with_status(200)
+            .with_body("{}")
+            .create(),
+    ]
+}
+
+fn mock_major_manifest_at_replacing_commit(server: &mut ServerGuard) -> Vec<Mock> {
+    vec![
+        server
+            .mock("GET", "/repos/acme/demo/git/trees/replacingsha?recursive=1")
+            .with_status(200)
+            .with_body(r#"{"tree":[{"path":"Cargo.toml","mode":"100644","type":"blob","sha":"majormanifestsha"}],"truncated":false}"#)
+            .create(),
+        server
+            .mock("GET", "/repos/acme/demo/git/blobs/majormanifestsha")
+            .match_header("accept", "application/vnd.github.raw+json")
+            .with_status(200)
+            .with_body("[package]\nname = \"demo\"\nversion = \"1.0.0\"\n")
+            .create(),
+    ]
+}
+
+/// Run B reads the release branch after run A closed the stale proposal for
+/// a manually selected 1.0.0 and before A opened its replacement. The marker
+/// A wrote on the closed pull request keeps 1.0.0, so B neither lowers the
+/// version nor loses it if A's replacement never opens.
+#[test]
+fn a_run_between_close_and_create_keeps_the_selected_version() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
+    let tag_missing = mock_tag_lookup(&mut server, "v1.0.0", 404, NOT_FOUND);
+    let proposal = mock_proposal_without_open_pull_request(
+        &mut server,
+        "Automated release update.\n\n<!-- automated-release-replacing: replacingsha -->",
+    );
+    let manifest = mock_major_manifest_at_replacing_commit(&mut server);
+    let build = mock_build_chain_with_parents(
+        &mut server,
+        Matcher::PartialJsonString(
+            r#"{"message":"chore: release v1.0.0","parents":["basecommitsha","replacingsha"]}"#
+                .into(),
+        ),
+    );
+    let create = server
+        .mock("POST", "/repos/acme/demo/pulls")
+        .match_body(Matcher::Regex(r#""title":"chore\(release\): v1\.0\.0""#.into()))
+        .expect(1)
+        .with_status(201)
+        .with_body(r#"{"number":89,"html_url":"https://github.com/acme/demo/pull/89"}"#)
+        .create();
+    let no_tagging = mock_no_tagging(&mut server);
+
+    let report = run(&server, temp_dir.path(), false);
+
+    assert_eq!(report.outcome, ReleaseOutcome::PullRequestCreated);
+    assert_eq!(report.next_version.as_deref(), Some("1.0.0"));
+    assert_eq!(report.pull_request_number, Some(89));
+    tag_missing.assert();
+    create.assert();
+    assert_all(&range);
+    assert_all(&proposal);
+    assert_all(&manifest);
+    assert_all(&build);
+    assert_all(&no_tagging);
+}
+
+/// A proposal someone closed by hand carries no replacement marker, so the
+/// next run does not bring its version back.
+#[test]
+fn a_proposal_closed_by_hand_does_not_keep_its_version() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
+    let tag_missing = mock_tag_lookup(&mut server, "v0.2.4", 404, NOT_FOUND);
+    let proposal = mock_proposal_without_open_pull_request(
+        &mut server,
+        "Automated release update. Closed because 1.0.0 is not ready.",
+    );
+    let mut forbidden =
+        mock_never(&mut server, &[("GET", "/repos/acme/demo/git/trees/replacingsha?recursive=1")]);
+    let build = mock_build_chain(&mut server);
+    let create = server
+        .mock("POST", "/repos/acme/demo/pulls")
+        .match_body(Matcher::Regex(r#""title":"chore\(release\): v0\.2\.4""#.into()))
+        .expect(1)
+        .with_status(201)
+        .with_body(r#"{"number":89,"html_url":"https://github.com/acme/demo/pull/89"}"#)
+        .create();
+    forbidden.extend(mock_no_tagging(&mut server));
+
+    let report = run(&server, temp_dir.path(), false);
+
+    assert_eq!(report.outcome, ReleaseOutcome::PullRequestCreated);
+    assert_eq!(report.next_version.as_deref(), Some("0.2.4"));
+    tag_missing.assert();
+    create.assert();
+    assert_all(&range);
+    assert_all(&proposal);
+    assert_all(&build);
+    assert_all(&forbidden);
+}
+
+/// Run A closed the stale proposal, but run B opened the replacement first,
+/// so A's own create is refused. A leaves B's pull request alone and does not
+/// reopen the one it closed.
+#[test]
+fn replacement_steps_back_when_an_overlapping_run_opened_it_first() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let _range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
+    let _tag_missing = mock_tag_lookup(&mut server, "v0.2.4", 404, NOT_FOUND);
+    let _proposal = mock_open_proposal_with_base(&mut server, 88, "olderbasesha");
+    let _branch_recheck = mock_release_branch_recheck(&mut server, "newcommitsha");
+    let _build = mock_build_chain(&mut server);
+    let close = server
+        .mock("PATCH", "/repos/acme/demo/pulls/88")
+        .match_body(closes_with_replacement_marker())
+        .expect(1)
+        .with_status(200)
+        .with_body(r#"{"number":88,"html_url":"https://github.com/acme/demo/pull/88"}"#)
+        .create();
+    let create = server
+        .mock("POST", "/repos/acme/demo/pulls")
+        .expect(1)
+        .with_status(422)
+        .with_body(r#"{"message":"A pull request already exists"}"#)
+        .create();
+    let newer_proposal = server
+        .mock("GET", FIND_RELEASE_PR)
+        .expect(1)
+        .with_status(200)
+        .with_body(r#"[{"number":89,"html_url":"https://github.com/acme/demo/pull/89"}]"#)
+        .create();
+    let mut forbidden = mock_never(&mut server, &[("PATCH", "/repos/acme/demo/pulls/89")]);
+    forbidden.extend(mock_no_tagging(&mut server));
+
+    let report = run(&server, temp_dir.path(), false);
+
+    assert_eq!(report.outcome, ReleaseOutcome::SkippedRace);
+    assert_eq!(report.pull_request_number, None);
+    close.assert();
+    create.assert();
+    newer_proposal.assert();
+    assert_all(&forbidden);
 }

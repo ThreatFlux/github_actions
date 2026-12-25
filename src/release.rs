@@ -455,6 +455,7 @@ impl ReleasePublisher {
         let owner = &options.owner;
         let repo = &options.repo;
         if self.github.find_open_pull_request(owner, repo, &options.release_branch, base)?.is_none()
+            && !self.replacement_in_progress(options, base, head)?
         {
             return Ok(None);
         }
@@ -466,6 +467,32 @@ impl ReleasePublisher {
                 .context("open release proposal manifest is not UTF-8")?,
         )?;
         Ok(Some(Version::parse(&version).context("open release proposal has an invalid version")?))
+    }
+
+    /// Whether the latest closed release pull request was closed by a
+    /// replacement whose proposal commit is still the release branch head.
+    ///
+    /// A replacement closes the stale pull request before it opens the next
+    /// one. A run that reads the branch in that gap, or after the replacement
+    /// failed to open, finds no open proposal. The marker written into the
+    /// closed pull request's body tells it that the proposal at `head` is
+    /// still pending. A proposal someone closed by hand carries no marker, so
+    /// its version is not brought back.
+    fn replacement_in_progress(
+        &self,
+        options: &ReleaseOptions,
+        base: &str,
+        head: &str,
+    ) -> Result<bool> {
+        let closed = self.github.find_latest_closed_pull_request(
+            &options.owner,
+            &options.repo,
+            &options.release_branch,
+            base,
+        )?;
+        Ok(closed.is_some_and(|closed| {
+            !closed.merged && closed.body.contains(&replacement_marker(head))
+        }))
     }
 
     fn version_rewrite_plan(
@@ -877,7 +904,16 @@ impl ReleasePublisher {
             if branch_head.as_deref() != Some(commit_sha) {
                 return Ok(None);
             }
-            self.github.close_pull_request(owner, repo, existing.number)?;
+            let closing_body = format!(
+                "{body}\n\nReplaced by a pull request opened from the current `{base}`.\n\n{}",
+                replacement_marker(commit_sha)
+            );
+            self.github.close_pull_request_with_body(
+                owner,
+                repo,
+                existing.number,
+                &closing_body,
+            )?;
             let body = format!(
                 "{body}\n\nReplaces #{} because `{base}` moved past the base GitHub recorded for it.",
                 existing.number
@@ -889,7 +925,13 @@ impl ReleasePublisher {
                 }
                 // Reopen the proposal so the next run still finds it and keeps
                 // any version selected there.
-                Err(error) => match self.github.reopen_pull_request(owner, repo, existing.number) {
+                Err(error) => {
+                    // An overlapping run that read the branch in the gap may
+                    // have opened the replacement first.
+                    if self.github.find_open_pull_request(owner, repo, head, base)?.is_some() {
+                        return Ok(None);
+                    }
+                    match self.github.reopen_pull_request(owner, repo, existing.number) {
                     Ok(()) => Err(error.context(format!(
                         "could not open a replacement for release pull request #{}; reopened it",
                         existing.number
@@ -898,7 +940,8 @@ impl ReleasePublisher {
                         "could not open a replacement for release pull request #{} or reopen it: {reopen_error:#}",
                         existing.number
                     ))),
-                },
+                    }
+                }
             };
         }
         let updated = self.github.update_pull_request(owner, repo, existing.number, title, body)?;
@@ -1096,3 +1139,9 @@ fn validate_release_branch(branch: &str) -> Result<()> {
 #[path = "release_tests.rs"]
 #[allow(clippy::significant_drop_tightening)]
 mod tests;
+
+/// The marker a replacement writes into the release pull request it closes,
+/// naming the proposal commit that is still pending.
+fn replacement_marker(commit_sha: &str) -> String {
+    format!("<!-- automated-release-replacing: {commit_sha} -->")
+}

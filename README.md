@@ -419,7 +419,10 @@ retain a higher version already proposed in an open release pull request.
 When the base branch has moved past the base GitHub recorded for the open
 release pull request, the run closes it and opens a replacement on the current
 base. GitHub's stale-review rule would otherwise dismiss every approval on the
-older pull request.
+older pull request. The closed pull request's body names the proposal commit
+that is still pending, so a run that starts before the replacement opens, or
+after it failed to open, keeps the version proposed there. A release pull
+request closed by hand carries no such marker, and its version is dropped.
 
 After the proposal merges, the next run checks its manifest version against
 the commits since the latest release tag. If that version covers the range,

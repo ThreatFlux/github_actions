@@ -155,6 +155,23 @@ struct PullRequestResponse {
 }
 
 #[derive(Debug, Deserialize)]
+struct ClosedPullRequestResponse {
+    number: u64,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    merged_at: Option<String>,
+}
+
+/// The most recently updated closed pull request for a head and base.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ClosedPullRequestInfo {
+    pub number: u64,
+    pub body: String,
+    pub merged: bool,
+}
+
+#[derive(Debug, Deserialize)]
 struct PullRequestBaseResponse {
     sha: String,
 }
@@ -303,6 +320,12 @@ struct UpdatePullRequestRequest<'a> {
 #[derive(Debug, Serialize)]
 struct PullRequestStateRequest<'a> {
     state: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct ClosePullRequestWithBodyRequest<'a> {
+    state: &'a str,
+    body: &'a str,
 }
 
 #[derive(Debug, Serialize)]
@@ -1029,8 +1052,48 @@ impl GitHubClient {
         Ok(pull_request.into())
     }
 
-    pub fn close_pull_request(&self, owner: &str, repository: &str, number: u64) -> Result<()> {
-        self.set_pull_request_state(owner, repository, number, "closed")
+    /// Closes a pull request and replaces its body in the same request, so a
+    /// closed pull request never lacks the body that explains its closing.
+    pub fn close_pull_request_with_body(
+        &self,
+        owner: &str,
+        repository: &str,
+        number: u64,
+        body: &str,
+    ) -> Result<()> {
+        self.patch_json(
+            &format!("/repos/{owner}/{repository}/pulls/{number}"),
+            &ClosePullRequestWithBodyRequest { state: "closed", body },
+            || format!("close pull request {number} for {owner}/{repository}"),
+        )?;
+        Ok(())
+    }
+
+    /// The most recently updated closed pull request from `head` into `base`.
+    pub fn find_latest_closed_pull_request(
+        &self,
+        owner: &str,
+        repository: &str,
+        head: &str,
+        base: &str,
+    ) -> Result<Option<ClosedPullRequestInfo>> {
+        let encoded_head = urlencoding::encode(&format!("{owner}:{head}")).into_owned();
+        let encoded_base = urlencoding::encode(base).into_owned();
+        let response = self.send_with_retry(
+            || self.get(&format!(
+                "/repos/{owner}/{repository}/pulls?state=closed&head={encoded_head}&base={encoded_base}&sort=updated&direction=desc&per_page=1"
+            )),
+            || format!("find closed release pull request for {owner}/{repository}"),
+        )?;
+        let pull_requests =
+            response.json::<Vec<ClosedPullRequestResponse>>().with_context(|| {
+                format!("failed to decode closed pull request list for {owner}/{repository}")
+            })?;
+        Ok(pull_requests.into_iter().next().map(|pull_request| ClosedPullRequestInfo {
+            number: pull_request.number,
+            body: pull_request.body.unwrap_or_default(),
+            merged: pull_request.merged_at.is_some(),
+        }))
     }
 
     pub fn reopen_pull_request(&self, owner: &str, repository: &str, number: u64) -> Result<()> {
