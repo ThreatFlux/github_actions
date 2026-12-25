@@ -441,14 +441,14 @@ def propose(root: Path, repository: str, plan: Plan, base: str, api: Client) -> 
     # GitHub signs commits that an App makes through this API.
     commit = created("/git/commits", {"message": title_for(plan), "tree": tree_sha, "parents": [base]})["sha"]
     branch = f"{same}-{base[:7]}"
-    # Look once more: a close or a parallel run since the first check has to count.
-    if reason := outdated(plan, repository, base, api):
-        return f"{reason}; the next run decides afresh"
     status, _ = api.send("POST", f"{where}/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit}, allow=(422,))
     if status == 422:  # an earlier run created the branch and stopped before the pull request
         if reason := outdated(plan, repository, base, api):  # or a parallel run just used it
             return f"{reason}; the next run decides afresh"
         api.send("PATCH", f"{where}/git/refs/heads/{branch}", {"sha": commit, "force": True})
+    # Look once more: a close or a parallel run since the first check has to count.
+    if reason := outdated(plan, repository, base, api):
+        return f"{reason}; the next run decides afresh"
     number = created("/pulls", {"title": title_for(plan), "body": body_for(plan), "head": branch, "base": "main"})["number"]
     retire(where, own, f"Replaced by #{number}.", api)
     return f"opened #{number}"

@@ -361,7 +361,7 @@ class ProposeTests(unittest.TestCase):
         old = self.pull(4, "automation/crate-chain/old")
 
         def closed_during_preparation(api, route):
-            if route == "/git/commits":
+            if route == "/git/refs":
                 api.opened = []
             return 201
 
@@ -377,7 +377,7 @@ class ProposeTests(unittest.TestCase):
             return 422
 
         for on_write, result, last in (
-            (closed_during_preparation, "#4 opened or closed", "/git/commits"),
+            (closed_during_preparation, "#4 opened or closed", "/git/refs"),
             (closed_after_the_new_one_opened, "opened #99", "/pulls"),
             (opened_by_a_parallel_run, "#9 opened or closed", "/git/refs"),
         ):
