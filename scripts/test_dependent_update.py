@@ -156,6 +156,26 @@ class PlanTests(unittest.TestCase):
         self.open_release("base-two", owner="someone")
         self.assertEqual(self.plan().action, "propose")
 
+    def test_the_root_version_is_compared_with_its_own_crate(self):
+        self.index["base-one"].append(release("0.4.2"))
+        self.index["base-extra"] = [release("0.2.0")]
+        (self.root / "Cargo.lock").write_text(LOCK + LOCK.split("\n\n")[2].replace("base-two", "base-extra").replace("1.0.0", "0.2.0"))
+        listed = LISTED | {"base-two": ("base-extra", "base-two")}
+        with mock.patch.dict(LISTED, listed):
+            self.assertEqual(self.plan().action, "propose", "1.0.0 is live, and 0.2.0 is another crate's version")
+            self.main["base-two"] = "1.0.1"
+            self.assertEqual(self.plan().action, "wait")
+
+    def test_build_metadata_stays_in_the_target(self):
+        self.index["base-one"].append(release("0.5.0+build.7"))
+        plan = self.plan()
+        self.assertEqual((plan.updates[0].target, plan.updates[0].new_requirement), ("0.5.0+build.7", "0.5.0"))
+        with mock.patch.object(chain.subprocess, "run", side_effect=lambda *_, **__: (self.root / "Cargo.lock").write_text(
+                LOCK.replace('"0.4.1"', '"0.5.0+build.7"'))):
+            chain.apply(self.root, plan)
+        self.close_by_hand("base-one@0.5.0+build.7")
+        self.assertEqual(self.plan().action, "none")
+
     def test_yanked_and_prerelease_versions_are_ignored(self):
         self.index["base-one"] += [release("0.4.2", yanked=True), release("0.5.0-rc.1")]
         self.assertEqual(self.plan().action, "none")
@@ -216,6 +236,23 @@ class RuleTests(unittest.TestCase):
             with self.subTest(requirement=requirement), self.assertRaises(chain.ChainError):
                 chain.accepts(requirement, (0, 4, 2))
 
+    def test_a_requirement_is_rewritten_in_each_toml_form(self):
+        for before in (
+            '[dependencies]\nbase-one = "0.4.1" # kept\n',
+            "[dependencies]\nbase-one = '0.4.1'\nbase-one-more = '0.4.1'\n",
+            "[dependencies]\n'base-one' = { features = ['x'], version = '0.4.1' }\n",
+            '[dependencies]\nbase-one.version = "0.4.1"\nbase-one.features = ["x"]\n',
+            '[dependencies.base-one]\nfeatures = [\n  "x",\n]\nversion = "0.4.1"\n[dependencies.other]\nversion = "0.4.1"\n',
+            '[workspace.dependencies]\nbase-one = "0.4.1"\n[dependencies]\nbase-one.workspace = true\n',
+        ):
+            with self.subTest(before=before):
+                after = chain.rewrite_requirement(before, "base-one", "0.4.1", "0.5.0")
+                self.assertEqual(after, before.replace("0.4.1", "0.5.0", 1))
+        shared = '[dependencies]\nbase-one = "0.4.1"\n[dev-dependencies]\nbase-one = { version = "0.4.1", features = ["x"] }\n'
+        self.assertEqual(chain.rewrite_requirement(shared, "base-one", "0.4.1", "0.5.0"), shared.replace("0.4.1", "0.5.0"))
+        with self.assertRaisesRegex(chain.ChainError, "by hand"):
+            chain.rewrite_requirement('[dependencies]\n"base\\u002Done" = "0.4.1"\n', "base-one", "0.4.1", "0.5.0")
+
     def test_upstream_lines(self):
         self.assertEqual(chain.upstreams("FluxEncrypt: fluxencrypt, fluxencrypt-async\n\n"),
                          {"FluxEncrypt": ("fluxencrypt", "fluxencrypt-async")})
@@ -227,9 +264,9 @@ class RuleTests(unittest.TestCase):
 class FakeGitHub:
     """Record writes and serve one repository's pull requests."""
 
-    def __init__(self, opened=(), closed=(), mergeable=True, main="b" * 40):
+    def __init__(self, opened=(), closed=(), mergeable=True, main="b" * 40, on_write=lambda api, route: 201):
         self.opened, self.closed, self.mergeable, self.main = list(opened), list(closed), mergeable, main
-        self.writes = []
+        self.on_write, self.writes = on_write, []
 
     def json(self, route):
         if "/pulls?state=open" in route:
@@ -237,14 +274,18 @@ class FakeGitHub:
         if "/pulls?state=closed" in route:
             return self.closed
         if "/pulls/" in route:
-            return {"mergeable": self.mergeable}
+            number = int(route.rsplit("/", 1)[1])
+            found = [pull for pull in self.opened if pull["number"] == number]
+            return {"mergeable": self.mergeable, "state": "open", **found[0]} if found else {"state": "closed"}
         if "/git/ref/" in route:
             return {"object": {"sha": self.main}}
         return {"tree": {"sha": "t" * 40}}
 
     def send(self, method, route, payload=None, allow=()):
-        self.writes.append((method, route.removeprefix("/repos/ThreatFlux/app"), payload))
-        return 201, json.dumps({"sha": "c" * 40, "number": 99}).encode()
+        route = route.removeprefix("/repos/ThreatFlux/app")
+        status = self.on_write(self, route)
+        self.writes.append((method, route, payload))
+        return status, json.dumps({"sha": "c" * 40, "number": 99}).encode()
 
 
 class ProposeTests(unittest.TestCase):
@@ -301,6 +342,40 @@ class ProposeTests(unittest.TestCase):
         api = FakeGitHub(opened=[self.pull(5, chain.branch_for(self.PLAN) + "-aaaaaaa"), self.pull(4, "automation/crate-chain/old")])
         self.assertIn("#5 already proposes", self.run_propose(api))
         self.assertEqual([write[1] for write in api.writes], ["/pulls/4"])
+
+    def test_a_change_while_it_writes_still_counts(self):
+        old = self.pull(4, "automation/crate-chain/old")
+
+        def closed_during_preparation(api, route):
+            if route == "/git/commits":
+                api.opened = []
+            return 201
+
+        def closed_after_the_new_one_opened(api, route):
+            if route == "/pulls":
+                api.opened = []
+            return 201
+
+        def opened_by_a_parallel_run(api, route):
+            if route != "/git/refs":
+                return 201
+            api.opened = [*api.opened, self.pull(9, chain.branch_for(self.PLAN) + "-bbbbbbb")]
+            return 422
+
+        for on_write, result, last in (
+            (closed_during_preparation, "#4 opened or closed", "/git/commits"),
+            (closed_after_the_new_one_opened, "opened #99", "/pulls"),
+            (opened_by_a_parallel_run, "#9 opened or closed", "/git/refs"),
+        ):
+            with self.subTest(case=on_write.__name__):
+                api = FakeGitHub(opened=[old], on_write=on_write)
+                self.assertIn(result, self.run_propose(api))
+                self.assertEqual(api.writes[-1][1], last)
+
+    def test_a_branch_without_a_pull_request_is_reused(self):
+        api = FakeGitHub(on_write=lambda _, route: 422 if route == "/git/refs" else 201)
+        self.assertEqual(self.run_propose(api), "opened #99")
+        self.assertEqual([write[0] for write in api.writes[-3:]], ["POST", "PATCH", "POST"])
 
     def test_retire_closes_only_chain_pull_requests(self):
         api = FakeGitHub(opened=[self.pull(5, "automation/crate-chain/old"), self.pull(6, "dependabot/x")])

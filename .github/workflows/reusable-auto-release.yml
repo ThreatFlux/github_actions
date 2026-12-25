@@ -29,7 +29,8 @@ on:
       release-on-dependency-change:
         description: >-
           With bump auto, release at least a patch when a requirement that the published crate ships changed since the last tag. For library
-          crates other repositories depend on; lockfile-only and development updates still release nothing.
+          crates other repositories depend on; lockfile-only and development updates still release nothing. Needs create-pr, so a person reviews
+          the release that a dependency update starts.
         required: false
         default: false
         type: boolean
@@ -155,6 +156,13 @@ jobs:
       target-sha: ${{ steps.target.outputs.sha }}
       minimum-bump: ${{ steps.dependencies.outputs.minimum-bump }}
     steps:
+      # A direct release that stops between its commit and its tag cannot
+      # resume without a releasing commit, which these updates do not have.
+      - name: Require a reviewed release for dependency changes
+        if: inputs.release-on-dependency-change && !inputs.create-pr
+        run: |
+          echo "::error::release-on-dependency-change needs create-pr: true"
+          exit 1
       - name: Checkout target commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

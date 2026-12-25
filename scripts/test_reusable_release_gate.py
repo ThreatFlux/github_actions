@@ -417,6 +417,12 @@ class ReleaseGateTests(unittest.TestCase):
         )
         self.assertEqual(supported.returncode, 0, supported.stderr)
 
+    def test_dependency_releases_require_a_pull_request(self):
+        source = WORKFLOW.read_text(encoding="utf-8")
+        step = source.split("      - name: Require a reviewed release for dependency changes\n", 1)[1]
+        self.assertTrue(step.startswith("        if: inputs.release-on-dependency-change && !inputs.create-pr\n"))
+        self.assertIn("exit 1", step.split("      - name:", 1)[0])
+
     def test_dependency_releases_require_a_runtime_that_supports_a_minimum(self):
         result = self.runtime_capability("--expected-head", release_on_dependency_change=True)
         self.assertNotEqual(result.returncode, 0)

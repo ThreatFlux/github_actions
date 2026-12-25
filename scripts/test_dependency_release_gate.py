@@ -127,6 +127,30 @@ class DependencyReleaseGateTests(unittest.TestCase):
                 self.write_manifests(files("1.0.201", workspace, **options))
                 self.assertEqual(self.bump(), expected, number)
 
+    def test_a_folder_outside_ascii_is_read(self):
+        def files(zip_version):
+            return {".": "[workspace]\nmembers = ['crates/*']\n[workspace.package]\nversion = '1.0.0'\n",
+                    "crates/café": MANIFEST.format(version="1.0.0", zip=zip_version, rstest="0.26")}
+
+        self.write_manifests(files("9.9"))
+        self.git("tag", "v1.0.0")
+        self.write_manifests(files("9.10"))
+        self.assertEqual(self.bump(), "patch")
+
+    def test_a_renamed_sibling_keeps_its_version(self):
+        def files(requirement):
+            return {".": "[package]\nname = 'root'\nversion = '1.0.0'\n[workspace]\nmembers = ['helper']\n[dependencies]\n"
+                         + requirement, "helper": "[package]\nname = 'helper'\nversion = '1.0.0'\n"}
+
+        for number, (key, expected) in enumerate((("helper", ""), ("alias", "patch"))):
+            with self.subTest(key=key):
+                requirement = f"{key} = {{ package = 'helper', path = 'helper', version = '%s' }}"
+                self.git("checkout", "-q", "-B", "main", "v0.4.2")
+                self.write_manifests(files(requirement % "1.0.0"))
+                self.git("tag", "-f", "v1.0.0")
+                self.write_manifests(files(requirement % f"1.0.{number + 1}"))
+                self.assertEqual(self.bump(), expected)
+
     def test_a_member_that_inherits_no_publishing_does_not_release(self):
         for number, (inherited, expected) in enumerate((("false", ""), ("[]", ""), ('["crates-io"]', "patch"), ("true", "patch"))):
             with self.subTest(publish=inherited):

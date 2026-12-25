@@ -110,7 +110,8 @@ def manifests(root: Path, revision: str) -> dict[str, dict]:
     As in Cargo, a path dependency inside a workspace is a member too, even
     when ``members`` does not name it.
     """
-    paths = {path for path in git(root, "ls-tree", "-r", "--name-only", revision).splitlines()
+    # Without -z, Git quotes a path that is not plain ASCII.
+    paths = {path for path in git(root, "ls-tree", "-r", "-z", "--name-only", revision).split("\0")
              if PurePosixPath(path).name == "Cargo.toml"}
     if "Cargo.toml" not in paths:
         raise GateError(f"{revision} has no root Cargo.toml")
@@ -173,7 +174,8 @@ def shipped_requirements(found: dict[str, dict]) -> dict[tuple[str, str, str], o
     """Return every normal and build requirement of the publishable packages."""
     top = found["Cargo.toml"]
     shared = top.get("workspace", {}).get("dependencies", {})
-    # The release tool moves these versions with every release, so a new one is no change.
+    # The release tool moves a requirement with every release when its key, not
+    # a renamed ``package``, is one of these names. A new version is no change then.
     moved = {data["package"]["name"] for path, data in found.items() if "package" in data and is_listed(path, top)}
     shipped: dict[tuple[str, str, str], object] = {}
     for data in found.values():
@@ -183,7 +185,7 @@ def shipped_requirements(found: dict[str, dict]) -> dict[tuple[str, str, str], o
         for table, name, spec in requirements(data, SHIPPED_TABLES):
             local = resolved(name, spec, shared)
             # Cargo publishes no path.
-            unshipped = {"path", "version"} if local.get("package", name) in moved else {"path"}
+            unshipped = {"path", "version"} if name in moved else {"path"}
             shipped[(package["name"], table, name)] = {key: value for key, value in local.items() if key not in unshipped}
     return shipped
 

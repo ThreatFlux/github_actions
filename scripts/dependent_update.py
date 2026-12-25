@@ -63,6 +63,14 @@ class ChainError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class Published:
+    """One version on crates.io, spelled as published, and when it was."""
+
+    text: str
+    moment: str
+
+
+@dataclass(frozen=True)
 class Update:
     """One crate this repository can move to."""
 
@@ -115,9 +123,9 @@ def index_path(crate: str) -> str:
     return f"/{name[:2]}/{name[2:4]}/{name}"
 
 
-def usable_versions(entries: list[dict]) -> dict[Version, str]:
-    """Return every stable version that is not yanked, with its publication time."""
-    usable = {version: entry.get("pubtime") or "" for entry in entries
+def usable_versions(entries: list[dict]) -> dict[Version, Published]:
+    """Return every stable version that is not yanked."""
+    usable = {version: Published(entry["vers"], entry.get("pubtime") or "") for entry in entries
               if not entry.get("yanked") and (version := stable(entry["vers"]))}
     if not usable:
         raise ChainError("crates.io lists no usable stable version")
@@ -149,13 +157,19 @@ def direct_requirement(manifest: dict, crate: str) -> str:
 
 def rewrite_requirement(text: str, crate: str, old: str, new: str) -> str:
     """Change one crate's requirement and leave every other byte alone."""
-    line = re.compile(
-        rf'^(?P<head>{re.escape(crate)}\s*=\s*(?:\{{[^\n]*?\bversion\s*=\s*)?")(?P<old>{re.escape(old)})(?=")', re.MULTILINE
+    key, value = rf"[\"']?{re.escape(crate)}[\"']?", rf"(?P<quote>[\"']){re.escape(old)}(?P=quote)"
+    field = r"version\s*=\s*"
+    forms = (
+        # crate = "1", crate = { version = "1" } and crate.version = "1"
+        rf"^(?P<head>[ \t]*{key}(?:\s*\.\s*{field}|\s*=\s*(?:\{{[^\n]*?\b{field})?)){value}",
+        # [dependencies.crate] with version = "1" on a line below
+        rf"^(?P<head>[ \t]*\[[^\]\n]*dependencies\.{key}\][^\n]*\n(?:(?![ \t]*\[)[^\n]*\n)*?[ \t]*{field}){value}",
     )
-    changed, count = line.subn(lambda match: match["head"] + new, text)
-    if count != 1:
-        raise ChainError(f"expected one {crate} requirement line in Cargo.toml, found {count}")
-    return changed
+    for form in forms:
+        text = re.sub(form, lambda match: f"{match['head']}{match['quote']}{new}{match['quote']}", text, flags=re.MULTILINE)
+    if direct_requirement(tomllib.loads(text), crate) != new:
+        raise ChainError(f"cannot find the {crate} requirement {old} in Cargo.toml; update it by hand")
+    return text
 
 
 def hours_since(moment: str, now: datetime) -> float:
@@ -165,7 +179,7 @@ def hours_since(moment: str, now: datetime) -> float:
     return (now - datetime.fromisoformat(moment.replace("Z", "+00:00"))).total_seconds() / 3600
 
 
-def release_in_progress(owner: str, repository: str, live: Version, github: Fetch) -> str:
+def release_in_progress(owner: str, repository: str, live: dict[str, Version], github: Fetch) -> str:
     """Say which release of an upstream is proposed or merged but not yet live."""
     where = f"/repos/{owner}/{repository}"
     pulls = github(f"{where}/pulls?state=open&base=main&per_page=100")
@@ -179,7 +193,10 @@ def release_in_progress(owner: str, repository: str, live: Version, github: Fetc
     text = manifest.get("package", {}).get("version")
     if not isinstance(text, str):
         text = manifest.get("workspace", {}).get("package", {}).get("version", "")
-    if (version := stable(text)) and version > live:
+    # Crates in one repository can have versions of their own. The root version
+    # belongs to the root package, or else to the crates that share the highest one.
+    newest = live.get(manifest.get("package", {}).get("name", ""), max(live.values()))
+    if (version := stable(text)) and version > newest:
         return f"{repository} v{text} is merged but not on crates.io yet"
     return ""
 
@@ -224,17 +241,16 @@ def locked_version(root: Path, crate: str, manifest: dict) -> str:
     return locked[0]
 
 
-def update_for(crate: str, locked: str, usable: dict[Version, str], manifest: dict, refused: set[str]) -> Update | None:
+def update_for(crate: str, locked: str, usable: dict[Version, Published], manifest: dict, refused: set[str]) -> Update | None:
     """Return the move to the newest version, or None when the lockfile has it."""
     current, target = stable(locked), max(usable)
     if current is None or target <= current:
         return None
-    text = ".".join(map(str, target))
     # The wait counts from the first version this repository has neither taken nor refused.
-    published = min((moment for version, moment in usable.items()
-                     if version > current and f"{crate}@{'.'.join(map(str, version))}" not in refused), default=usable[target])
+    published = min((found.moment for version, found in usable.items()
+                     if version > current and f"{crate}@{found.text}" not in refused), default=usable[target].moment)
     accepted = accepts(direct_requirement(manifest, crate), target)
-    return Update(crate, locked, text, published, "" if accepted else text)
+    return Update(crate, locked, usable[target].text, published, "" if accepted else ".".join(map(str, target)))
 
 
 def make_plan(
@@ -248,16 +264,16 @@ def make_plan(
     owner, refused = caller.split("/")[0], refused_versions(caller, github)
     updates, busy, skipped = [], [], []
     for repository, crates in listed.items():
-        live_versions = []
+        live = {}
         for crate in crates:
             usable = usable_versions(index(index_path(crate)))
-            live_versions.append(max(usable))
+            live[crate] = max(usable)
             update = update_for(crate, locked_version(root, crate, manifest), usable, manifest, refused)
             if update is not None and f"{crate}@{update.target}" in refused:
                 skipped.append(f"{crate} {update.target} was proposed and closed; waiting for its next version")
             elif update is not None:
                 updates.append(update)
-        if reason := release_in_progress(owner, repository, min(live_versions), github):
+        if reason := release_in_progress(owner, repository, live, github):
             busy.append(reason)
     if not updates:
         return Plan("retire" if opened else "none", (), ("nothing new to move to", *skipped, *busy), opened)
@@ -359,17 +375,21 @@ class Client:
         return [json.loads(line) for line in self.send("GET", route)[1].splitlines() if line.strip()]
 
 
-def retire(where: str, pulls: list[dict], reason: str, api: Client) -> None:
+def retire(where: str, listed: list[dict], reason: str, api: Client) -> None:
     """Close outdated chain pull requests, marked so they do not count as refused."""
-    for pull in pulls:
-        api.send("PATCH", f"{where}/pulls/{pull['number']}",
+    for number in map(itemgetter("number"), listed):
+        pull = api.json(f"{where}/pulls/{number}")
+        if pull["state"] != "open":
+            continue  # A person closed it just now, and that close has to count.
+        api.send("PATCH", f"{where}/pulls/{number}",
                  {"state": "closed", "body": f"{pull.get('body') or ''}\n{reason}\n\n{REPLACED}\n"})
 
 
-def outdated(plan: Plan, own: list[dict], base: str, main_sha: str) -> str:
+def outdated(plan: Plan, repository: str, base: str, api: Client) -> str:
     """Say what changed since the plan was made, if anything did."""
-    if main_sha != base:
+    if api.json(f"/repos/{repository}/git/ref/heads/main")["object"]["sha"] != base:
         return "main moved while this run was working"
+    own = chain_pulls(repository, "open", api.json)
     changed = sorted({pull["number"] for pull in own} ^ set(plan.open_pulls))
     return f"#{', #'.join(map(str, changed))} opened or closed after this plan was made" if changed else ""
 
@@ -378,7 +398,7 @@ def propose(root: Path, repository: str, plan: Plan, base: str, api: Client) -> 
     """Open the pull request unless it is already open, then retire older ones."""
     where, own = f"/repos/{repository}", chain_pulls(repository, "open", api.json)
     # A plan is only valid for the state it was made from, so check that before any write.
-    if reason := outdated(plan, own, base, api.json(f"{where}/git/ref/heads/main")["object"]["sha"]):
+    if reason := outdated(plan, repository, base, api):
         return f"{reason}; the next run decides afresh"
     if plan.action == "retire":
         retire(where, own, "Closed: main no longer needs these versions.", api)
@@ -401,8 +421,13 @@ def propose(root: Path, repository: str, plan: Plan, base: str, api: Client) -> 
     # GitHub signs commits that an App makes through this API.
     commit = created("/git/commits", {"message": title_for(plan), "tree": tree_sha, "parents": [base]})["sha"]
     branch = f"{same}-{base[:7]}"
+    # Look once more: a close or a parallel run since the first check has to count.
+    if reason := outdated(plan, repository, base, api):
+        return f"{reason}; the next run decides afresh"
     status, _ = api.send("POST", f"{where}/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit}, allow=(422,))
     if status == 422:  # an earlier run created the branch and stopped before the pull request
+        if reason := outdated(plan, repository, base, api):  # or a parallel run just used it
+            return f"{reason}; the next run decides afresh"
         api.send("PATCH", f"{where}/git/refs/heads/{branch}", {"sha": commit, "force": True})
     number = created("/pulls", {"title": title_for(plan), "body": body_for(plan), "head": branch, "base": "main"})["number"]
     retire(where, own, f"Replaced by #{number}.", api)
