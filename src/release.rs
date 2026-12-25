@@ -924,11 +924,18 @@ impl ReleasePublisher {
                 existing.number,
                 &closing_body,
             )?;
-            let body = format!(
+            let replacement_body = format!(
                 "{body}\n\nReplaces #{} because `{base}` moved past the base GitHub recorded for it.",
                 existing.number
             );
-            return match self.github.create_pull_request(owner, repo, title, &body, head, base) {
+            return match self.github.create_pull_request(
+                owner,
+                repo,
+                title,
+                &replacement_body,
+                head,
+                base,
+            ) {
                 Ok(created) => {
                     report.outcome = ReleaseOutcome::PullRequestCreated;
                     Ok(Some(created))
@@ -941,7 +948,14 @@ impl ReleasePublisher {
                     if self.github.find_open_pull_request(owner, repo, head, base)?.is_some() {
                         return Ok(None);
                     }
-                    match self.github.reopen_pull_request(owner, repo, existing.number) {
+                    // Drop the marker again, so closing the reopened
+                    // proposal by hand later still discards its version.
+                    match self.github.reopen_pull_request_with_body(
+                        owner,
+                        repo,
+                        existing.number,
+                        body,
+                    ) {
                     Ok(()) => Err(error.context(format!(
                         "could not open a replacement for release pull request #{}; reopened it",
                         existing.number

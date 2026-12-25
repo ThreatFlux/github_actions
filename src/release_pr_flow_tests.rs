@@ -880,9 +880,17 @@ fn refresh_reopens_the_proposal_when_its_replacement_cannot_be_opened() {
         .create();
     let no_newer_proposal =
         server.mock("GET", FIND_RELEASE_PR).expect(1).with_status(200).with_body("[]").create();
+    let reopen_with_marker = server
+        .mock("PATCH", "/repos/acme/demo/pulls/88")
+        .match_body(Matcher::AllOf(vec![
+            Matcher::PartialJsonString(r#"{"state":"open"}"#.into()),
+            Matcher::Regex("automated-release-replacing".into()),
+        ]))
+        .expect(0)
+        .create();
     let reopen = server
         .mock("PATCH", "/repos/acme/demo/pulls/88")
-        .match_body(Matcher::JsonString(r#"{"state":"open"}"#.into()))
+        .match_body(Matcher::PartialJsonString(r#"{"state":"open"}"#.into()))
         .expect(1)
         .with_status(200)
         .with_body(r#"{"number":88,"html_url":"https://github.com/acme/demo/pull/88"}"#)
@@ -901,6 +909,7 @@ fn refresh_reopens_the_proposal_when_its_replacement_cannot_be_opened() {
     close.assert();
     create.assert();
     no_newer_proposal.assert();
+    reopen_with_marker.assert();
     reopen.assert();
 }
 

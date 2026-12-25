@@ -323,12 +323,7 @@ struct UpdatePullRequestRequest<'a> {
 }
 
 #[derive(Debug, Serialize)]
-struct PullRequestStateRequest<'a> {
-    state: &'a str,
-}
-
-#[derive(Debug, Serialize)]
-struct ClosePullRequestWithBodyRequest<'a> {
+struct PullRequestStateWithBodyRequest<'a> {
     state: &'a str,
     body: &'a str,
 }
@@ -1090,7 +1085,7 @@ impl GitHubClient {
     ) -> Result<()> {
         self.patch_json(
             &format!("/repos/{owner}/{repository}/pulls/{number}"),
-            &ClosePullRequestWithBodyRequest { state: "closed", body },
+            &PullRequestStateWithBodyRequest { state: "closed", body },
             || format!("close pull request {number} for {owner}/{repository}"),
         )?;
         Ok(())
@@ -1123,21 +1118,18 @@ impl GitHubClient {
         }))
     }
 
-    pub fn reopen_pull_request(&self, owner: &str, repository: &str, number: u64) -> Result<()> {
-        self.set_pull_request_state(owner, repository, number, "open")
-    }
-
-    fn set_pull_request_state(
+    /// Reopens a pull request and replaces its body in the same request.
+    pub fn reopen_pull_request_with_body(
         &self,
         owner: &str,
         repository: &str,
         number: u64,
-        state: &str,
+        body: &str,
     ) -> Result<()> {
         self.patch_json(
             &format!("/repos/{owner}/{repository}/pulls/{number}"),
-            &PullRequestStateRequest { state },
-            || format!("set pull request {number} to {state} for {owner}/{repository}"),
+            &PullRequestStateWithBodyRequest { state: "open", body },
+            || format!("reopen pull request {number} for {owner}/{repository}"),
         )?;
         Ok(())
     }
