@@ -29,6 +29,7 @@ import argparse
 import base64
 import hashlib
 import http.client
+import itertools
 import json
 import os
 import re
@@ -43,6 +44,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 BRANCH_PREFIX = "automation/crate-chain/"
+PAGE_SIZE = 100
 REPLACED = "<!-- crate-chain-replaced -->"
 TARGETS = re.compile(r"<!-- crate-chain: ([^>]*) -->")
 FILES = ("Cargo.toml", "Cargo.lock")
@@ -180,7 +182,14 @@ def release_in_progress(owner: str, repository: str, live: Version, github: Fetc
 
 def chain_pulls(repository: str, state: str, github: Fetch) -> list[dict]:
     """Return this repository's own chain pull requests, most recently updated first."""
-    found = github(f"/repos/{repository}/pulls?state={state}&base=main&sort=updated&direction=desc&per_page=100")
+    # Read every page: a pull request someone closed long ago still counts.
+    found: list[dict] = []
+    for number in itertools.count(1):
+        page = github(f"/repos/{repository}/pulls?state={state}&base=main&sort=updated&direction=desc"
+                      f"&per_page={PAGE_SIZE}&page={number}")
+        found += page
+        if len(page) < PAGE_SIZE:
+            break
     return [pull for pull in found if pull["head"]["ref"].startswith(BRANCH_PREFIX)
             and (pull["head"]["repo"] or {}).get("full_name") == repository]
 

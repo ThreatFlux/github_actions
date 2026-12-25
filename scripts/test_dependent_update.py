@@ -54,7 +54,8 @@ class PlanTests(unittest.TestCase):
     def github(self, route):
         repository = route.split("/")[3]
         if repository == "app":
-            return self.own["open" if "state=open" in route else "closed"]
+            page = int(route.rsplit("&page=", 1)[1])
+            return self.own["open" if "state=open" in route else "closed"][(page - 1) * 100 : page * 100]
         if "/pulls?" in route:
             return self.pulls[repository]
         section = "workspace.package" if repository == "base-two" else "package"
@@ -115,6 +116,15 @@ class PlanTests(unittest.TestCase):
         self.close_by_hand("base-one@0.4.2", body=f"<!-- crate-chain: base-one@0.4.2 -->{chain.REPLACED}")
         self.close_by_hand("base-one@0.4.2", merged_at="2026-12-25T00:00:00Z")
         self.assertEqual(self.plan().action, "propose")
+
+    def test_a_refusal_older_than_the_first_page_still_counts(self):
+        self.index["base-one"].append(release("0.4.2"))
+        other = {"number": 1, "head": {"ref": "dependabot/x", "repo": {"full_name": "ThreatFlux/app"}}}
+        for newer in (99, 100, 250):
+            with self.subTest(newer=newer):
+                self.own["closed"] = [other] * newer
+                self.close_by_hand("base-one@0.4.2")
+                self.assertEqual(self.plan().action, "none")
 
     def test_an_open_pull_request_nobody_needs_is_retired(self):
         self.own["open"] = [{"number": 4, "head": {"ref": "automation/crate-chain/x", "repo": {"full_name": "ThreatFlux/app"}}}]
