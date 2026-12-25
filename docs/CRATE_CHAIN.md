@@ -12,8 +12,8 @@ Crates that other ThreatFlux repositories depend on are updated and released fir
 Every other repository neither uses a ThreatFlux crate nor is used by one, so it can update at any time.
 
 1. **Monday 06:00 UTC:** Dependabot opens group 1's routine updates.
-2. **Release:** when a merged update changed a requirement that the crate publishes, `release-on-dependency-change` proposes a patch release. A
-   lockfile-only update releases nothing, because it cannot reach the crates that depend on it.
+2. **Release:** when a merged update changed a requirement that the crate publishes, `release-on-dependency-change` proposes at least a patch
+   release. A lockfile-only update releases nothing, because it cannot reach the crates that depend on it.
 3. **Chain:** group 2 runs `reusable-crate-chain.yml` every three hours. Once a new version is on crates.io, and no other listed crate is
    part-way through a release, it opens one pull request. A release that stalls holds the others back for at most `max-wait-hours`.
 4. **Friday 06:00 UTC:** Dependabot opens group 2's other routine updates.

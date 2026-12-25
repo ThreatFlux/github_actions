@@ -28,6 +28,7 @@ class PreviewRuntimeGuardTests(unittest.TestCase):
         image=IMAGE,
         help_text="--dry-run --analysis-sha <SHA>",
         pre_v1_breaking_minor=False,
+        release_on_dependency_change=False,
     ):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -50,6 +51,7 @@ class PreviewRuntimeGuardTests(unittest.TestCase):
                 EXPECTED_IMAGE=IMAGE,
                 FAKE_HELP=help_text,
                 PRE_V1_BREAKING_MINOR=str(pre_v1_breaking_minor).lower(),
+                RELEASE_ON_DEPENDENCY_CHANGE=str(release_on_dependency_change).lower(),
             )
             return run_gate_script(
                 workflow_step("Verify candidate-preview runtime capability"), env
@@ -70,6 +72,15 @@ class PreviewRuntimeGuardTests(unittest.TestCase):
         self.assertIn("does not support pre-v1-breaking-minor", result.stderr)
         supported = self.capability(
             help_text="--analysis-sha --pre-v1-breaking-minor", pre_v1_breaking_minor=True
+        )
+        self.assertEqual(supported.returncode, 0, supported.stderr)
+
+    def test_preview_requires_support_for_dependency_releases(self):
+        result = self.capability(release_on_dependency_change=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not support release-on-dependency-change", result.stderr)
+        supported = self.capability(
+            help_text="--analysis-sha --minimum-bump", release_on_dependency_change=True
         )
         self.assertEqual(supported.returncode, 0, supported.stderr)
 

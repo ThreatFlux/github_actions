@@ -110,6 +110,10 @@ inputs:
     description: Version bump strategy. Use auto, major, minor, or patch. Leave empty to use the default (auto, derived from conventional commits). (release only)
     required: false
     default: ""
+  minimum-bump:
+    description: Lowest bump to release when bump is auto, even if no commit asks for one. Use major, minor, or patch. Leave empty for no minimum. (release only)
+    required: false
+    default: ""
   pre-v1-breaking-minor:
     description: Infer a minor bump for breaking changes before 1.0. The default requires a major bump. (release only)
     required: false

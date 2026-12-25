@@ -28,7 +28,7 @@ on:
         type: string
       release-on-dependency-change:
         description: >-
-          With bump auto, also propose a patch release when a requirement that the published crate ships changed since the last tag. For library
+          With bump auto, release at least a patch when a requirement that the published crate ships changed since the last tag. For library
           crates other repositories depend on; lockfile-only and development updates still release nothing.
         required: false
         default: false
@@ -150,11 +150,10 @@ jobs:
     permissions:
       actions: read
       contents: read
-      pull-requests: read
     outputs:
       should-release: ${{ steps.gate.outputs.should-release }}
       target-sha: ${{ steps.target.outputs.sha }}
-      bump: ${{ steps.dependencies.outputs.bump || inputs.bump }}
+      minimum-bump: ${{ steps.dependencies.outputs.minimum-bump }}
     steps:
       - name: Checkout target commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -299,23 +298,8 @@ jobs:
         id: dependencies
         if: inputs.release-on-dependency-change && steps.gate.outputs.should-release == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
-          BUMP: ${{ inputs.bump }}
           TAG_PREFIX: ${{ inputs.tag-prefix }}
-          RELEASE_BRANCH: ${{ inputs.release-branch }}
-        run: |
-          set -euo pipefail
-          # A higher version chosen in the open release proposal must survive.
-          proposal="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f base=main \
-            -f "head=${GITHUB_REPOSITORY_OWNER}:${RELEASE_BRANCH}" --jq '.[0].head.sha // ""')"
-          arguments=()
-          if [[ -n "$proposal" ]]; then
-            gh api -H 'Accept: application/vnd.github.raw+json' \
-              "repos/$GITHUB_REPOSITORY/contents/Cargo.toml?ref=$proposal" > "$RUNNER_TEMP/proposal.toml"
-            arguments=(--proposal "$RUNNER_TEMP/proposal.toml")
-          fi
-          python3 -I .release-action/scripts/dependency_release_gate.py --repo . --bump "$BUMP" --tag-prefix "$TAG_PREFIX" \
-            "${arguments[@]}"
+        run: python3 -I .release-action/scripts/dependency_release_gate.py --repo . --tag-prefix "$TAG_PREFIX"
   preview:
     name: Preview release without writes
     needs: check
@@ -346,6 +330,7 @@ jobs:
         env:
           ACTION_ROOT: .
           PRE_V1_BREAKING_MINOR: ${{ inputs.pre-v1-breaking-minor }}
+          RELEASE_ON_DEPENDENCY_CHANGE: ${{ inputs.release-on-dependency-change }}
         run: |
           set -euo pipefail
           image="$(awk '$1 == "FROM" { print $2; exit }' "${ACTION_ROOT}/runtime/Dockerfile")"
@@ -356,6 +341,10 @@ jobs:
           help="$(docker run --rm "${image}" release --help)"
           if [[ "${PRE_V1_BREAKING_MINOR:-false}" == true ]] && ! grep -Fq -- '--pre-v1-breaking-minor' <<< "${help}"; then
             echo "the pinned runtime does not support pre-v1-breaking-minor" >&2
+            exit 1
+          fi
+          if [[ "${RELEASE_ON_DEPENDENCY_CHANGE:-false}" == true ]] && ! grep -Fq -- '--minimum-bump' <<< "${help}"; then
+            echo "the pinned runtime does not support release-on-dependency-change" >&2
             exit 1
           fi
           if ! grep -Fq -- '--analysis-sha' <<< "${help}"; then
@@ -381,7 +370,8 @@ jobs:
           token: ${{ github.token }}
           expected-head: ''
           analysis-sha: ${{ needs.check.outputs.target-sha }}
-          bump: ${{ needs.check.outputs.bump }}
+          bump: ${{ inputs.bump }}
+          minimum-bump: ${{ needs.check.outputs.minimum-bump }}
           pre-v1-breaking-minor: ${{ inputs.pre-v1-breaking-minor }}
           tag-prefix: ${{ inputs.tag-prefix }}
           update-major-alias: ${{ inputs.update-major-alias }}
@@ -464,6 +454,7 @@ jobs:
         env:
           ACTION_ROOT: .release-action
           PRE_V1_BREAKING_MINOR: ${{ inputs.pre-v1-breaking-minor }}
+          RELEASE_ON_DEPENDENCY_CHANGE: ${{ inputs.release-on-dependency-change }}
           DRAFT_RELEASE: ${{ inputs.draft-release }}
         run: |
           set -euo pipefail
@@ -475,6 +466,10 @@ jobs:
           help="$(docker run --rm "${image}" release --help)"
           if [[ "${PRE_V1_BREAKING_MINOR:-false}" == true ]] && ! grep -Fq -- '--pre-v1-breaking-minor' <<< "${help}"; then
             echo "the pinned runtime does not support pre-v1-breaking-minor" >&2
+            exit 1
+          fi
+          if [[ "${RELEASE_ON_DEPENDENCY_CHANGE:-false}" == true ]] && ! grep -Fq -- '--minimum-bump' <<< "${help}"; then
+            echo "the pinned runtime does not support release-on-dependency-change" >&2
             exit 1
           fi
           if ! grep -Fq -- '--expected-head' <<< "${help}"; then
@@ -521,7 +516,8 @@ jobs:
           command: release
           expected-head: ${{ needs.check.outputs.target-sha }}
           token: ${{ steps.github-app-token.outputs.token || secrets.release-token || github.token }}
-          bump: ${{ needs.check.outputs.bump }}
+          bump: ${{ inputs.bump }}
+          minimum-bump: ${{ needs.check.outputs.minimum-bump }}
           pre-v1-breaking-minor: ${{ inputs.pre-v1-breaking-minor }}
           tag-prefix: ${{ inputs.tag-prefix }}
           update-major-alias: ${{ inputs.update-major-alias }}

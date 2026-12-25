@@ -249,12 +249,13 @@ pub struct ReleasePublisher {
     github: GitHubClient,
     draft_release: bool,
     pre_v1_breaking_minor: bool,
+    minimum_bump: Option<BumpLevel>,
 }
 
 impl ReleasePublisher {
     #[must_use]
     pub const fn new(github: GitHubClient) -> Self {
-        Self { github, draft_release: false, pre_v1_breaking_minor: false }
+        Self { github, draft_release: false, pre_v1_breaking_minor: false, minimum_bump: None }
     }
 
     /// Create a draft release object so a native publisher can attach and
@@ -270,6 +271,15 @@ impl ReleasePublisher {
     #[must_use]
     pub const fn with_pre_v1_breaking_minor(mut self, enabled: bool) -> Self {
         self.pre_v1_breaking_minor = enabled;
+        self
+    }
+
+    /// Release at least this bump when it is inferred, even when no commit
+    /// asks for one. An explicit bump and a pending manifest version ignore it,
+    /// and a higher version in the open release pull request still wins.
+    #[must_use]
+    pub const fn with_minimum_bump(mut self, minimum: Option<BumpLevel>) -> Self {
+        self.minimum_bump = minimum;
         self
     }
 
@@ -363,7 +373,9 @@ impl ReleasePublisher {
         analysis: Analysis,
         correction: Option<BumpLevel>,
     ) -> Result<ReleaseReport> {
-        let bump = options.bump.or_else(|| analysis.inferred_bump(self.pre_v1_breaking_minor));
+        let bump = options
+            .bump
+            .or_else(|| analysis.inferred_bump(self.pre_v1_breaking_minor).max(self.minimum_bump));
         let bump = bump.max(correction);
         let mut report = initial_report(&analysis, bump);
 

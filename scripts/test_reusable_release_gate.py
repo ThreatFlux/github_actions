@@ -350,7 +350,8 @@ class ReleaseGateTests(unittest.TestCase):
         )
 
     def runtime_capability(
-        self, help_text, immutable=True, draft_release=False, pre_v1_breaking_minor=False
+        self, help_text, immutable=True, draft_release=False, pre_v1_breaking_minor=False,
+        release_on_dependency_change=False,
     ):
         source = WORKFLOW.read_text(encoding="utf-8")
         step = source.split(
@@ -379,6 +380,7 @@ class ReleaseGateTests(unittest.TestCase):
                 FAKE_HELP=help_text,
                 DRAFT_RELEASE=str(draft_release).lower(),
                 PRE_V1_BREAKING_MINOR=str(pre_v1_breaking_minor).lower(),
+                RELEASE_ON_DEPENDENCY_CHANGE=str(release_on_dependency_change).lower(),
                 PATH=str(root) + os.pathsep + os.environ["PATH"],
             )
             return run_gate_script(script, env)
@@ -415,6 +417,15 @@ class ReleaseGateTests(unittest.TestCase):
         )
         self.assertEqual(supported.returncode, 0, supported.stderr)
 
+    def test_dependency_releases_require_a_runtime_that_supports_a_minimum(self):
+        result = self.runtime_capability("--expected-head", release_on_dependency_change=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not support release-on-dependency-change", result.stderr)
+        supported = self.runtime_capability(
+            "--expected-head --minimum-bump", release_on_dependency_change=True
+        )
+        self.assertEqual(supported.returncode, 0, supported.stderr)
+
     def test_runtime_capability_check_refuses_a_mutable_image(self):
         result = self.runtime_capability("--expected-head", immutable=False)
         self.assertNotEqual(result.returncode, 0)
@@ -444,6 +455,10 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertIn("draft-release: ${{ inputs.draft-release }}", preview)
         for job in (release, preview):
             self.assertIn("pre-v1-breaking-minor: ${{ inputs.pre-v1-breaking-minor }}", job)
+            # The dependency minimum never replaces the caller's bump, so the
+            # release tool still reads the open proposal when it publishes.
+            self.assertIn("bump: ${{ inputs.bump }}", job)
+            self.assertIn("minimum-bump: ${{ needs.check.outputs.minimum-bump }}", job)
         self.assertIn("token: ${{ github.token }}", preview)
         self.assertNotIn("secrets.", preview)
         self.assertNotIn(": write", preview)

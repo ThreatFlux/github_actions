@@ -20,7 +20,8 @@ versions, so a repeated run finds the open pull request and leaves it (and its
 approvals) alone. When the targets change, or main has moved into a conflict,
 it opens a new pull request on current main and closes the one it replaces.
 When a person closes one, the versions it proposed are not proposed again; the
-next version of each crate is.
+next version of each crate is. It writes nothing when main moved or another run
+opened a pull request after the plan was made: the next run decides afresh.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ import tomllib
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from operator import itemgetter
 from pathlib import Path
 
 BRANCH_PREFIX = "automation/crate-chain/"
@@ -78,6 +80,8 @@ class Plan:
     action: str
     updates: tuple[Update, ...]
     reasons: tuple[str, ...]
+    # The chain pull requests that were open when the plan was made.
+    open_pulls: tuple[int, ...] = ()
 
 
 def stable(text: str) -> Version | None:
@@ -212,14 +216,15 @@ def locked_version(packages: list[dict], crate: str) -> str:
     return locked[0]
 
 
-def update_for(crate: str, locked: str, usable: dict[Version, str], manifest: dict) -> Update | None:
+def update_for(crate: str, locked: str, usable: dict[Version, str], manifest: dict, refused: set[str]) -> Update | None:
     """Return the move to the newest version, or None when the lockfile has it."""
     current, target = stable(locked), max(usable)
     if current is None or target <= current:
         return None
     text = ".".join(map(str, target))
-    # The wait counts from the first version this repository has not taken.
-    published = min(moment for version, moment in usable.items() if version > current)
+    # The wait counts from the first version this repository has neither taken nor refused.
+    published = min((moment for version, moment in usable.items()
+                     if version > current and f"{crate}@{'.'.join(map(str, version))}" not in refused), default=usable[target])
     accepted = accepts(direct_requirement(manifest, crate), target)
     return Update(crate, locked, text, published, "" if accepted else text)
 
@@ -232,13 +237,14 @@ def make_plan(
     manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
     packages = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]
     owner, refused = caller.split("/")[0], refused_versions(caller, github)
+    opened = tuple(map(itemgetter("number"), chain_pulls(caller, "open", github)))
     updates, busy, skipped = [], [], []
     for repository, crates in listed.items():
         live_versions = []
         for crate in crates:
             usable = usable_versions(index(index_path(crate)))
             live_versions.append(max(usable))
-            update = update_for(crate, locked_version(packages, crate), usable, manifest)
+            update = update_for(crate, locked_version(packages, crate), usable, manifest, refused)
             if update is not None and f"{crate}@{update.target}" in refused:
                 skipped.append(f"{crate} {update.target} was proposed and closed; waiting for its next version")
             elif update is not None:
@@ -246,12 +252,11 @@ def make_plan(
         if reason := release_in_progress(owner, repository, min(live_versions), github):
             busy.append(reason)
     if not updates:
-        stale = chain_pulls(caller, "open", github)
-        return Plan("retire" if stale else "none", (), ("nothing new to move to", *skipped, *busy))
+        return Plan("retire" if opened else "none", (), ("nothing new to move to", *skipped, *busy), opened)
     waited = max(hours_since(update.published_at, now) for update in updates)
     if busy and waited < max_wait_hours:
-        return Plan("wait", tuple(updates), (*busy, f"waited {waited:.0f} of at most {max_wait_hours:.0f} hours"))
-    return Plan("propose", tuple(updates), (*skipped, *(f"not waiting any longer: {reason}" for reason in busy)))
+        return Plan("wait", tuple(updates), (*busy, f"waited {waited:.0f} of at most {max_wait_hours:.0f} hours"), opened)
+    return Plan("propose", tuple(updates), (*skipped, *(f"not waiting any longer: {reason}" for reason in busy)), opened)
 
 
 def apply(root: Path, plan: Plan) -> None:
@@ -347,9 +352,20 @@ def retire(where: str, pulls: list[dict], reason: str, api: Client) -> None:
                  {"state": "closed", "body": f"{pull.get('body') or ''}\n{reason}\n\n{REPLACED}\n"})
 
 
+def outdated(plan: Plan, own: list[dict], base: str, main_sha: str) -> str:
+    """Say what changed since the plan was made, if anything did."""
+    if main_sha != base:
+        return "main moved while this run was working"
+    newer = [f"#{pull['number']}" for pull in own if pull["number"] not in plan.open_pulls]
+    return f"another run opened {', '.join(newer)} after this plan was made" if newer else ""
+
+
 def propose(root: Path, repository: str, plan: Plan, base: str, api: Client) -> str:
     """Open the pull request unless it is already open, then retire older ones."""
     where, own = f"/repos/{repository}", chain_pulls(repository, "open", api.json)
+    # A plan is only valid for the state it was made from, so check that before any write.
+    if reason := outdated(plan, own, base, api.json(f"{where}/git/ref/heads/main")["object"]["sha"]):
+        return f"{reason}; the next run decides afresh"
     if plan.action == "retire":
         retire(where, own, "Closed: main no longer needs these versions.", api)
         return f"closed {len(own)} outdated pull request(s)"
@@ -364,8 +380,6 @@ def propose(root: Path, repository: str, plan: Plan, base: str, api: Client) -> 
     def created(route: str, payload: object) -> dict:
         return json.loads(api.send("POST", f"{where}{route}", payload)[1])
 
-    if api.json(f"{where}/git/ref/heads/main")["object"]["sha"] != base:
-        return "main moved while this run was working; the next run starts from the new commit"
     tree = [{"path": name, "mode": "100644", "type": "blob", "sha": created("/git/blobs", {
         "encoding": "base64", "content": base64.b64encode((root / name).read_bytes()).decode()})["sha"]} for name in FILES]
     parent = api.json(f"{where}/git/commits/{base}")
@@ -384,7 +398,8 @@ def propose(root: Path, repository: str, plan: Plan, base: str, api: Client) -> 
 def load_plan(path: Path) -> Plan:
     """Read the plan an earlier step wrote."""
     data = json.loads(path.read_text(encoding="utf-8"))
-    return Plan(data["action"], tuple(Update(**update) for update in data["updates"]), tuple(data["reasons"]))
+    return Plan(data["action"], tuple(Update(**update) for update in data["updates"]), tuple(data["reasons"]),
+                tuple(data["open_pulls"]))
 
 
 def main() -> int:

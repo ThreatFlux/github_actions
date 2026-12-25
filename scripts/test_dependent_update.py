@@ -4,6 +4,7 @@ import base64
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
@@ -110,6 +111,14 @@ class PlanTests(unittest.TestCase):
         self.assertEqual([update.crate for update in plan.updates], ["base-one"])
         self.open_release("base-two")
         self.assertEqual(self.plan().action, "wait")
+
+    def test_a_refused_version_does_not_use_up_its_successors_wait(self):
+        self.index["base-one"] += [release("0.4.2", published="2026-12-19T18:00:00Z"), release("0.4.3")]
+        self.open_release("base-two")
+        self.assertEqual(self.plan().action, "propose", "0.4.2 has waited six days")
+        self.close_by_hand("base-one@0.4.2")
+        plan = self.plan()
+        self.assertEqual((plan.action, plan.updates[0].target), ("wait", "0.4.3"))
 
     def test_replaced_and_merged_pull_requests_are_not_refusals(self):
         self.index["base-one"].append(release("0.4.2"))
@@ -232,8 +241,10 @@ class ProposeTests(unittest.TestCase):
     def pull(self, number, ref, repository="ThreatFlux/app"):
         return {"number": number, "head": {"ref": ref, "repo": {"full_name": repository}}}
 
-    def run_propose(self, api):
-        return chain.propose(self.root, "ThreatFlux/app", self.PLAN, "b" * 40, api)
+    def run_propose(self, api, action="propose", seen=None):
+        """Run a plan that saw every open pull request, unless told which ones it saw."""
+        seen = tuple(pull["number"] for pull in api.opened) if seen is None else seen
+        return chain.propose(self.root, "ThreatFlux/app", replace(self.PLAN, action=action, open_pulls=seen), "b" * 40, api)
 
     def test_it_opens_one_releasing_pull_request(self):
         api = FakeGitHub()
@@ -273,7 +284,7 @@ class ProposeTests(unittest.TestCase):
 
     def test_retire_closes_only_chain_pull_requests(self):
         api = FakeGitHub(opened=[self.pull(5, "automation/crate-chain/old"), self.pull(6, "dependabot/x")])
-        chain.propose(self.root, "ThreatFlux/app", chain.Plan("retire", (), ()), "b" * 40, api)
+        self.run_propose(api, action="retire")
         self.assertEqual([write[1] for write in api.writes], ["/pulls/5"])
 
     def test_other_pull_requests_are_never_touched(self):
@@ -281,10 +292,18 @@ class ProposeTests(unittest.TestCase):
         self.assertEqual(self.run_propose(api), "opened #99")
         self.assertFalse([write for write in api.writes if "/5" in write[1] or "/6" in write[1]])
 
-    def test_it_stops_when_main_moved(self):
-        api = FakeGitHub(main="d" * 40)
-        self.assertIn("main moved", self.run_propose(api))
-        self.assertEqual(api.writes, [])
+    def test_a_stale_plan_writes_nothing(self):
+        same, old = self.pull(5, chain.branch_for(self.PLAN) + "-aaaaaaa"), self.pull(4, "automation/crate-chain/old")
+        for action in ("propose", "retire"):
+            for opened in ([], [old], [same, old]):
+                with self.subTest(action=action, opened=len(opened)):
+                    moved = FakeGitHub(opened=opened, main="d" * 40)
+                    self.assertIn("main moved", self.run_propose(moved, action))
+                    self.assertEqual(moved.writes, [])
+                    newer = FakeGitHub(opened=[self.pull(9, "automation/crate-chain/new"), *opened])
+                    seen = tuple(pull["number"] for pull in opened)
+                    self.assertIn("another run opened #9", self.run_propose(newer, action, seen))
+                    self.assertEqual(newer.writes, [])
 
 
 if __name__ == "__main__":
