@@ -907,7 +907,7 @@ fn closes_with_replacement_marker() -> Matcher {
     ])
 }
 
-const FIND_CLOSED_RELEASE_PR: &str = "/repos/acme/demo/pulls?state=closed&head=acme%3Aautomation%2Frelease&base=main&sort=updated&direction=desc&per_page=1";
+const FIND_CLOSED_RELEASE_PR: &str = "/repos/acme/demo/pulls?state=closed&head=acme%3Aautomation%2Frelease&base=main&sort=created&direction=desc&per_page=1";
 
 /// The release branch holds `replacingsha`, a proposal for 1.0.0, while no
 /// release pull request is open.
@@ -1141,22 +1141,17 @@ fn replacement_marker_names_the_last_marked_commit() {
     );
 }
 
-/// The reopen of `number`. The first mock fails the test if the reopen still
+/// The reopen of `number`. It matches only a reopen whose body no longer
 /// carries the replacement marker.
 fn mock_reopen_without_marker(server: &mut ServerGuard, number: u64) -> Vec<Mock> {
-    let path = format!("/repos/acme/demo/pulls/{number}");
     vec![
         server
-            .mock("PATCH", path.as_str())
-            .match_body(Matcher::AllOf(vec![
-                Matcher::PartialJsonString(r#"{"state":"open"}"#.into()),
-                Matcher::Regex("automated-release-replacing".into()),
-            ]))
-            .expect(0)
-            .create(),
-        server
-            .mock("PATCH", path.as_str())
-            .match_body(Matcher::PartialJsonString(r#"{"state":"open"}"#.into()))
+            .mock("PATCH", format!("/repos/acme/demo/pulls/{number}").as_str())
+            .match_request(|request| {
+                let body =
+                    String::from_utf8_lossy(request.body().unwrap_or(&Vec::new())).into_owned();
+                body.contains(r#""state":"open""#) && !body.contains("automated-release-replacing")
+            })
             .expect(1)
             .with_status(200)
             .with_body(format!(

@@ -163,7 +163,7 @@ struct ClosedPullRequestResponse {
     merged_at: Option<String>,
 }
 
-/// The most recently updated closed pull request for a head and base.
+/// The most recently opened closed pull request for a head and base.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ClosedPullRequestInfo {
     pub number: u64,
@@ -1091,7 +1091,9 @@ impl GitHubClient {
         Ok(())
     }
 
-    /// The most recently updated closed pull request from `head` into `base`.
+    /// The most recently opened of the closed pull requests from `head` into
+    /// `base`. Ordering by creation keeps an edit to an older proposal from
+    /// taking the place of a newer one.
     pub fn find_latest_closed_pull_request(
         &self,
         owner: &str,
@@ -1103,7 +1105,7 @@ impl GitHubClient {
         let encoded_base = urlencoding::encode(base).into_owned();
         let response = self.send_with_retry(
             || self.get(&format!(
-                "/repos/{owner}/{repository}/pulls?state=closed&head={encoded_head}&base={encoded_base}&sort=updated&direction=desc&per_page=1"
+                "/repos/{owner}/{repository}/pulls?state=closed&head={encoded_head}&base={encoded_base}&sort=created&direction=desc&per_page=1"
             )),
             || format!("find closed release pull request for {owner}/{repository}"),
         )?;
