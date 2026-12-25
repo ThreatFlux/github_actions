@@ -34,8 +34,9 @@ import subprocess  # nosec B404
 import tomllib
 from pathlib import Path, PurePosixPath
 
-RELEASING_SUBJECT = re.compile(r"^(?:feat|fix)(?:\([^)]+\))?:", re.MULTILINE)
-BREAKING = re.compile(r"^(?:[A-Za-z][A-Za-z0-9-]*(?:\([^)]+\))?!:|BREAKING[- ]CHANGE\b)", re.MULTILINE)
+RELEASING_SUBJECT = re.compile(r"(?:feat|fix)(?:\([^)]+\))?:")
+BREAKING_SUBJECT = re.compile(r"[A-Za-z][A-Za-z0-9-]*(?:\([^)]+\))?!:")
+BREAKING_FOOTER = re.compile(r"^BREAKING[- ]CHANGE\b", re.MULTILINE)
 SHIPPED_TABLES = ("dependencies", "build-dependencies")
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
@@ -128,6 +129,24 @@ def shipped_requirements(found: dict[str, dict]) -> dict[tuple[str, str, str], o
     return shipped
 
 
+def asks_for_release(root: Path, span: str) -> bool:
+    """Say whether the release tool would infer a bump from these commits.
+
+    Only a commit's own subject counts, because an update's body can quote the
+    subjects of an upstream changelog. A merge commit counts only when it marks
+    a breaking change, and GitHub puts the pull request title in its body.
+    """
+    for kind in ("--no-merges", "--merges"):
+        for message in git(root, "log", kind, "--format=%B%x00", span).split("\0"):
+            lines = [line.strip() for line in message.splitlines() if line.strip()]
+            subjects = lines[:1] if kind == "--no-merges" else lines[:2]
+            if BREAKING_FOOTER.search(message) or any(map(BREAKING_SUBJECT.match, subjects)):
+                return True
+            if kind == "--no-merges" and any(map(RELEASING_SUBJECT.match, subjects)):
+                return True
+    return False
+
+
 def level_of(released: str, proposed: str) -> str | None:
     """Return the bump that leads from the released to the proposed version."""
     old, new = VERSION.fullmatch(released), VERSION.fullmatch(proposed)
@@ -152,11 +171,7 @@ def decide(root: Path, requested: str, prefix: str, proposal: str = "") -> tuple
     current = manifests(root, "HEAD")
     if package_version(current["Cargo.toml"]) != released:
         return requested, f"the manifest already moved past {tag}"
-    span = f"{tag}..HEAD"
-    # Like the release tool: features and fixes count by commit subject, and a
-    # merge commit counts only when it marks a breaking change.
-    if (RELEASING_SUBJECT.search(git(root, "log", "--no-merges", "--format=%s", span))
-            or BREAKING.search(git(root, "log", "--format=%B", span))):
+    if asks_for_release(root, f"{tag}..HEAD"):
         return requested, f"a commit since {tag} already asks for a release"
     before, after = shipped_requirements(manifests(root, tag)), shipped_requirements(current)
     changed = sorted({key[2] for key in before.keys() | after.keys() if before.get(key) != after.get(key)})

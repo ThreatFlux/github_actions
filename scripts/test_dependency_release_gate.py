@@ -78,8 +78,18 @@ class DependencyReleaseGateTests(unittest.TestCase):
                 self.assertEqual(decide(self.root, "auto", "v", manifest)[0], level)
 
     def test_text_inside_an_update_message_is_not_a_fix(self):
-        self.commit("chore(deps): bump zip\n\nfix: from the changelog of zip", zip_version="9.10")
+        self.commit("chore(deps): bump zip\n\nfix: from its changelog\nfeat(api)!: also from it", zip_version="9.10")
         self.assertEqual(self.bump(), "patch")
+
+    def test_a_merge_counts_only_when_its_title_is_breaking(self):
+        for title, expected in (("feat: add", "patch"), ("feat(api)!: rename", "auto")):
+            with self.subTest(title=title):
+                self.git("reset", "-q", "--hard", "v0.4.2")
+                self.git("checkout", "-q", "-B", "work")
+                self.commit("chore(deps): bump zip", zip_version="9.10")
+                self.git("checkout", "-q", "main")
+                self.git("merge", "-q", "--no-ff", "work", "-m", f"Merge pull request #1 from o/work\n\n{title}")
+                self.assertEqual(self.bump(), expected)
 
     def test_an_explicit_request_always_wins(self):
         self.commit("chore(deps): bump zip", zip_version="9.10")
