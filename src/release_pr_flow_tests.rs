@@ -880,21 +880,7 @@ fn refresh_reopens_the_proposal_when_its_replacement_cannot_be_opened() {
         .create();
     let no_newer_proposal =
         server.mock("GET", FIND_RELEASE_PR).expect(1).with_status(200).with_body("[]").create();
-    let reopen_with_marker = server
-        .mock("PATCH", "/repos/acme/demo/pulls/88")
-        .match_body(Matcher::AllOf(vec![
-            Matcher::PartialJsonString(r#"{"state":"open"}"#.into()),
-            Matcher::Regex("automated-release-replacing".into()),
-        ]))
-        .expect(0)
-        .create();
-    let reopen = server
-        .mock("PATCH", "/repos/acme/demo/pulls/88")
-        .match_body(Matcher::PartialJsonString(r#"{"state":"open"}"#.into()))
-        .expect(1)
-        .with_status(200)
-        .with_body(r#"{"number":88,"html_url":"https://github.com/acme/demo/pull/88"}"#)
-        .create();
+    let reopen = mock_reopen_without_marker(&mut server, 88);
     let _no_tagging = mock_no_tagging(&mut server);
 
     let error = publisher(&server)
@@ -909,8 +895,7 @@ fn refresh_reopens_the_proposal_when_its_replacement_cannot_be_opened() {
     close.assert();
     create.assert();
     no_newer_proposal.assert();
-    reopen_with_marker.assert();
-    reopen.assert();
+    assert_all(&reopen);
 }
 
 /// Matches the request that closes a stale proposal: it closes the pull
@@ -1154,4 +1139,29 @@ fn replacement_marker_names_the_last_marked_commit() {
         crate::release::replacement_marker_commit("<!-- automated-release-replacing: x y -->"),
         None
     );
+}
+
+/// The reopen of `number`. The first mock fails the test if the reopen still
+/// carries the replacement marker.
+fn mock_reopen_without_marker(server: &mut ServerGuard, number: u64) -> Vec<Mock> {
+    let path = format!("/repos/acme/demo/pulls/{number}");
+    vec![
+        server
+            .mock("PATCH", path.as_str())
+            .match_body(Matcher::AllOf(vec![
+                Matcher::PartialJsonString(r#"{"state":"open"}"#.into()),
+                Matcher::Regex("automated-release-replacing".into()),
+            ]))
+            .expect(0)
+            .create(),
+        server
+            .mock("PATCH", path.as_str())
+            .match_body(Matcher::PartialJsonString(r#"{"state":"open"}"#.into()))
+            .expect(1)
+            .with_status(200)
+            .with_body(format!(
+                r#"{{"number":{number},"html_url":"https://github.com/acme/demo/pull/{number}"}}"#
+            ))
+            .create(),
+    ]
 }
