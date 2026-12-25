@@ -242,8 +242,9 @@ class ProposeTests(unittest.TestCase):
         return {"number": number, "head": {"ref": ref, "repo": {"full_name": repository}}}
 
     def run_propose(self, api, action="propose", seen=None):
-        """Run a plan that saw every open pull request, unless told which ones it saw."""
-        seen = tuple(pull["number"] for pull in api.opened) if seen is None else seen
+        """Run a plan that saw every open chain pull request, unless told which ones it saw."""
+        if seen is None:
+            seen = tuple(pull["number"] for pull in chain.chain_pulls("ThreatFlux/app", "open", api.json))
         return chain.propose(self.root, "ThreatFlux/app", replace(self.PLAN, action=action, open_pulls=seen), "b" * 40, api)
 
     def test_it_opens_one_releasing_pull_request(self):
@@ -302,8 +303,11 @@ class ProposeTests(unittest.TestCase):
                     self.assertEqual(moved.writes, [])
                     newer = FakeGitHub(opened=[self.pull(9, "automation/crate-chain/new"), *opened])
                     seen = tuple(pull["number"] for pull in opened)
-                    self.assertIn("another run opened #9", self.run_propose(newer, action, seen))
+                    self.assertIn("#9 opened or closed", self.run_propose(newer, action, seen))
                     self.assertEqual(newer.writes, [])
+                    closed = FakeGitHub(opened=opened)
+                    self.assertIn("#8 opened or closed", self.run_propose(closed, action, (*seen, 8)))
+                    self.assertEqual(closed.writes, [])
 
 
 if __name__ == "__main__":

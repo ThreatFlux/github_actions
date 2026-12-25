@@ -20,8 +20,8 @@ versions, so a repeated run finds the open pull request and leaves it (and its
 approvals) alone. When the targets change, or main has moved into a conflict,
 it opens a new pull request on current main and closes the one it replaces.
 When a person closes one, the versions it proposed are not proposed again; the
-next version of each crate is. It writes nothing when main moved or another run
-opened a pull request after the plan was made: the next run decides afresh.
+next version of each crate is. It writes nothing when main moved or a chain pull
+request was opened or closed after the plan was made: the next run decides afresh.
 """
 
 from __future__ import annotations
@@ -236,8 +236,9 @@ def make_plan(
     """Compare the lockfile with crates.io and decide what to do now."""
     manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
     packages = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]
-    owner, refused = caller.split("/")[0], refused_versions(caller, github)
+    # Open before closed, so a pull request closed in between is seen as closed, now or by propose.
     opened = tuple(map(itemgetter("number"), chain_pulls(caller, "open", github)))
+    owner, refused = caller.split("/")[0], refused_versions(caller, github)
     updates, busy, skipped = [], [], []
     for repository, crates in listed.items():
         live_versions = []
@@ -356,8 +357,8 @@ def outdated(plan: Plan, own: list[dict], base: str, main_sha: str) -> str:
     """Say what changed since the plan was made, if anything did."""
     if main_sha != base:
         return "main moved while this run was working"
-    newer = [f"#{pull['number']}" for pull in own if pull["number"] not in plan.open_pulls]
-    return f"another run opened {', '.join(newer)} after this plan was made" if newer else ""
+    changed = sorted({pull["number"] for pull in own} ^ set(plan.open_pulls))
+    return f"#{', #'.join(map(str, changed))} opened or closed after this plan was made" if changed else ""
 
 
 def propose(root: Path, repository: str, plan: Plan, base: str, api: Client) -> str:
