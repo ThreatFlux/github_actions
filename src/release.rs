@@ -1175,8 +1175,13 @@ fn replacement_marker(commit_sha: &str) -> String {
 
 /// The proposal commit named by the last replacement marker in `body`.
 fn replacement_marker_commit(body: &str) -> Option<&str> {
-    let start = body.rfind(REPLACEMENT_MARKER_PREFIX)? + REPLACEMENT_MARKER_PREFIX.len();
-    let rest = &body[start..];
-    let commit = &rest[..rest.find(REPLACEMENT_MARKER_SUFFIX)?];
+    // The replacement appends its marker as the body's last line, after the
+    // proposal's own branch trailer. Text earlier in the body, such as a
+    // commit subject in the release notes, never counts as a marker.
+    let commit = body
+        .trim_end()
+        .strip_suffix(REPLACEMENT_MARKER_SUFFIX)?
+        .rsplit_once(REPLACEMENT_MARKER_PREFIX)?
+        .1;
     (!commit.is_empty() && commit.chars().all(|c| c.is_ascii_alphanumeric())).then_some(commit)
 }

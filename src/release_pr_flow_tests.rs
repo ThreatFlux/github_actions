@@ -1129,11 +1129,16 @@ fn a_retry_after_a_failed_recovery_keeps_the_selected_version() {
 #[test]
 fn replacement_marker_names_the_last_marked_commit() {
     let body = format!(
-        "old\n{}\nnew\n{}",
+        "old\n{}\nnew\n{}\n",
         crate::release::replacement_marker("aaa111"),
         crate::release::replacement_marker("bbb222")
     );
     assert_eq!(crate::release::replacement_marker_commit(&body), Some("bbb222"));
+    let marker_in_notes = format!(
+        "- {}\n\n<!-- automated-release-branch: automation/release/version -->",
+        crate::release::replacement_marker("aaa111")
+    );
+    assert_eq!(crate::release::replacement_marker_commit(&marker_in_notes), None);
     assert_eq!(crate::release::replacement_marker_commit("no marker"), None);
     assert_eq!(
         crate::release::replacement_marker_commit("<!-- automated-release-replacing: x y -->"),
