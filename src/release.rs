@@ -493,19 +493,23 @@ impl ReleasePublisher {
         let Some(closed) = closed.filter(|closed| !closed.merged) else {
             return Ok(false);
         };
-        let Some(marked) = replacement_marker_commit(&closed.body) else {
+        let Some(replacement) = parse_replacement_marker(&closed.body) else {
             return Ok(false);
         };
+        let marked = replacement.commit;
         // A person may reopen a marked proposal and close it again by hand
         // before any run rewrites its body. That closure discards the version
-        // even though the marker is still there. The tool closes proposals
-        // with the token that opened them, so its own closure has the
-        // author as the closer.
-        if !self.github.pull_request_closed_by_author(
-            &options.owner,
-            &options.repo,
-            closed.number,
-        )? {
+        // even though the marker is still there. The replacing run names the
+        // account that closed the proposal in its marker. A marker without
+        // that name, from a run that stopped right after the close, falls
+        // back to the account that opened the pull request.
+        let actors =
+            self.github.pull_request_actors(&options.owner, &options.repo, closed.number)?;
+        let Some(latest_closer) = actors.closer else {
+            return Ok(false);
+        };
+        let expected = replacement.closer.or(actors.author.as_deref());
+        if expected != Some(latest_closer.as_str()) {
             return Ok(false);
         }
         // A recovery run that failed to open the replacement may have moved
@@ -936,6 +940,7 @@ impl ReleasePublisher {
                 existing.number,
                 &closing_body,
             )?;
+            self.stamp_replacement_closer(owner, repo, existing.number, &closing_body, commit_sha);
             let replacement_body = format!(
                 "{body}\n\nReplaces #{} because `{base}` moved past the base GitHub recorded for it.",
                 existing.number
@@ -983,6 +988,32 @@ impl ReleasePublisher {
         let updated = self.github.update_pull_request(owner, repo, existing.number, title, body)?;
         report.outcome = ReleaseOutcome::PullRequestUpdated;
         Ok(Some(updated))
+    }
+
+    /// Names the account that just closed a stale proposal in its marker, so
+    /// a later run can tell that closure from one made by hand, even after
+    /// the repository switches release tokens. This is best effort: if it
+    /// fails, the marker without a name still works for the same token.
+    fn stamp_replacement_closer(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        closing_body: &str,
+        commit_sha: &str,
+    ) {
+        let Ok(actors) = self.github.pull_request_actors(owner, repo, number) else {
+            return;
+        };
+        let Some(closer) = actors.closer.filter(|login| is_marker_login(login)) else {
+            return;
+        };
+        let Some(unstamped) = closing_body.strip_suffix(&replacement_marker(commit_sha)) else {
+            return;
+        };
+        let stamped = format!("{unstamped}{}", replacement_marker_by(commit_sha, &closer));
+        // The pull request stays closed whether or not the stamp lands.
+        self.github.close_pull_request_with_body(owner, repo, number, &stamped).ok();
     }
 
     fn build_commit(&self, options: &ReleaseOptions, prepared: &PreparedRelease) -> Result<String> {
@@ -1186,14 +1217,43 @@ fn replacement_marker(commit_sha: &str) -> String {
 }
 
 /// The proposal commit named by the last replacement marker in `body`.
-fn replacement_marker_commit(body: &str) -> Option<&str> {
+/// A replacement marker: the pending proposal commit and, once the replacing
+/// run has stamped it, the account that closed the stale proposal.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) struct ReplacementMarker<'a> {
+    pub(crate) commit: &'a str,
+    pub(crate) closer: Option<&'a str>,
+}
+
+fn replacement_marker_by(commit_sha: &str, closer: &str) -> String {
+    format!("{REPLACEMENT_MARKER_PREFIX}{commit_sha} by {closer}{REPLACEMENT_MARKER_SUFFIX}")
+}
+
+/// GitHub logins are letters, digits and hyphens; app accounts end in `[bot]`.
+fn is_marker_login(login: &str) -> bool {
+    let name = login.strip_suffix("[bot]").unwrap_or(login);
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+fn parse_replacement_marker(body: &str) -> Option<ReplacementMarker<'_>> {
     // The replacement appends its marker as the body's last line, after the
     // proposal's own branch trailer. Text earlier in the body, such as a
     // commit subject in the release notes, never counts as a marker.
-    let commit = body
+    let content = body
         .trim_end()
         .strip_suffix(REPLACEMENT_MARKER_SUFFIX)?
         .rsplit_once(REPLACEMENT_MARKER_PREFIX)?
         .1;
-    (!commit.is_empty() && commit.chars().all(|c| c.is_ascii_alphanumeric())).then_some(commit)
+    let (commit, closer) = match content.split_once(" by ") {
+        Some((commit, closer)) => (commit, Some(closer)),
+        None => (content, None),
+    };
+    let commit_ok = !commit.is_empty() && commit.chars().all(|c| c.is_ascii_alphanumeric());
+    (commit_ok && closer.is_none_or(is_marker_login))
+        .then_some(ReplacementMarker { commit, closer })
+}
+
+#[cfg(test)]
+fn replacement_marker_commit(body: &str) -> Option<&str> {
+    parse_replacement_marker(body).map(|marker| marker.commit)
 }

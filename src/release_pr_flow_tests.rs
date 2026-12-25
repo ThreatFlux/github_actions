@@ -782,6 +782,7 @@ fn refresh_replaces_a_release_pull_request_whose_base_main_moved_past() {
                 r#"{{"number":{open},"html_url":"https://github.com/acme/demo/pull/{open}"}}"#
             ))
             .create();
+        let stamp = mock_replacement_stamp(&mut server, open);
         let create = server
             .mock("POST", "/repos/acme/demo/pulls")
             .match_body(Matcher::AllOf(vec![
@@ -805,6 +806,7 @@ fn refresh_replaces_a_release_pull_request_whose_base_main_moved_past() {
         tag_missing.assert();
         branch_recheck.assert();
         close.assert();
+        assert_all(&stamp);
         create.assert();
         assert_all(&range);
         assert_all(&proposal);
@@ -872,6 +874,7 @@ fn refresh_reopens_the_proposal_when_its_replacement_cannot_be_opened() {
         .with_status(200)
         .with_body(r#"{"number":88,"html_url":"https://github.com/acme/demo/pull/88"}"#)
         .create();
+    let stamp = mock_replacement_stamp(&mut server, 88);
     let create = server
         .mock("POST", "/repos/acme/demo/pulls")
         .expect(1)
@@ -893,6 +896,7 @@ fn refresh_reopens_the_proposal_when_its_replacement_cannot_be_opened() {
         "unexpected error: {error:#}"
     );
     close.assert();
+    assert_all(&stamp);
     create.assert();
     no_newer_proposal.assert();
     assert_all(&reopen);
@@ -905,6 +909,39 @@ fn closes_with_replacement_marker() -> Matcher {
         Matcher::PartialJsonString(r#"{"state":"closed"}"#.into()),
         Matcher::Regex("<!-- automated-release-replacing: newcommitsha -->".into()),
     ])
+}
+
+/// The release app that replaces stale proposals in these tests.
+const REPLACING_APP: &str = "release-app[bot]";
+
+/// After closing pull request `number`, the replacing run reads who closed it
+/// and names that account in the marker.
+fn mock_replacement_stamp(server: &mut ServerGuard, number: u64) -> Vec<Mock> {
+    vec![
+        server
+            .mock("GET", format!("/repos/acme/demo/issues/{number}").as_str())
+            .expect(1)
+            .with_status(200)
+            .with_body(format!(
+                r#"{{"user":{{"login":"{RELEASE_ACCOUNT}"}},"closed_by":{{"login":"{REPLACING_APP}"}}}}"#
+            ))
+            .create(),
+        server
+            .mock("PATCH", format!("/repos/acme/demo/pulls/{number}").as_str())
+            .match_body(Matcher::AllOf(vec![
+                Matcher::PartialJsonString(r#"{"state":"closed"}"#.into()),
+                Matcher::Regex(
+                    r"<!-- automated-release-replacing: newcommitsha by release-app\[bot\] -->"
+                        .into(),
+                ),
+            ]))
+            .expect(1)
+            .with_status(200)
+            .with_body(format!(
+                r#"{{"number":{number},"html_url":"https://github.com/acme/demo/pull/{number}"}}"#
+            ))
+            .create(),
+    ]
 }
 
 const FIND_CLOSED_RELEASE_PR: &str = "/repos/acme/demo/pulls?state=closed&head=acme%3Aautomation%2Frelease&base=main&sort=updated&direction=desc&per_page=20";
@@ -1157,6 +1194,91 @@ fn the_latest_closure_decides_over_a_newer_pull_request() {
     assert_all(&no_tagging);
 }
 
+/// A person's token opened the proposal for 1.0.0. The repository then moved
+/// to a release app, which closed the stale proposal, named itself in the
+/// marker and stopped before opening the replacement. The app made the
+/// latest closure, as its marker says, so 1.0.0 is kept.
+#[test]
+fn a_replacement_by_a_new_release_account_keeps_the_selected_version() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
+    let tag_missing = mock_tag_lookup(&mut server, "v1.0.0", 404, NOT_FOUND);
+    let proposal = mock_proposal_without_open_pull_request(
+        &mut server,
+        "Automated release update.\n\n<!-- automated-release-replacing: replacingsha by release-app[bot] -->",
+    );
+    let closed_by = mock_closed_by(&mut server, REPLACING_APP);
+    let manifest = mock_major_manifest_at_replacing_commit(&mut server);
+    let build = mock_build_chain_with_parents(
+        &mut server,
+        Matcher::PartialJsonString(
+            r#"{"message":"chore: release v1.0.0","parents":["basecommitsha","replacingsha"]}"#
+                .into(),
+        ),
+    );
+    let create = server
+        .mock("POST", "/repos/acme/demo/pulls")
+        .match_body(Matcher::Regex(r#""title":"chore\(release\): v1\.0\.0""#.into()))
+        .expect(1)
+        .with_status(201)
+        .with_body(r#"{"number":89,"html_url":"https://github.com/acme/demo/pull/89"}"#)
+        .create();
+    let no_tagging = mock_no_tagging(&mut server);
+
+    let report = run(&server, temp_dir.path(), false);
+
+    assert_eq!(report.outcome, ReleaseOutcome::PullRequestCreated);
+    assert_eq!(report.next_version.as_deref(), Some("1.0.0"));
+    tag_missing.assert();
+    closed_by.assert();
+    create.assert();
+    assert_all(&range);
+    assert_all(&proposal);
+    assert_all(&manifest);
+    assert_all(&build);
+    assert_all(&no_tagging);
+}
+
+/// The release app closed a stale proposal and named itself in the marker.
+/// The person who opened the proposal then reopened it and closed it again by
+/// hand. That closure is not the app's, so the version is not kept.
+#[test]
+fn a_stamped_proposal_closed_again_by_its_author_does_not_keep_its_version() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
+    let tag_missing = mock_tag_lookup(&mut server, "v0.2.4", 404, NOT_FOUND);
+    let proposal = mock_proposal_without_open_pull_request(
+        &mut server,
+        "Automated release update.\n\n<!-- automated-release-replacing: replacingsha by release-app[bot] -->",
+    );
+    let closed_by = mock_closed_by(&mut server, RELEASE_ACCOUNT);
+    let mut forbidden =
+        mock_never(&mut server, &[("GET", "/repos/acme/demo/git/trees/replacingsha?recursive=1")]);
+    let build = mock_build_chain(&mut server);
+    let create = server
+        .mock("POST", "/repos/acme/demo/pulls")
+        .match_body(Matcher::Regex(r#""title":"chore\(release\): v0\.2\.4""#.into()))
+        .expect(1)
+        .with_status(201)
+        .with_body(r#"{"number":89,"html_url":"https://github.com/acme/demo/pull/89"}"#)
+        .create();
+    forbidden.extend(mock_no_tagging(&mut server));
+
+    let report = run(&server, temp_dir.path(), false);
+
+    assert_eq!(report.outcome, ReleaseOutcome::PullRequestCreated);
+    assert_eq!(report.next_version.as_deref(), Some("0.2.4"));
+    tag_missing.assert();
+    closed_by.assert();
+    create.assert();
+    assert_all(&range);
+    assert_all(&proposal);
+    assert_all(&build);
+    assert_all(&forbidden);
+}
+
 /// Run A closed the stale proposal, but run B opened the replacement first,
 /// so A's own create is refused. A leaves B's pull request alone and does not
 /// reopen the one it closed.
@@ -1176,6 +1298,7 @@ fn replacement_steps_back_when_an_overlapping_run_opened_it_first() {
         .with_status(200)
         .with_body(r#"{"number":88,"html_url":"https://github.com/acme/demo/pull/88"}"#)
         .create();
+    let stamp = mock_replacement_stamp(&mut server, 88);
     let create = server
         .mock("POST", "/repos/acme/demo/pulls")
         .expect(1)
@@ -1196,6 +1319,7 @@ fn replacement_steps_back_when_an_overlapping_run_opened_it_first() {
     assert_eq!(report.outcome, ReleaseOutcome::SkippedRace);
     assert_eq!(report.pull_request_number, None);
     close.assert();
+    assert_all(&stamp);
     create.assert();
     newer_proposal.assert();
     assert_all(&forbidden);
@@ -1261,6 +1385,21 @@ fn replacement_marker_names_the_last_marked_commit() {
         crate::release::replacement_marker("aaa111")
     );
     assert_eq!(crate::release::replacement_marker_commit(&marker_in_notes), None);
+    assert_eq!(
+        crate::release::parse_replacement_marker(
+            "x\n<!-- automated-release-replacing: bbb222 by release-app[bot] -->"
+        ),
+        Some(crate::release::ReplacementMarker {
+            commit: "bbb222",
+            closer: Some("release-app[bot]")
+        })
+    );
+    assert_eq!(
+        crate::release::parse_replacement_marker(
+            "<!-- automated-release-replacing: bbb222 by some one -->"
+        ),
+        None
+    );
     assert_eq!(crate::release::replacement_marker_commit("no marker"), None);
     assert_eq!(
         crate::release::replacement_marker_commit("<!-- automated-release-replacing: x y -->"),

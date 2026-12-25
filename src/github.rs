@@ -181,6 +181,13 @@ struct IssueActorResponse {
     login: String,
 }
 
+/// Who opened a pull request and who closed it last.
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
+pub struct PullRequestActors {
+    pub author: Option<String>,
+    pub closer: Option<String>,
+}
+
 /// The most recently closed pull request for a head and base.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ClosedPullRequestInfo {
@@ -1146,25 +1153,24 @@ impl GitHubClient {
             }))
     }
 
-    /// Whether the account that opened the pull request also made its latest
-    /// closure. The release tool opens and closes its proposals with the same
-    /// token, whether that is an app or a personal access token.
-    pub fn pull_request_closed_by_author(
+    /// The accounts that opened a pull request and that made its latest
+    /// closure, when GitHub reports them.
+    pub fn pull_request_actors(
         &self,
         owner: &str,
         repository: &str,
         number: u64,
-    ) -> Result<bool> {
+    ) -> Result<PullRequestActors> {
         let response = self.send_with_retry(
             || self.get(&format!("/repos/{owner}/{repository}/issues/{number}")),
-            || format!("read who closed pull request {number} for {owner}/{repository}"),
+            || format!("read who opened and closed pull request {number} for {owner}/{repository}"),
         )?;
         let issue = response.json::<IssueClosedByResponse>().with_context(|| {
             format!("failed to decode pull request {number} for {owner}/{repository}")
         })?;
-        Ok(match (issue.user, issue.closed_by) {
-            (Some(author), Some(closer)) => author.login == closer.login,
-            _ => false,
+        Ok(PullRequestActors {
+            author: issue.user.map(|actor| actor.login),
+            closer: issue.closed_by.map(|actor| actor.login),
         })
     }
 

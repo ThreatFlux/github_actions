@@ -421,8 +421,10 @@ release pull request, the run closes it and opens a replacement on the current
 base. GitHub's stale-review rule would otherwise dismiss every approval on the
 older pull request. The closed pull request's body names the proposal commit
 that is still pending, so a run that starts before the replacement opens, or
-after it failed to open, keeps the version proposed there. A release pull
-request closed by hand carries no such marker, and its version is dropped.
+after it failed to open, keeps the version proposed there. The marker also
+names the account that closed it, and counts only while that account made the
+latest closure. A release pull request closed by hand, including one reopened
+and closed again after a replacement marked it, has its version dropped.
 
 After the proposal merges, the next run checks its manifest version against
 the commits since the latest release tag. If that version covers the range,
