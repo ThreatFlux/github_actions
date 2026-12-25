@@ -22,11 +22,13 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import os
+import posixpath
 import re
 
 # B404: git runs as an argv list built from validated inputs, never via a shell.
 import subprocess  # nosec B404
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
 SHIPPED_TABLES = ("dependencies", "build-dependencies")
@@ -69,25 +71,59 @@ def matches(folder: tuple[str, ...], pattern: tuple[str, ...]) -> bool:
     return bool(folder) and fnmatch.fnmatchcase(folder[0], pattern[0]) and matches(folder[1:], pattern[1:])
 
 
-def in_any(folder: tuple[str, ...], patterns: list[tuple[str, ...]]) -> bool:
-    """Say whether a workspace list names this folder."""
-    return any(matches(folder, pattern) for pattern in patterns)
+def member_lists(top: dict) -> tuple[list[tuple[str, ...]], list[tuple[str, ...]]]:
+    """Return the workspace's ``members`` and ``exclude`` patterns."""
+    workspace = top.get("workspace", {})
+    members, excluded = ([PurePosixPath(entry).parts for entry in workspace.get(key, [])] for key in ("members", "exclude"))
+    return members, excluded
+
+
+def is_excluded(folder: tuple[str, ...], top: dict) -> bool:
+    """Apply ``exclude`` to a folder and all below it, unless ``members`` spells the folder out."""
+    members, excluded = member_lists(top)
+    parents = [folder[:length] for length in range(1, len(folder) + 1)]
+    return not any(parent in members for parent in parents) and any(
+        matches(parent, pattern) for parent in parents for pattern in excluded)
+
+
+def is_listed(path: str, top: dict) -> bool:
+    """Say whether the release tool moves this manifest: the root, or one that ``members`` names."""
+    folder = PurePosixPath(path).parent.parts
+    return not folder or (any(matches(folder, member) for member in member_lists(top)[0]) and not is_excluded(folder, top))
+
+
+def path_dependencies(path: str, data: dict, top: dict) -> list[str]:
+    """Return the manifest path of every path dependency of one manifest."""
+    folder, shared = posixpath.dirname(path), top.get("workspace", {}).get("dependencies", {})
+    found = []
+    for _, name, spec in requirements(data, (*SHIPPED_TABLES, "dev-dependencies")):
+        # A path inherited from the workspace starts at the root.
+        inherited = isinstance(spec, dict) and spec.get("workspace")
+        if target := resolved(name, spec, shared).get("path"):
+            found.append(posixpath.normpath(posixpath.join("" if inherited else folder, target, "Cargo.toml")))
+    return found
 
 
 def manifests(root: Path, revision: str) -> dict[str, dict]:
-    """Return the root manifest and every workspace member manifest at a commit."""
-    paths = [path for path in git(root, "ls-tree", "-r", "--name-only", revision).splitlines()
-             if PurePosixPath(path).name == "Cargo.toml"]
+    """Return the root manifest and every workspace member manifest at a commit.
+
+    As in Cargo, a path dependency inside a workspace is a member too, even
+    when ``members`` does not name it.
+    """
+    paths = {path for path in git(root, "ls-tree", "-r", "--name-only", revision).splitlines()
+             if PurePosixPath(path).name == "Cargo.toml"}
     if "Cargo.toml" not in paths:
         raise GateError(f"{revision} has no root Cargo.toml")
     top = tomllib.loads(git(root, "show", f"{revision}:Cargo.toml"))
-    workspace = top.get("workspace", {})
-    members, excluded = ([PurePosixPath(entry).parts for entry in workspace.get(key, [])] for key in ("members", "exclude"))
-    selected = {"Cargo.toml": top}
-    for path in paths:
-        folder = PurePosixPath(path).parent.parts
-        if folder and in_any(folder, members) and not in_any(folder, excluded):
-            selected[path] = tomllib.loads(git(root, "show", f"{revision}:{path}"))
+    selected, waiting = {}, ["Cargo.toml", *sorted(path for path in paths if is_listed(path, top))]
+    while waiting:
+        path = waiting.pop()
+        if path in selected:
+            continue
+        selected[path] = tomllib.loads(git(root, "show", f"{revision}:{path}"))
+        if "workspace" in top:
+            waiting += [target for target in path_dependencies(path, selected[path], top)
+                        if target in paths and not is_excluded(PurePosixPath(target).parent.parts, top)]
     return selected
 
 
@@ -116,6 +152,15 @@ def resolved(name: str, spec: str | dict, shared: dict) -> dict:
     return base | local | ({"features": features} if features else {})
 
 
+def requirements(data: dict, kinds: tuple[str, ...]) -> Iterator[tuple[str, str, str | dict]]:
+    """Yield the table, name and specification of each requirement, target-specific ones included."""
+    scopes = {"": data} | {f"{name}:": table for name, table in data.get("target", {}).items()}
+    for scope, tables in scopes.items():
+        for kind in kinds:
+            for name, spec in tables.get(kind, {}).items():
+                yield scope + kind, name, spec
+
+
 def published(package: dict, top: dict) -> bool:
     """Say whether a package may be published, with workspace inheritance applied."""
     publish = package.get("publish", True)
@@ -126,22 +171,20 @@ def published(package: dict, top: dict) -> bool:
 
 def shipped_requirements(found: dict[str, dict]) -> dict[tuple[str, str, str], object]:
     """Return every normal and build requirement of the publishable packages."""
-    shared = found["Cargo.toml"].get("workspace", {}).get("dependencies", {})
-    own = {data["package"]["name"] for data in found.values() if "package" in data}
+    top = found["Cargo.toml"]
+    shared = top.get("workspace", {}).get("dependencies", {})
+    # The release tool moves these versions with every release, so a new one is no change.
+    moved = {data["package"]["name"] for path, data in found.items() if "package" in data and is_listed(path, top)}
     shipped: dict[tuple[str, str, str], object] = {}
     for data in found.values():
         package = data.get("package")
-        if package is None or not published(package, found["Cargo.toml"]):
+        if package is None or not published(package, top):
             continue
-        scopes = {"": data} | {f"{name}:": table for name, table in data.get("target", {}).items()}
-        for scope, tables in scopes.items():
-            for table in SHIPPED_TABLES:
-                for name, spec in tables.get(table, {}).items():
-                    local = resolved(name, spec, shared)
-                    # A sibling's version moves with every release of the workspace, and Cargo publishes no path.
-                    unshipped = {"path", "version"} if local.get("package", name) in own else {"path"}
-                    shipped[(package["name"], scope + table, name)] = {
-                        key: value for key, value in local.items() if key not in unshipped}
+        for table, name, spec in requirements(data, SHIPPED_TABLES):
+            local = resolved(name, spec, shared)
+            # Cargo publishes no path.
+            unshipped = {"path", "version"} if local.get("package", name) in moved else {"path"}
+            shipped[(package["name"], table, name)] = {key: value for key, value in local.items() if key not in unshipped}
     return shipped
 
 

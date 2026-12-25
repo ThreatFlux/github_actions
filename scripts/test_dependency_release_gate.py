@@ -90,6 +90,43 @@ class DependencyReleaseGateTests(unittest.TestCase):
         write("1.0.0", "2.0.24", "1.0.1")
         self.assertEqual(self.bump(), "patch")
 
+    def write_manifests(self, files, message="chore(deps): bump"):
+        for folder, text in files.items():
+            (self.root / folder).mkdir(parents=True, exist_ok=True)
+            (self.root / folder / "Cargo.toml").write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def test_a_path_dependency_inside_the_workspace_is_a_member(self):
+        def files(serde, workspace="", root="helper = { path = 'helper', version = '0.4.3' }", helper="0.4.3"):
+            leaf = f"[package]\nname = 'leaf'\nversion = '0.4.3'\n[dependencies]\nserde = '{serde}'\n"
+            return {
+                ".": f"[package]\nname = 'root'\nversion = '0.4.3'\n[workspace]\n{workspace}\n[dependencies]\n{root}\n",
+                # Reached through another member, from a build script, by a relative path.
+                "helper": f"[package]\nname = 'helper'\nversion = '{helper}'\n[target.'cfg(unix)'.build-dependencies]\n"
+                          "leaf = { path = '../leaf', version = '0.4.3' }\n",
+                "leaf": leaf,
+                "stray": leaf.replace("leaf", "stray"),
+            }
+
+        inherited = "[workspace.dependencies]\nhelper = { path = 'helper', version = '0.4.3' }"
+        cases = (
+            ("", {}, "patch"),
+            (inherited, {"root": "helper.workspace = true"}, "patch"),
+            ("exclude = ['leaf']", {}, ""),
+            ("exclude = ['helper']", {}, ""),
+            ("exclude = ['helper']\nmembers = ['helper']", {}, "patch"),
+            ("", {"root": ""}, ""),
+        )
+        for number, (workspace, options, expected) in enumerate(cases):
+            with self.subTest(workspace=workspace, options=options):
+                self.git("checkout", "-q", "-B", "main", "v0.4.2")
+                self.write_manifests(files("1.0.200", workspace, **options))
+                self.git("tag", "-f", "v0.4.3")
+                self.assertEqual(self.bump(), "")
+                self.write_manifests(files("1.0.201", workspace, **options))
+                self.assertEqual(self.bump(), expected, number)
+
     def test_a_member_that_inherits_no_publishing_does_not_release(self):
         for number, (inherited, expected) in enumerate((("false", ""), ("[]", ""), ('["crates-io"]', "patch"), ("true", "patch"))):
             with self.subTest(publish=inherited):
