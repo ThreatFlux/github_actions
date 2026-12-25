@@ -116,6 +116,14 @@ def resolved(name: str, spec: str | dict, shared: dict) -> dict:
     return base | local | ({"features": features} if features else {})
 
 
+def published(package: dict, top: dict) -> bool:
+    """Say whether a package may be published, with workspace inheritance applied."""
+    publish = package.get("publish", True)
+    if isinstance(publish, dict):
+        publish = top.get("workspace", {}).get("package", {}).get("publish", True)
+    return publish not in (False, [])
+
+
 def shipped_requirements(found: dict[str, dict]) -> dict[tuple[str, str, str], object]:
     """Return every normal and build requirement of the publishable packages."""
     shared = found["Cargo.toml"].get("workspace", {}).get("dependencies", {})
@@ -123,7 +131,7 @@ def shipped_requirements(found: dict[str, dict]) -> dict[tuple[str, str, str], o
     shipped: dict[tuple[str, str, str], object] = {}
     for data in found.values():
         package = data.get("package")
-        if package is None or package.get("publish") is False or package.get("publish") == []:
+        if package is None or not published(package, found["Cargo.toml"]):
             continue
         scopes = {"": data} | {f"{name}:": table for name, table in data.get("target", {}).items()}
         for scope, tables in scopes.items():

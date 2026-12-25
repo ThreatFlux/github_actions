@@ -85,6 +85,22 @@ class DependencyReleaseGateTests(unittest.TestCase):
         write("1.0.0", "2.0.24", "1.0.1")
         self.assertEqual(self.bump(), "patch")
 
+    def test_a_member_that_inherits_no_publishing_does_not_release(self):
+        for number, (inherited, expected) in enumerate((("false", ""), ("[]", ""), ('["crates-io"]', "patch"), ("true", "patch"))):
+            with self.subTest(publish=inherited):
+                self.git("checkout", "-q", "-B", "main", "v0.4.2")
+                (self.root / "one").mkdir(exist_ok=True)
+                for zip_version in ("9.9", "9.10"):
+                    text = MANIFEST.format(version="1.0.0", zip=zip_version, rstest="0.26")
+                    (self.root / "one" / "Cargo.toml").write_text(text.replace("[dependencies]", "publish.workspace = true\n\n[dependencies]"))
+                    (self.root / "Cargo.toml").write_text(
+                        f'[workspace]\nmembers = ["one"]\n[workspace.package]\nversion = "1.0.{number}"\npublish = {inherited}\n')
+                    self.git("add", "-A")
+                    self.git("commit", "-q", "-m", "chore(deps): bump zip")
+                    if zip_version == "9.9":
+                        self.git("tag", f"v1.0.{number}")
+                self.assertEqual(self.bump(), expected)
+
     def test_only_workspace_members_can_ask_for_a_release(self):
         def write(folder, zip_version):
             (self.root / folder).mkdir(parents=True, exist_ok=True)
