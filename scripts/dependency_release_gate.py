@@ -138,9 +138,10 @@ def shipped_requirements(found: dict[str, dict]) -> dict[tuple[str, str, str], o
             for table in SHIPPED_TABLES:
                 for name, spec in tables.get(table, {}).items():
                     local = resolved(name, spec, shared)
-                    # A sibling's version moves with every release of the workspace.
-                    if local.get("package", name) not in own:
-                        shipped[(package["name"], scope + table, name)] = local
+                    # A sibling's version moves with every release of the workspace, and Cargo publishes no path.
+                    unshipped = {"path", "version"} if local.get("package", name) in own else {"path"}
+                    shipped[(package["name"], scope + table, name)] = {
+                        key: value for key, value in local.items() if key not in unshipped}
     return shipped
 
 

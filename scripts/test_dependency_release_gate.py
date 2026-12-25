@@ -64,10 +64,11 @@ class DependencyReleaseGateTests(unittest.TestCase):
         self.assertEqual(self.bump(), "")
 
     def test_workspace_requirements_reach_the_published_member(self):
-        def write(version, thiserror, sibling):
+        def write(version, thiserror, sibling, features="old", folder="other"):
             (self.root / "Cargo.toml").write_text(
                 f'[workspace]\nmembers = ["crates/*"]\n[workspace.package]\nversion = "{version}"\n'
-                f'[workspace.dependencies]\nthiserror = "{thiserror}"\nother = "{sibling}"\n'
+                f'[workspace.dependencies]\nthiserror = "{thiserror}"\n'
+                f'other = {{ version = "{sibling}", path = "crates/{folder}", features = ["{features}"] }}\n'
             )
             for name, publish in (("one", "true"), ("other", "false")):
                 (self.root / "crates" / name).mkdir(parents=True, exist_ok=True)
@@ -82,6 +83,10 @@ class DependencyReleaseGateTests(unittest.TestCase):
         self.git("tag", "v1.0.0")
         write("1.0.0", "2.0.21", "1.0.1")
         self.assertEqual(self.bump(), "", "a sibling's version is not a new requirement")
+        write("1.0.0", "2.0.21", "1.0.1", folder="moved")
+        self.assertEqual(self.bump(), "", "a path is not published")
+        write("1.0.0", "2.0.21", "1.0.1", features="new")
+        self.assertEqual(self.bump(), "patch", "a sibling's features are published")
         write("1.0.0", "2.0.24", "1.0.1")
         self.assertEqual(self.bump(), "patch")
 
