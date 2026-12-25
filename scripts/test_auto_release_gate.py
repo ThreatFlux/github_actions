@@ -79,6 +79,64 @@ class AutoReleaseGateTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             return output.read_text(encoding="utf-8").strip()
 
+    def proposal_reuse(self, pulls, bump="auto"):
+        """Replay the proposal reuse check against a fake GitHub API."""
+        source = WORKFLOW.read_text(encoding="utf-8")
+        step = source.split("      - name: Check for an existing proposal from this main commit\n", 1)[1]
+        script = step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
+        script = "\n".join(line[10:] for line in script.splitlines())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            gh = root / "gh"
+            gh.write_text(
+                "#!/usr/bin/env bash\n"
+                '[[ "$1" == api ]] || exit 21\n'
+                'for arg in "$@"; do case "$arg" in repos/*) path="$arg";; esac; done\n'
+                'while [[ "$1" != --jq ]]; do shift; done\n'
+                'case "$path" in\n'
+                '  repos/ThreatFlux/github_actions/pulls) jq -r "$2" "$FAKE_PULLS";;\n'
+                '  repos/ThreatFlux/github_actions/git/commits/*) jq -nr --arg p "$FAKE_PARENT" \'{parents: [{sha: $p}]}\' | jq -r "$2";;\n'
+                "  *) exit 22;;\n"
+                "esac\n",
+                encoding="utf-8",
+            )
+            gh.chmod(0o755)
+            pulls_path = root / "pulls.json"
+            pulls_path.write_text(json.dumps(pulls), encoding="utf-8")
+            output = root / "output"
+            env = dict(os.environ)
+            env.update(
+                PATH=str(root) + os.pathsep + os.environ["PATH"],
+                GH_TOKEN="test",
+                TARGET_SHA=SHA,
+                BRANCH="automation/release/version",
+                BUMP=bump,
+                GITHUB_REPOSITORY="ThreatFlux/github_actions",
+                GITHUB_REPOSITORY_OWNER="ThreatFlux",
+                GITHUB_OUTPUT=str(output),
+                FAKE_PULLS=str(pulls_path),
+                FAKE_PARENT=SHA,
+            )
+            result = run_gate_script(script, env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return output.read_text(encoding="utf-8")
+
+    def test_proposal_on_the_current_base_is_reused(self):
+        pulls = [{"head": {"sha": "f" * 40}, "base": {"sha": SHA}}]
+        self.assertIn("reuse=true", self.proposal_reuse(pulls))
+
+    def test_reopened_proposal_on_a_stale_base_returns_to_the_publisher(self):
+        # A failed replacement advanced the branch onto this main commit and
+        # reopened the old pull request, which GitHub still records against
+        # an older base. The same-commit retry must run the publisher again.
+        pulls = [{"head": {"sha": "f" * 40}, "base": {"sha": "e" * 40}}]
+        self.assertNotIn("reuse=true", self.proposal_reuse(pulls))
+
+    def test_no_open_proposal_or_a_requested_bump_is_not_reused(self):
+        current = [{"head": {"sha": "f" * 40}, "base": {"sha": SHA}}]
+        self.assertNotIn("reuse=true", self.proposal_reuse([]))
+        self.assertNotIn("reuse=true", self.proposal_reuse(current, bump="minor"))
+
     def histories_with(self, workflow, records):
         histories = {name: [run_record()] for name in ("ci", "security", "docker")}
         histories[workflow] = records
