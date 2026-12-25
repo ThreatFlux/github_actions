@@ -208,9 +208,17 @@ def refused_versions(repository: str, github: Fetch) -> set[str]:
     return refused
 
 
-def locked_version(packages: list[dict], crate: str) -> str:
-    """Return the one stable registry version of a crate that Cargo.lock holds."""
+def locked_version(root: Path, crate: str, manifest: dict) -> str:
+    """Return the stable registry version of a crate that this repository itself uses.
+
+    Cargo.lock also holds an incompatible version when another dependency
+    still needs it. Only one of them can satisfy the root requirement.
+    """
+    packages = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]
     locked = [package["version"] for package in packages if package["name"] == crate and "source" in package]
+    if len(locked) > 1:
+        requirement = direct_requirement(manifest, crate)
+        locked = [text for text in locked if (version := stable(text)) and accepts(requirement, version)]
     if len(locked) != 1 or stable(locked[0]) is None:
         raise ChainError(f"expected one stable registry version of {crate} in Cargo.lock, found {locked}")
     return locked[0]
@@ -235,7 +243,6 @@ def make_plan(
 ) -> Plan:
     """Compare the lockfile with crates.io and decide what to do now."""
     manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
-    packages = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]
     # Open before closed, so a pull request closed in between is seen as closed, now or by propose.
     opened = tuple(map(itemgetter("number"), chain_pulls(caller, "open", github)))
     owner, refused = caller.split("/")[0], refused_versions(caller, github)
@@ -245,7 +252,7 @@ def make_plan(
         for crate in crates:
             usable = usable_versions(index(index_path(crate)))
             live_versions.append(max(usable))
-            update = update_for(crate, locked_version(packages, crate), usable, manifest, refused)
+            update = update_for(crate, locked_version(root, crate, manifest), usable, manifest, refused)
             if update is not None and f"{crate}@{update.target}" in refused:
                 skipped.append(f"{crate} {update.target} was proposed and closed; waiting for its next version")
             elif update is not None:
@@ -269,15 +276,21 @@ def apply(root: Path, plan: Plan) -> None:
             old = direct_requirement(parsed, update.crate)
             text = rewrite_requirement(manifest.read_text(encoding="utf-8"), update.crate, old, update.new_requirement)
             manifest.write_text(text, encoding="utf-8")
-    # Every manifest edit has to be in place before the first lockfile resolution.
-    for update in plan.updates:
+
+    def cargo_update(*arguments: str) -> None:
         subprocess.run(  # nosec B603 B607: resolution only; cargo update builds and runs nothing
-            ["cargo", "update", "--manifest-path", str(manifest), "--package", update.crate, "--precise", update.target],
-            check=True,
-        )
-    locked = {(package["name"], package["version"])
-              for package in tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]}
-    missing = [update.crate for update in plan.updates if (update.crate, update.target) not in locked]
+            ["cargo", "update", "--manifest-path", str(manifest), *arguments], check=True)
+
+    # Every manifest edit has to be in place before the first lockfile resolution.
+    parsed = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    if any(update.new_requirement for update in plan.updates):
+        # Resolve only the changed requirements. An exact update would also move
+        # another dependency that still needs the old version, and fail.
+        cargo_update("--workspace")
+    for update in plan.updates:
+        if (held := locked_version(root, update.crate, parsed)) != update.target:
+            cargo_update("--package", f"{update.crate}@{held}", "--precise", update.target)
+    missing = [update.crate for update in plan.updates if locked_version(root, update.crate, parsed) != update.target]
     if missing:
         raise ChainError(f"Cargo.lock did not move to the planned version of {', '.join(missing)}")
 

@@ -165,16 +165,35 @@ class PlanTests(unittest.TestCase):
         plan = self.plan()
         self.assertEqual(plan.updates[0].new_requirement, "0.5.0")
 
+        calls = []
+
         def cargo(arguments, check):
             self.assertTrue(check)
-            self.assertEqual(arguments[-4:], ["--package", "base-one", "--precise", "0.5.0"])
-            (self.root / "Cargo.lock").write_text(LOCK.replace('"0.4.1"', '"0.5.0"'))
+            calls.append(arguments[4:])
+            version = "0.5.1" if len(calls) == 1 else "0.5.0"
+            (self.root / "Cargo.lock").write_text(LOCK.replace('"0.4.1"', f'"{version}"'))
 
         with mock.patch.object(chain.subprocess, "run", side_effect=cargo):
             chain.apply(self.root, plan)
+        self.assertEqual(calls, [["--workspace"], ["--package", "base-one@0.5.1", "--precise", "0.5.0"]])
         text = (self.root / "Cargo.toml").read_text()
         self.assertIn('base-one = { version = "0.5.0", features = ["serde"] }', text)
         self.assertIn('# base-one = "0.4.1" in a comment', text)
+
+    def test_a_second_version_that_another_dependency_needs_is_left_alone(self):
+        older = LOCK.replace('"0.4.1"', '"0.3.9"').split("[[package]]")[1]
+        (self.root / "Cargo.lock").write_text(LOCK + "\n[[package]]" + older)
+        self.assertEqual(self.plan().action, "none")
+        self.index["base-one"].append(release("0.4.2"))
+        plan = self.plan()
+        self.assertEqual((plan.action, plan.updates[0].current), ("propose", "0.4.1"))
+
+        def cargo(arguments, check):
+            self.assertEqual(arguments[4:], ["--package", "base-one@0.4.1", "--precise", "0.4.2"])
+            (self.root / "Cargo.lock").write_text((LOCK + "\n[[package]]" + older).replace('"0.4.1"', '"0.4.2"'))
+
+        with mock.patch.object(chain.subprocess, "run", side_effect=cargo):
+            chain.apply(self.root, plan)
 
     def test_a_lockfile_that_did_not_move_is_an_error(self):
         self.index["base-one"].append(release("0.4.2"))
