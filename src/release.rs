@@ -498,8 +498,14 @@ impl ReleasePublisher {
         };
         // A person may reopen a marked proposal and close it again by hand
         // before any run rewrites its body. That closure discards the version
-        // even though the marker is still there.
-        if !self.github.pull_request_closed_by_bot(&options.owner, &options.repo, closed.number)? {
+        // even though the marker is still there. The tool closes proposals
+        // with the token that opened them, so its own closure has the
+        // author as the closer.
+        if !self.github.pull_request_closed_by_author(
+            &options.owner,
+            &options.repo,
+            closed.number,
+        )? {
             return Ok(false);
         }
         // A recovery run that failed to open the replacement may have moved

@@ -171,13 +171,14 @@ struct ClosedPullRequestResponse {
 #[derive(Debug, Deserialize)]
 struct IssueClosedByResponse {
     #[serde(default)]
+    user: Option<IssueActorResponse>,
+    #[serde(default)]
     closed_by: Option<IssueActorResponse>,
 }
 
 #[derive(Debug, Deserialize)]
 struct IssueActorResponse {
-    #[serde(rename = "type", default)]
-    kind: String,
+    login: String,
 }
 
 /// The most recently closed pull request for a head and base.
@@ -1145,9 +1146,10 @@ impl GitHubClient {
             }))
     }
 
-    /// Whether an app or bot account, not a person, closed the pull request
-    /// most recently.
-    pub fn pull_request_closed_by_bot(
+    /// Whether the account that opened the pull request also made its latest
+    /// closure. The release tool opens and closes its proposals with the same
+    /// token, whether that is an app or a personal access token.
+    pub fn pull_request_closed_by_author(
         &self,
         owner: &str,
         repository: &str,
@@ -1160,7 +1162,10 @@ impl GitHubClient {
         let issue = response.json::<IssueClosedByResponse>().with_context(|| {
             format!("failed to decode pull request {number} for {owner}/{repository}")
         })?;
-        Ok(issue.closed_by.is_some_and(|actor| actor.kind == "Bot"))
+        Ok(match (issue.user, issue.closed_by) {
+            (Some(author), Some(closer)) => author.login == closer.login,
+            _ => false,
+        })
     }
 
     /// Reopens a pull request and replaces its body in the same request.

@@ -917,13 +917,19 @@ fn closed_pull_request_json(number: u64, body: &str, closed_at: &str) -> String 
     )
 }
 
-/// Who closed pull request 88 most recently: `Bot` or `User`.
-fn mock_closed_by(server: &mut ServerGuard, kind: &str) -> Mock {
+/// The release token's account, which opened pull request 88. It is a
+/// person's account, as with a personal access token.
+const RELEASE_ACCOUNT: &str = "release-maintainer";
+
+/// Who closed pull request 88 most recently.
+fn mock_closed_by(server: &mut ServerGuard, closer: &str) -> Mock {
     server
         .mock("GET", "/repos/acme/demo/issues/88")
         .expect(1)
         .with_status(200)
-        .with_body(format!(r#"{{"closed_by":{{"type":"{kind}"}}}}"#))
+        .with_body(format!(
+            r#"{{"user":{{"login":"{RELEASE_ACCOUNT}","type":"User"}},"closed_by":{{"login":"{closer}","type":"User"}}}}"#
+        ))
         .create()
 }
 
@@ -994,7 +1000,7 @@ fn a_run_between_close_and_create_keeps_the_selected_version() {
         &mut server,
         "Automated release update.\n\n<!-- automated-release-replacing: replacingsha -->",
     );
-    let closed_by = mock_closed_by(&mut server, "Bot");
+    let closed_by = mock_closed_by(&mut server, RELEASE_ACCOUNT);
     let manifest = mock_major_manifest_at_replacing_commit(&mut server);
     let build = mock_build_chain_with_parents(
         &mut server,
@@ -1064,8 +1070,8 @@ fn a_proposal_closed_by_hand_does_not_keep_its_version() {
 }
 
 /// Someone reopened a proposal that a replacement had marked and closed it
-/// again by hand. The marker is still there, but a person made the latest
-/// closure, so its version is not kept.
+/// again by hand. The marker is still there, but someone other than the
+/// release account made the latest closure, so its version is not kept.
 #[test]
 fn a_marked_proposal_closed_again_by_hand_does_not_keep_its_version() {
     let temp_dir = write_fixture_repo();
@@ -1076,7 +1082,7 @@ fn a_marked_proposal_closed_again_by_hand_does_not_keep_its_version() {
         &mut server,
         "Automated release update.\n\n<!-- automated-release-replacing: replacingsha -->",
     );
-    let closed_by = mock_closed_by(&mut server, "User");
+    let closed_by = mock_closed_by(&mut server, "another-maintainer");
     let mut forbidden =
         mock_never(&mut server, &[("GET", "/repos/acme/demo/git/trees/replacingsha?recursive=1")]);
     let build = mock_build_chain(&mut server);
@@ -1119,7 +1125,7 @@ fn the_latest_closure_decides_over_a_newer_pull_request() {
     );
     let proposal =
         mock_proposal_after_closed_pull_requests(&mut server, &format!("[{hand_closed},{marked}]"));
-    let closed_by = mock_closed_by(&mut server, "Bot");
+    let closed_by = mock_closed_by(&mut server, RELEASE_ACCOUNT);
     let manifest = mock_major_manifest_at_replacing_commit(&mut server);
     let build = mock_build_chain_with_parents(
         &mut server,
@@ -1215,7 +1221,7 @@ fn a_retry_after_a_failed_recovery_keeps_the_selected_version() {
         .with_status(200)
         .with_body(r#"{"status":"ahead"}"#)
         .create();
-    let closed_by = mock_closed_by(&mut server, "Bot");
+    let closed_by = mock_closed_by(&mut server, RELEASE_ACCOUNT);
     let manifest = mock_major_manifest_at_replacing_commit(&mut server);
     let build = mock_build_chain(&mut server);
     let create = server
