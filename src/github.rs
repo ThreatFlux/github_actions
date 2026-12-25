@@ -154,6 +154,9 @@ struct PullRequestResponse {
     base: Option<PullRequestBaseResponse>,
 }
 
+/// How many closed release pull requests the recovery lookup compares.
+const CLOSED_PULL_REQUEST_PAGE: u32 = 20;
+
 #[derive(Debug, Deserialize)]
 struct ClosedPullRequestResponse {
     number: u64,
@@ -161,9 +164,23 @@ struct ClosedPullRequestResponse {
     body: Option<String>,
     #[serde(default)]
     merged_at: Option<String>,
+    #[serde(default)]
+    closed_at: Option<String>,
 }
 
-/// The most recently opened closed pull request for a head and base.
+#[derive(Debug, Deserialize)]
+struct IssueClosedByResponse {
+    #[serde(default)]
+    closed_by: Option<IssueActorResponse>,
+}
+
+#[derive(Debug, Deserialize)]
+struct IssueActorResponse {
+    #[serde(rename = "type", default)]
+    kind: String,
+}
+
+/// The most recently closed pull request for a head and base.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ClosedPullRequestInfo {
     pub number: u64,
@@ -1105,7 +1122,7 @@ impl GitHubClient {
         let encoded_base = urlencoding::encode(base).into_owned();
         let response = self.send_with_retry(
             || self.get(&format!(
-                "/repos/{owner}/{repository}/pulls?state=closed&head={encoded_head}&base={encoded_base}&sort=created&direction=desc&per_page=1"
+                "/repos/{owner}/{repository}/pulls?state=closed&head={encoded_head}&base={encoded_base}&sort=updated&direction=desc&per_page={CLOSED_PULL_REQUEST_PAGE}"
             )),
             || format!("find closed release pull request for {owner}/{repository}"),
         )?;
@@ -1113,11 +1130,37 @@ impl GitHubClient {
             response.json::<Vec<ClosedPullRequestResponse>>().with_context(|| {
                 format!("failed to decode closed pull request list for {owner}/{repository}")
             })?;
-        Ok(pull_requests.into_iter().next().map(|pull_request| ClosedPullRequestInfo {
-            number: pull_request.number,
-            body: pull_request.body.unwrap_or_default(),
-            merged: pull_request.merged_at.is_some(),
-        }))
+        // The pull request closed last decides. Its closure also updated it,
+        // so it is on this page unless that many others changed since. The
+        // closing time, unlike the update time, moves only on a closure, so
+        // a later edit to an older proposal cannot outrank a newer closure.
+        // RFC 3339 timestamps in UTC order correctly as strings.
+        Ok(pull_requests
+            .into_iter()
+            .max_by(|left, right| left.closed_at.cmp(&right.closed_at))
+            .map(|pull_request| ClosedPullRequestInfo {
+                number: pull_request.number,
+                body: pull_request.body.unwrap_or_default(),
+                merged: pull_request.merged_at.is_some(),
+            }))
+    }
+
+    /// Whether an app or bot account, not a person, closed the pull request
+    /// most recently.
+    pub fn pull_request_closed_by_bot(
+        &self,
+        owner: &str,
+        repository: &str,
+        number: u64,
+    ) -> Result<bool> {
+        let response = self.send_with_retry(
+            || self.get(&format!("/repos/{owner}/{repository}/issues/{number}")),
+            || format!("read who closed pull request {number} for {owner}/{repository}"),
+        )?;
+        let issue = response.json::<IssueClosedByResponse>().with_context(|| {
+            format!("failed to decode pull request {number} for {owner}/{repository}")
+        })?;
+        Ok(issue.closed_by.is_some_and(|actor| actor.kind == "Bot"))
     }
 
     /// Reopens a pull request and replaces its body in the same request.

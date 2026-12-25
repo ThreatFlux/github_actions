@@ -496,6 +496,12 @@ impl ReleasePublisher {
         let Some(marked) = replacement_marker_commit(&closed.body) else {
             return Ok(false);
         };
+        // A person may reopen a marked proposal and close it again by hand
+        // before any run rewrites its body. That closure discards the version
+        // even though the marker is still there.
+        if !self.github.pull_request_closed_by_bot(&options.owner, &options.repo, closed.number)? {
+            return Ok(false);
+        }
         // A recovery run that failed to open the replacement may have moved
         // the branch on from the marked commit. Its proposal still descends
         // from the marked one, so the replacement is still pending.

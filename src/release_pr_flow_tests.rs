@@ -907,13 +907,40 @@ fn closes_with_replacement_marker() -> Matcher {
     ])
 }
 
-const FIND_CLOSED_RELEASE_PR: &str = "/repos/acme/demo/pulls?state=closed&head=acme%3Aautomation%2Frelease&base=main&sort=created&direction=desc&per_page=1";
+const FIND_CLOSED_RELEASE_PR: &str = "/repos/acme/demo/pulls?state=closed&head=acme%3Aautomation%2Frelease&base=main&sort=updated&direction=desc&per_page=20";
+
+/// One closed release pull request as the list endpoint returns it.
+fn closed_pull_request_json(number: u64, body: &str, closed_at: &str) -> String {
+    format!(
+        r#"{{"number":{number},"body":"{}","merged_at":null,"closed_at":"{closed_at}"}}"#,
+        body.replace('\n', "\\n")
+    )
+}
+
+/// Who closed pull request 88 most recently: `Bot` or `User`.
+fn mock_closed_by(server: &mut ServerGuard, kind: &str) -> Mock {
+    server
+        .mock("GET", "/repos/acme/demo/issues/88")
+        .expect(1)
+        .with_status(200)
+        .with_body(format!(r#"{{"closed_by":{{"type":"{kind}"}}}}"#))
+        .create()
+}
 
 /// The release branch holds `replacingsha`, a proposal for 1.0.0, while no
 /// release pull request is open.
 fn mock_proposal_without_open_pull_request(
     server: &mut ServerGuard,
     closed_body: &str,
+) -> Vec<Mock> {
+    let closed = closed_pull_request_json(88, closed_body, "2026-12-25T10:00:00Z");
+    mock_proposal_after_closed_pull_requests(server, &format!("[{closed}]"))
+}
+
+/// As above, with the closed release pull requests listed as `closed_pulls`.
+fn mock_proposal_after_closed_pull_requests(
+    server: &mut ServerGuard,
+    closed_pulls: &str,
 ) -> Vec<Mock> {
     vec![
         server
@@ -926,10 +953,7 @@ fn mock_proposal_without_open_pull_request(
             .mock("GET", FIND_CLOSED_RELEASE_PR)
             .expect(1)
             .with_status(200)
-            .with_body(format!(
-                r#"[{{"number":88,"body":"{}","merged_at":null}}]"#,
-                closed_body.replace('\n', "\\n")
-            ))
+            .with_body(closed_pulls)
             .create(),
         server
             .mock("PATCH", "/repos/acme/demo/git/refs/heads/automation/release")
@@ -970,6 +994,7 @@ fn a_run_between_close_and_create_keeps_the_selected_version() {
         &mut server,
         "Automated release update.\n\n<!-- automated-release-replacing: replacingsha -->",
     );
+    let closed_by = mock_closed_by(&mut server, "Bot");
     let manifest = mock_major_manifest_at_replacing_commit(&mut server);
     let build = mock_build_chain_with_parents(
         &mut server,
@@ -992,6 +1017,7 @@ fn a_run_between_close_and_create_keeps_the_selected_version() {
     assert_eq!(report.outcome, ReleaseOutcome::PullRequestCreated);
     assert_eq!(report.next_version.as_deref(), Some("1.0.0"));
     assert_eq!(report.pull_request_number, Some(89));
+    closed_by.assert();
     tag_missing.assert();
     create.assert();
     assert_all(&range);
@@ -1035,6 +1061,94 @@ fn a_proposal_closed_by_hand_does_not_keep_its_version() {
     assert_all(&proposal);
     assert_all(&build);
     assert_all(&forbidden);
+}
+
+/// Someone reopened a proposal that a replacement had marked and closed it
+/// again by hand. The marker is still there, but a person made the latest
+/// closure, so its version is not kept.
+#[test]
+fn a_marked_proposal_closed_again_by_hand_does_not_keep_its_version() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
+    let tag_missing = mock_tag_lookup(&mut server, "v0.2.4", 404, NOT_FOUND);
+    let proposal = mock_proposal_without_open_pull_request(
+        &mut server,
+        "Automated release update.\n\n<!-- automated-release-replacing: replacingsha -->",
+    );
+    let closed_by = mock_closed_by(&mut server, "User");
+    let mut forbidden =
+        mock_never(&mut server, &[("GET", "/repos/acme/demo/git/trees/replacingsha?recursive=1")]);
+    let build = mock_build_chain(&mut server);
+    let create = server
+        .mock("POST", "/repos/acme/demo/pulls")
+        .match_body(Matcher::Regex(r#""title":"chore\(release\): v0\.2\.4""#.into()))
+        .expect(1)
+        .with_status(201)
+        .with_body(r#"{"number":89,"html_url":"https://github.com/acme/demo/pull/89"}"#)
+        .create();
+    forbidden.extend(mock_no_tagging(&mut server));
+
+    let report = run(&server, temp_dir.path(), false);
+
+    assert_eq!(report.outcome, ReleaseOutcome::PullRequestCreated);
+    assert_eq!(report.next_version.as_deref(), Some("0.2.4"));
+    tag_missing.assert();
+    closed_by.assert();
+    create.assert();
+    assert_all(&range);
+    assert_all(&proposal);
+    assert_all(&build);
+    assert_all(&forbidden);
+}
+
+/// Pull request 89 opened after 88 and was closed by hand, then 88 was
+/// reopened and a replacement closed it with a marker. The latest closure
+/// decides, not the latest pull request, so 1.0.0 is kept.
+#[test]
+fn the_latest_closure_decides_over_a_newer_pull_request() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
+    let tag_missing = mock_tag_lookup(&mut server, "v1.0.0", 404, NOT_FOUND);
+    let hand_closed = closed_pull_request_json(89, "Closed by hand.", "2026-12-25T09:00:00Z");
+    let marked = closed_pull_request_json(
+        88,
+        "Automated release update.\n\n<!-- automated-release-replacing: replacingsha -->",
+        "2026-12-25T11:00:00Z",
+    );
+    let proposal =
+        mock_proposal_after_closed_pull_requests(&mut server, &format!("[{hand_closed},{marked}]"));
+    let closed_by = mock_closed_by(&mut server, "Bot");
+    let manifest = mock_major_manifest_at_replacing_commit(&mut server);
+    let build = mock_build_chain_with_parents(
+        &mut server,
+        Matcher::PartialJsonString(
+            r#"{"message":"chore: release v1.0.0","parents":["basecommitsha","replacingsha"]}"#
+                .into(),
+        ),
+    );
+    let create = server
+        .mock("POST", "/repos/acme/demo/pulls")
+        .match_body(Matcher::Regex(r#""title":"chore\(release\): v1\.0\.0""#.into()))
+        .expect(1)
+        .with_status(201)
+        .with_body(r#"{"number":90,"html_url":"https://github.com/acme/demo/pull/90"}"#)
+        .create();
+    let no_tagging = mock_no_tagging(&mut server);
+
+    let report = run(&server, temp_dir.path(), false);
+
+    assert_eq!(report.outcome, ReleaseOutcome::PullRequestCreated);
+    assert_eq!(report.next_version.as_deref(), Some("1.0.0"));
+    tag_missing.assert();
+    closed_by.assert();
+    create.assert();
+    assert_all(&range);
+    assert_all(&proposal);
+    assert_all(&manifest);
+    assert_all(&build);
+    assert_all(&no_tagging);
 }
 
 /// Run A closed the stale proposal, but run B opened the replacement first,
@@ -1101,6 +1215,7 @@ fn a_retry_after_a_failed_recovery_keeps_the_selected_version() {
         .with_status(200)
         .with_body(r#"{"status":"ahead"}"#)
         .create();
+    let closed_by = mock_closed_by(&mut server, "Bot");
     let manifest = mock_major_manifest_at_replacing_commit(&mut server);
     let build = mock_build_chain(&mut server);
     let create = server
@@ -1116,6 +1231,7 @@ fn a_retry_after_a_failed_recovery_keeps_the_selected_version() {
 
     assert_eq!(report.outcome, ReleaseOutcome::PullRequestCreated);
     assert_eq!(report.next_version.as_deref(), Some("1.0.0"));
+    closed_by.assert();
     tag_missing.assert();
     ancestry.assert();
     create.assert();
