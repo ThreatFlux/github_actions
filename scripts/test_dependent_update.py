@@ -250,8 +250,22 @@ class RuleTests(unittest.TestCase):
                 self.assertEqual(after, before.replace("0.4.1", "0.5.0", 1))
         shared = '[dependencies]\nbase-one = "0.4.1"\n[dev-dependencies]\nbase-one = { version = "0.4.1", features = ["x"] }\n'
         self.assertEqual(chain.rewrite_requirement(shared, "base-one", "0.4.1", "0.5.0"), shared.replace("0.4.1", "0.5.0"))
-        with self.assertRaisesRegex(chain.ChainError, "by hand"):
-            chain.rewrite_requirement('[dependencies]\n"base\\u002Done" = "0.4.1"\n', "base-one", "0.4.1", "0.5.0")
+        target = "[target.'cfg(unix)'.build-dependencies]\nbase-one = '0.4.1'\n"
+        self.assertEqual(chain.rewrite_requirement(shared + target, "base-one", "0.4.1", "0.5.0"),
+                         (shared + target).replace("0.4.1", "0.5.0"))
+
+    def test_only_a_requirement_is_rewritten(self):
+        other = '[package.metadata]\nbase-one = "0.4.1"\n[package.metadata.x.base-one]\nversion = "0.4.1"\n'
+        after = chain.rewrite_requirement(other + '[dependencies]\nbase-one = "0.4.1"\n' + other.replace("package", "workspace"),
+                                          "base-one", "0.4.1", "0.5.0")
+        self.assertEqual(after.count("0.4.1"), 4)
+        for unclear in (
+            '[dependencies]\n"base\\u002Done" = "0.4.1"\n',
+            '[workspace]\ndependencies.base-one = "0.4.1"\n',
+            '[package.metadata.dependencies]\nbase-one = "0.4.1"\n[dependencies]\nbase-one = "0.4.1"\n',
+        ):
+            with self.subTest(unclear=unclear), self.assertRaisesRegex(chain.ChainError, "by hand"):
+                chain.rewrite_requirement(unclear, "base-one", "0.4.1", "0.5.0")
 
     def test_upstream_lines(self):
         self.assertEqual(chain.upstreams("FluxEncrypt: fluxencrypt, fluxencrypt-async\n\n"),

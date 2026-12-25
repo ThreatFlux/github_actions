@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import copy
 import hashlib
 import http.client
 import itertools
@@ -155,21 +156,40 @@ def direct_requirement(manifest: dict, crate: str) -> str:
     raise ChainError(f"{crate} has no registry requirement in the root Cargo.toml")
 
 
+def with_requirement(manifest: dict, crate: str, old: str, new: str) -> dict:
+    """Return the manifest with one crate's requirement changed in every dependency table."""
+    changed = copy.deepcopy(manifest)
+    scopes = [changed, changed.get("workspace", {}), *changed.get("target", {}).values()]
+    for table in (scope.get(kind, {}) for scope in scopes for kind in ("dependencies", "dev-dependencies", "build-dependencies")):
+        if table.get(crate) == old:
+            table[crate] = new
+        elif isinstance(table.get(crate), dict) and table[crate].get("version") == old:
+            table[crate]["version"] = new
+    return changed
+
+
 def rewrite_requirement(text: str, crate: str, old: str, new: str) -> str:
     """Change one crate's requirement and leave every other byte alone."""
     key, value = rf"[\"']?{re.escape(crate)}[\"']?", rf"(?P<quote>[\"']){re.escape(old)}(?P=quote)"
     field = r"version\s*=\s*"
-    forms = (
-        # crate = "1", crate = { version = "1" } and crate.version = "1"
-        rf"^(?P<head>[ \t]*{key}(?:\s*\.\s*{field}|\s*=\s*(?:\{{[^\n]*?\b{field})?)){value}",
-        # [dependencies.crate] with version = "1" on a line below
-        rf"^(?P<head>[ \t]*\[[^\]\n]*dependencies\.{key}\][^\n]*\n(?:(?![ \t]*\[)[^\n]*\n)*?[ \t]*{field}){value}",
-    )
-    for form in forms:
-        text = re.sub(form, lambda match: f"{match['head']}{match['quote']}{new}{match['quote']}", text, flags=re.MULTILINE)
-    if direct_requirement(tomllib.loads(text), crate) != new:
-        raise ChainError(f"cannot find the {crate} requirement {old} in Cargo.toml; update it by hand")
-    return text
+    # In [dependencies]: crate = "1", crate = { version = "1" } or crate.version = "1"
+    entry = re.compile(rf"(?P<head>\s*{key}(?:\s*\.\s*{field}|\s*=\s*(?:\{{.*?\b{field})?)){value}")
+    # In [dependencies.crate]: version = "1"
+    own_field = re.compile(rf"(?P<head>\s*{field}){value}")
+    forms = {"dependencies": entry, "crate": own_field}
+    lines, section = text.splitlines(keepends=True), ""
+    for number, line in enumerate(lines):
+        if header := re.match(r"\s*\[(.+)\]\s*(?:#.*)?$", line):
+            section = "dependencies" if header[1].strip().endswith("dependencies") else ""
+            if re.search(rf"dependencies\s*\.\s*{key}\s*$", header[1]):
+                section = "crate"
+        elif section and (match := forms[section].match(line)):
+            lines[number] = f"{match['head']}{match['quote']}{new}{match['quote']}{line[match.end():]}"
+    changed = "".join(lines)
+    # Whatever the text looks like, the parsed manifest must differ in this requirement only.
+    if tomllib.loads(changed) != with_requirement(tomllib.loads(text), crate, old, new):
+        raise ChainError(f"cannot change only the {crate} requirement {old} in Cargo.toml; update it by hand")
+    return changed
 
 
 def hours_since(moment: str, now: datetime) -> float:
