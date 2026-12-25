@@ -792,6 +792,7 @@ impl ReleasePublisher {
             repo,
             &options.release_branch,
             &prepared.branch,
+            &prepared.head_sha,
             &title,
             &body,
             report,
@@ -825,27 +826,42 @@ impl ReleasePublisher {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn upsert_release_pull_request(
         &self,
         owner: &str,
         repo: &str,
         head: &str,
         base: &str,
+        base_sha: &str,
         title: &str,
         body: &str,
         report: &mut ReleaseReport,
     ) -> Result<crate::github::PullRequestInfo> {
         let existing = self.github.find_open_pull_request(owner, repo, head, base)?;
-        if let Some(existing) = existing {
-            let updated =
-                self.github.update_pull_request(owner, repo, existing.number, title, body)?;
-            report.outcome = ReleaseOutcome::PullRequestUpdated;
-            Ok(updated)
-        } else {
+        let Some(existing) = existing else {
             let created = self.github.create_pull_request(owner, repo, title, body, head, base)?;
             report.outcome = ReleaseOutcome::PullRequestCreated;
-            Ok(created)
+            return Ok(created);
+        };
+        // GitHub keeps the base it recorded when the pull request was opened.
+        // Once the base branch has moved past it, the stale-review rule
+        // dismisses every approval ("The merge-base changed after approval"),
+        // so a refreshed proposal could never be approved. Replace it with a
+        // pull request opened from the current base instead.
+        if existing.base_sha.as_deref().is_some_and(|recorded| recorded != base_sha) {
+            self.github.close_pull_request(owner, repo, existing.number)?;
+            let body = format!(
+                "{body}\n\nReplaces #{} because `{base}` moved past the base GitHub recorded for it.",
+                existing.number
+            );
+            let created = self.github.create_pull_request(owner, repo, title, &body, head, base)?;
+            report.outcome = ReleaseOutcome::PullRequestCreated;
+            return Ok(created);
         }
+        let updated = self.github.update_pull_request(owner, repo, existing.number, title, body)?;
+        report.outcome = ReleaseOutcome::PullRequestUpdated;
+        Ok(updated)
     }
 
     fn build_commit(&self, options: &ReleaseOptions, prepared: &PreparedRelease) -> Result<String> {

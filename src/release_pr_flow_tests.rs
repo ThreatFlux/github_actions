@@ -682,3 +682,130 @@ fn dry_run_of_a_release_pull_request_reports_the_bump_without_writing() {
     branch.assert();
     assert_all(&forbidden);
 }
+
+/// An open 0.2.4 proposal on `automation/release` whose pull request records
+/// `recorded_base` as its base.
+fn mock_open_proposal_with_base(
+    server: &mut ServerGuard,
+    number: u64,
+    recorded_base: &str,
+) -> Vec<Mock> {
+    vec![
+        server
+            .mock("GET", "/repos/acme/demo/git/ref/heads/automation/release")
+            .with_status(200)
+            .with_body(r#"{"object":{"sha":"proposalsha"}}"#)
+            .create(),
+        server
+            .mock("GET", FIND_RELEASE_PR)
+            .expect(2)
+            .with_status(200)
+            .with_body(format!(
+                r#"[{{"number":{number},"html_url":"https://github.com/acme/demo/pull/{number}","base":{{"sha":"{recorded_base}"}}}}]"#
+            ))
+            .create(),
+        server
+            .mock("GET", "/repos/acme/demo/git/trees/proposalsha?recursive=1")
+            .with_status(200)
+            .with_body(r#"{"tree":[{"path":"Cargo.toml","mode":"100644","type":"blob","sha":"oldmanifestsha"}],"truncated":false}"#)
+            .create(),
+        server
+            .mock("GET", "/repos/acme/demo/git/blobs/oldmanifestsha")
+            .match_header("accept", "application/vnd.github.raw+json")
+            .with_status(200)
+            .with_body("[package]\nname = \"demo\"\nversion = \"0.2.4\"\n")
+            .create(),
+        server
+            .mock("PATCH", "/repos/acme/demo/git/refs/heads/automation/release")
+            .match_body(Matcher::JsonString(r#"{"sha":"newcommitsha","force":false}"#.into()))
+            .with_status(200)
+            .with_body("{}")
+            .create(),
+    ]
+}
+
+/// A proposal opened on the current base is refreshed in place, so its
+/// approvals stay valid.
+#[test]
+fn refresh_keeps_a_release_pull_request_opened_on_the_current_base() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
+    let tag_missing = mock_tag_lookup(&mut server, "v0.2.4", 404, NOT_FOUND);
+    let proposal = mock_open_proposal_with_base(&mut server, 88, "basecommitsha");
+    let build = mock_build_chain(&mut server);
+    let update = server
+        .mock("PATCH", "/repos/acme/demo/pulls/88")
+        .match_body(Matcher::PartialJsonString(r#"{"title":"chore(release): v0.2.4"}"#.into()))
+        .with_status(200)
+        .with_body(r#"{"number":88,"html_url":"https://github.com/acme/demo/pull/88"}"#)
+        .create();
+    let mut forbidden = mock_never(&mut server, &[("POST", "/repos/acme/demo/pulls")]);
+    forbidden.extend(mock_no_tagging(&mut server));
+
+    let report = run(&server, temp_dir.path(), false);
+
+    assert_eq!(report.outcome, ReleaseOutcome::PullRequestUpdated);
+    assert_eq!(report.pull_request_number, Some(88));
+    tag_missing.assert();
+    update.assert();
+    assert_all(&range);
+    assert_all(&proposal);
+    assert_all(&build);
+    assert_all(&forbidden);
+}
+
+/// GitHub keeps the base a pull request was opened on, and its stale-review
+/// rule dismisses every approval once the base branch moves past it. Each
+/// refresh after `main` moves therefore closes the open proposal and opens a
+/// replacement on the current base, so repeated moves leave exactly one open
+/// release pull request.
+#[test]
+fn refresh_replaces_a_release_pull_request_whose_base_main_moved_past() {
+    for (open, replacement) in [(88_u64, 89_u64), (89, 90)] {
+        let temp_dir = write_fixture_repo();
+        let mut server = Server::new();
+        let range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
+        let tag_missing = mock_tag_lookup(&mut server, "v0.2.4", 404, NOT_FOUND);
+        let proposal = mock_open_proposal_with_base(&mut server, open, "olderbasesha");
+        let build = mock_build_chain_with_parents(
+            &mut server,
+            Matcher::PartialJsonString(r#"{"parents":["basecommitsha","proposalsha"]}"#.into()),
+        );
+        let close = server
+            .mock("PATCH", format!("/repos/acme/demo/pulls/{open}").as_str())
+            .match_body(Matcher::JsonString(r#"{"state":"closed"}"#.into()))
+            .with_status(200)
+            .with_body(format!(
+                r#"{{"number":{open},"html_url":"https://github.com/acme/demo/pull/{open}"}}"#
+            ))
+            .create();
+        let create = server
+            .mock("POST", "/repos/acme/demo/pulls")
+            .match_body(Matcher::AllOf(vec![
+                Matcher::Regex(r#""title":"chore\(release\): v0\.2\.4""#.into()),
+                Matcher::Regex(format!("Replaces #{open} because `main` moved")),
+                Matcher::Regex(r#""head":"automation/release".*"base":"main""#.into()),
+            ]))
+            .expect(1)
+            .with_status(201)
+            .with_body(format!(
+                r#"{{"number":{replacement},"html_url":"https://github.com/acme/demo/pull/{replacement}"}}"#
+            ))
+            .create();
+        let no_tagging = mock_no_tagging(&mut server);
+
+        let report = run(&server, temp_dir.path(), false);
+
+        assert_eq!(report.outcome, ReleaseOutcome::PullRequestCreated);
+        assert_eq!(report.next_version.as_deref(), Some("0.2.4"));
+        assert_eq!(report.pull_request_number, Some(replacement));
+        tag_missing.assert();
+        close.assert();
+        create.assert();
+        assert_all(&range);
+        assert_all(&proposal);
+        assert_all(&build);
+        assert_all(&no_tagging);
+    }
+}
