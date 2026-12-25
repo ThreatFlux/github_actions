@@ -85,6 +85,26 @@ class DependencyReleaseGateTests(unittest.TestCase):
         write("1.0.0", "2.0.24", "1.0.1")
         self.assertEqual(self.bump(), "patch")
 
+    def test_only_workspace_members_can_ask_for_a_release(self):
+        def write(folder, zip_version):
+            (self.root / folder).mkdir(parents=True, exist_ok=True)
+            text = MANIFEST.format(version="1.0.0", zip=zip_version, rstest="0.26")
+            (self.root / folder / "Cargo.toml").write_text(text.replace('"base"', f'"{folder.replace("/", "-")}"'))
+            self.git("add", "-A")
+            self.git("commit", "-q", "-m", "chore(deps): bump zip")
+
+        folders = {"crates/one": "patch", "deep/a/b": "patch", "crates/fixture": "", "crates/one/fixtures/two": "", "other": ""}
+        (self.root / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["crates/*", "deep/**"]\nexclude = ["crates/fixture"]\n[workspace.package]\nversion = "1.0.0"\n')
+        for folder in folders:
+            write(folder, "9.9")
+        self.git("tag", "v1.0.0")
+        for folder, expected in folders.items():
+            with self.subTest(folder=folder):
+                self.git("reset", "-q", "--hard", "v1.0.0")
+                write(folder, "9.10")
+                self.assertEqual(self.bump(), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

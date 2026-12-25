@@ -60,6 +60,20 @@ def latest_tag(root: Path, prefix: str) -> tuple[str, str] | None:
     return tag, ".".join(str(part) for part in version)
 
 
+def matches(folder: tuple[str, ...], pattern: tuple[str, ...]) -> bool:
+    """Match a folder as the release tool does: ``*`` stays in one segment, ``**`` spans any number."""
+    if not pattern:
+        return not folder
+    if pattern[0] == "**":
+        return any(matches(folder[skipped:], pattern[1:]) for skipped in range(len(folder) + 1))
+    return bool(folder) and fnmatch.fnmatchcase(folder[0], pattern[0]) and matches(folder[1:], pattern[1:])
+
+
+def in_any(folder: tuple[str, ...], patterns: list[tuple[str, ...]]) -> bool:
+    """Say whether a workspace list names this folder."""
+    return any(matches(folder, pattern) for pattern in patterns)
+
+
 def manifests(root: Path, revision: str) -> dict[str, dict]:
     """Return the root manifest and every workspace member manifest at a commit."""
     paths = [path for path in git(root, "ls-tree", "-r", "--name-only", revision).splitlines()
@@ -67,11 +81,12 @@ def manifests(root: Path, revision: str) -> dict[str, dict]:
     if "Cargo.toml" not in paths:
         raise GateError(f"{revision} has no root Cargo.toml")
     top = tomllib.loads(git(root, "show", f"{revision}:Cargo.toml"))
-    members = [str(member).strip("/") for member in top.get("workspace", {}).get("members", [])]
+    workspace = top.get("workspace", {})
+    members, excluded = ([PurePosixPath(entry).parts for entry in workspace.get(key, [])] for key in ("members", "exclude"))
     selected = {"Cargo.toml": top}
     for path in paths:
-        folder = str(PurePosixPath(path).parent)
-        if folder != "." and any(fnmatch.fnmatchcase(folder, member) for member in members):
+        folder = PurePosixPath(path).parent.parts
+        if folder and in_any(folder, members) and not in_any(folder, excluded):
             selected[path] = tomllib.loads(git(root, "show", f"{revision}:{path}"))
     return selected
 
