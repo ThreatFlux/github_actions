@@ -195,6 +195,26 @@ def refused_versions(repository: str, github: Fetch) -> set[str]:
     return refused
 
 
+def locked_version(packages: list[dict], crate: str) -> str:
+    """Return the one stable registry version of a crate that Cargo.lock holds."""
+    locked = [package["version"] for package in packages if package["name"] == crate and "source" in package]
+    if len(locked) != 1 or stable(locked[0]) is None:
+        raise ChainError(f"expected one stable registry version of {crate} in Cargo.lock, found {locked}")
+    return locked[0]
+
+
+def update_for(crate: str, locked: str, usable: dict[Version, str], manifest: dict) -> Update | None:
+    """Return the move to the newest version, or None when the lockfile has it."""
+    current, target = stable(locked), max(usable)
+    if current is None or target <= current:
+        return None
+    text = ".".join(map(str, target))
+    # The wait counts from the first version this repository has not taken.
+    published = min(moment for version, moment in usable.items() if version > current)
+    accepted = accepts(direct_requirement(manifest, crate), target)
+    return Update(crate, locked, text, published, "" if accepted else text)
+
+
 def make_plan(
     root: Path, caller: str, listed: dict[str, tuple[str, ...]], *,
     index: Fetch, github: Fetch, now: datetime, max_wait_hours: float,
@@ -207,20 +227,13 @@ def make_plan(
     for repository, crates in listed.items():
         live_versions = []
         for crate in crates:
-            locked = [package["version"] for package in packages if package["name"] == crate and "source" in package]
-            if len(locked) != 1 or (current := stable(locked[0])) is None:
-                raise ChainError(f"expected one stable registry version of {crate} in Cargo.lock, found {locked}")
             usable = usable_versions(index(index_path(crate)))
-            target = max(usable)
-            live_versions.append(target)
-            text = ".".join(map(str, target))
-            if target > current and f"{crate}@{text}" in refused:
-                skipped.append(f"{crate} {text} was proposed and closed; waiting for its next version")
-            elif target > current:
-                requirement = direct_requirement(manifest, crate)
-                # The wait counts from the first version this repository has not taken.
-                published = min(moment for version, moment in usable.items() if version > current)
-                updates.append(Update(crate, locked[0], text, published, "" if accepts(requirement, target) else text))
+            live_versions.append(max(usable))
+            update = update_for(crate, locked_version(packages, crate), usable, manifest)
+            if update is not None and f"{crate}@{update.target}" in refused:
+                skipped.append(f"{crate} {update.target} was proposed and closed; waiting for its next version")
+            elif update is not None:
+                updates.append(update)
         if reason := release_in_progress(owner, repository, min(live_versions), github):
             busy.append(reason)
     if not updates:
@@ -278,7 +291,7 @@ def body_for(plan: Plan) -> str:
         "These ThreatFlux crates are published on crates.io, so this repository can now move to them.\n\n"
         f"| Crate | From | To | Requirement in Cargo.toml |\n| --- | --- | --- | --- |\n{rows}\n"
         + (f"\nOther upstream releases:{notes}\n" if notes else "")
-        + "\nOpened by the crate update chain. A newer set of versions replaces this pull request. "
+        + "\nOpened by the crate update chain. Newer versions replace this pull request. "
         "Close it to skip these versions.\n\n"
         f"<!-- crate-chain: {' '.join(f'{update.crate}@{update.target}' for update in plan.updates)} -->\n"
     )

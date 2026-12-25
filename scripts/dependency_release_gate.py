@@ -93,6 +93,21 @@ def package_version(top: dict) -> str:
     return version
 
 
+def as_table(spec: str | dict) -> dict:
+    """Return a requirement in its table form."""
+    return {"version": spec} if isinstance(spec, str) else dict(spec)
+
+
+def resolved(name: str, spec: str | dict, shared: dict) -> dict:
+    """Return a requirement with its workspace inheritance applied."""
+    local = as_table(spec)
+    if not local.pop("workspace", False):
+        return local
+    base = as_table(shared.get(name, {}))
+    features = sorted({*base.get("features", []), *local.get("features", [])})
+    return base | local | ({"features": features} if features else {})
+
+
 def shipped_requirements(found: dict[str, dict]) -> dict[tuple[str, str, str], object]:
     """Return every normal and build requirement of the publishable packages."""
     shared = found["Cargo.toml"].get("workspace", {}).get("dependencies", {})
@@ -106,14 +121,7 @@ def shipped_requirements(found: dict[str, dict]) -> dict[tuple[str, str, str], o
         for scope, tables in scopes.items():
             for table in SHIPPED_TABLES:
                 for name, spec in tables.get(table, {}).items():
-                    local = {} if isinstance(spec, str) else dict(spec)
-                    if local.pop("workspace", False):
-                        inherited = shared.get(name, {})
-                        base = {"version": inherited} if isinstance(inherited, str) else dict(inherited)
-                        extra = [*base.get("features", []), *local.get("features", [])]
-                        local = base | local | ({"features": sorted(set(extra))} if extra else {})
-                    elif isinstance(spec, str):
-                        local = {"version": spec}
+                    local = resolved(name, spec, shared)
                     # A sibling's version moves with every release of the workspace.
                     if local.get("package", name) not in own:
                         shipped[(package["name"], scope + table, name)] = local
