@@ -1,0 +1,87 @@
+name: Reusable Crate Chain
+
+# Called on a schedule by a repository that uses other ThreatFlux crates. When
+# a new version of one is live on crates.io, and none of the others is
+# part-way through a release, it opens one pull request that moves to all of
+# them. The caller pulls: upstream repositories hold no access to it.
+
+on:
+  workflow_call:
+    inputs:
+      upstreams:
+        description: "One 'repository: crate, crate' line for each upstream repository in the caller's organization."
+        required: true
+        type: string
+      max-wait-hours:
+        description: How long an unfinished upstream release may hold back versions that are already live. Use 0 for an urgent fix.
+        required: false
+        default: 72
+        type: number
+      github-app-id:
+        description: GitHub App ID (or client ID) that opens the pull request, so its checks start by themselves.
+        required: true
+        type: string
+    secrets:
+      github-app-private-key:
+        description: Private key for the GitHub App identified by github-app-id.
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  chain:
+    name: Move to published crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read # Finds versions a reviewer already closed.
+    steps:
+      - name: Checkout main
+        id: main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Checkout the chain at the workflow ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || 'ThreatFlux/github_actions' }}
+          ref: ${{ job.workflow_sha }}
+          path: .crate-chain
+          persist-credentials: false
+      - name: Plan the update
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAMS: ${{ inputs.upstreams }}
+          MAX_WAIT_HOURS: ${{ inputs.max-wait-hours }}
+        run: |
+          set -euo pipefail
+          # A scheduled event carries no repository object, and a token minted
+          # with an empty repository list would reach the whole installation.
+          echo "repository=${GITHUB_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
+          python3 -I .crate-chain/scripts/dependent_update.py plan \
+            --repository "$GITHUB_REPOSITORY" --plan-file "$RUNNER_TEMP/plan.json" --max-wait-hours "$MAX_WAIT_HOURS"
+      # Minted only when a pull request has to be opened or closed, for this repository only.
+      - name: Create GitHub App installation token
+        id: app
+        if: steps.plan.outputs.action == 'propose' || steps.plan.outputs.action == 'retire'
+        # nosemgrep: third-party-action-not-pinned-to-commit-sha
+        uses: $/.github/actions/mint-app-token
+        with:
+          client-id: ${{ inputs.github-app-id }}
+          private-key: ${{ secrets.github-app-private-key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.plan.outputs.repository }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Open or retire the pull request
+        if: steps.plan.outputs.action == 'propose' || steps.plan.outputs.action == 'retire'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BASE_SHA: ${{ steps.main.outputs.commit }}
+        run: >-
+          python3 -I .crate-chain/scripts/dependent_update.py propose
+          --repository "$GITHUB_REPOSITORY" --plan-file "$RUNNER_TEMP/plan.json" --base "$BASE_SHA"

@@ -26,6 +26,13 @@ on:
         required: false
         default: auto
         type: string
+      release-on-dependency-change:
+        description: >-
+          With bump auto, also propose a patch release when a requirement that the published crate ships changed since the last tag. For library
+          crates other repositories depend on; lockfile-only and development updates still release nothing.
+        required: false
+        default: false
+        type: boolean
       pre-v1-breaking-minor:
         description: Use a minor bump for breaking changes while the current major version is zero.
         required: false
@@ -143,14 +150,17 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     outputs:
       should-release: ${{ steps.gate.outputs.should-release }}
       target-sha: ${{ steps.target.outputs.sha }}
+      bump: ${{ steps.dependencies.outputs.bump || inputs.bump }}
     steps:
       - name: Checkout target commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ inputs.release-on-dependency-change && '0' || '1' }}
           ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
       - name: Resolve target commit
         id: target
@@ -276,6 +286,36 @@ jobs:
             fi
           done
           echo "should-release=true" >> "$GITHUB_OUTPUT"
+      - name: Checkout the release helpers at the workflow ref
+        if: inputs.release-on-dependency-change && steps.gate.outputs.should-release == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || 'ThreatFlux/github_actions' }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-action
+          persist-credentials: false
+      # Reads Git objects of the validated commit as data; no caller code runs.
+      - name: Check for changed published requirements
+        id: dependencies
+        if: inputs.release-on-dependency-change && steps.gate.outputs.should-release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump }}
+          TAG_PREFIX: ${{ inputs.tag-prefix }}
+          RELEASE_BRANCH: ${{ inputs.release-branch }}
+        run: |
+          set -euo pipefail
+          # A higher version chosen in the open release proposal must survive.
+          proposal="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f base=main \
+            -f "head=${GITHUB_REPOSITORY_OWNER}:${RELEASE_BRANCH}" --jq '.[0].head.sha // ""')"
+          arguments=()
+          if [[ -n "$proposal" ]]; then
+            gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/Cargo.toml?ref=$proposal" > "$RUNNER_TEMP/proposal.toml"
+            arguments=(--proposal "$RUNNER_TEMP/proposal.toml")
+          fi
+          python3 -I .release-action/scripts/dependency_release_gate.py --repo . --bump "$BUMP" --tag-prefix "$TAG_PREFIX" \
+            "${arguments[@]}"
   preview:
     name: Preview release without writes
     needs: check
@@ -341,7 +381,7 @@ jobs:
           token: ${{ github.token }}
           expected-head: ''
           analysis-sha: ${{ needs.check.outputs.target-sha }}
-          bump: ${{ inputs.bump }}
+          bump: ${{ needs.check.outputs.bump }}
           pre-v1-breaking-minor: ${{ inputs.pre-v1-breaking-minor }}
           tag-prefix: ${{ inputs.tag-prefix }}
           update-major-alias: ${{ inputs.update-major-alias }}
@@ -481,7 +521,7 @@ jobs:
           command: release
           expected-head: ${{ needs.check.outputs.target-sha }}
           token: ${{ steps.github-app-token.outputs.token || secrets.release-token || github.token }}
-          bump: ${{ inputs.bump }}
+          bump: ${{ needs.check.outputs.bump }}
           pre-v1-breaking-minor: ${{ inputs.pre-v1-breaking-minor }}
           tag-prefix: ${{ inputs.tag-prefix }}
           update-major-alias: ${{ inputs.update-major-alias }}

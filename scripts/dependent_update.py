@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""Move a repository to newly published ThreatFlux crates, after they settle.
+
+This runs in the repository that *uses* the crates. It reads public data only
+(the crates.io index and the upstream repositories' release pull requests), so
+the upstream repositories need no access to this one.
+
+``plan`` compares ``Cargo.lock`` with crates.io and decides:
+
+- ``none``: every listed crate is current;
+- ``retire``: the same, but an outdated chain pull request is still open;
+- ``wait``: something is newer, but another listed upstream is part-way
+  through a release, so updating now would mean a second pull request soon.
+  The wait ends after ``--max-wait-hours``, counted from the publication that
+  has waited longest, so one stuck release never blocks the others for good;
+- ``propose``: update the manifest and lockfile and open one pull request.
+
+``propose`` opens that pull request. Its branch name is derived from the target
+versions, so a repeated run finds the open pull request and leaves it (and its
+approvals) alone. When the targets change, or main has moved into a conflict,
+it opens a new pull request on current main and closes the one it replaces.
+When a person closes one, the versions it proposed are not proposed again; the
+next version of each crate is.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import http.client
+import json
+import os
+import re
+import ssl
+
+# B404: cargo runs as an argv list built from validated inputs, never via a shell.
+import subprocess  # nosec B404
+import tomllib
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+BRANCH_PREFIX = "automation/crate-chain/"
+REPLACED = "<!-- crate-chain-replaced -->"
+TARGETS = re.compile(r"<!-- crate-chain: ([^>]*) -->")
+FILES = ("Cargo.toml", "Cargo.lock")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+STABLE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:\+[0-9A-Za-z.-]+)?")
+REQUIREMENT = re.compile(r"\^?(\d+)(?:\.(\d+))?(?:\.(\d+))?")
+Version = tuple[int, int, int]
+Fetch = Callable[[str], object]
+
+
+class ChainError(RuntimeError):
+    """The update cannot be planned or proposed safely."""
+
+
+@dataclass(frozen=True)
+class Update:
+    """One crate this repository can move to."""
+
+    crate: str
+    current: str
+    target: str
+    published_at: str
+    new_requirement: str = ""
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What to do now, and why."""
+
+    action: str
+    updates: tuple[Update, ...]
+    reasons: tuple[str, ...]
+
+
+def stable(text: str) -> Version | None:
+    """Parse a stable version; pre-releases return None."""
+    match = STABLE.fullmatch(text)
+    return (int(match[1]), int(match[2]), int(match[3])) if match else None
+
+
+def upstreams(text: str) -> dict[str, tuple[str, ...]]:
+    """Parse ``repository: crate, crate`` lines."""
+    found: dict[str, tuple[str, ...]] = {}
+    for line in filter(None, (raw.strip() for raw in text.splitlines())):
+        repository, separator, crates = line.partition(":")
+        names = tuple(filter(None, re.split(r"[\s,]+", crates)))
+        if (not separator or not REPOSITORY.fullmatch(f"o/{repository.strip()}") or repository.strip() in {".", ".."}
+                or not names or not all(NAME.fullmatch(name) for name in names)):
+            raise ChainError(f"expected 'repository: crate, crate', got {line!r}")
+        found[repository.strip()] = names
+    if not found:
+        raise ChainError("no upstream repositories were listed")
+    return found
+
+
+def index_path(crate: str) -> str:
+    """Return a crate's path in the crates.io sparse index."""
+    name = crate.lower()
+    if len(name) <= 2:
+        return f"/{len(name)}/{name}"
+    if len(name) == 3:
+        return f"/3/{name[0]}/{name}"
+    return f"/{name[:2]}/{name[2:4]}/{name}"
+
+
+def usable_versions(entries: list[dict]) -> dict[Version, str]:
+    """Return every stable version that is not yanked, with its publication time."""
+    usable = {version: entry.get("pubtime") or "" for entry in entries
+              if not entry.get("yanked") and (version := stable(entry["vers"]))}
+    if not usable:
+        raise ChainError("crates.io lists no usable stable version")
+    return usable
+
+
+def accepts(requirement: str, version: Version) -> bool:
+    """Apply Cargo's caret rule to a plain or ``^`` requirement."""
+    match = REQUIREMENT.fullmatch(requirement.strip())
+    if match is None:
+        raise ChainError(f"requirement {requirement!r} is not a plain caret requirement; update it by hand")
+    given = [int(part) for part in match.groups() if part is not None]
+    floor = tuple(given + [0] * (3 - len(given)))
+    fixed = next((place for place, part in enumerate(given) if part), len(given) - 1)
+    return version >= floor and version[: fixed + 1] == floor[: fixed + 1]
+
+
+def direct_requirement(manifest: dict, crate: str) -> str:
+    """Return the registry requirement of one crate in the root manifest."""
+    tables = [manifest.get("workspace", {}).get("dependencies", {}), manifest.get("dependencies", {})]
+    for table in tables:
+        spec = table.get(crate)
+        if isinstance(spec, dict):
+            spec = None if spec.get("workspace") else spec.get("version")
+        if isinstance(spec, str):
+            return spec
+    raise ChainError(f"{crate} has no registry requirement in the root Cargo.toml")
+
+
+def rewrite_requirement(text: str, crate: str, old: str, new: str) -> str:
+    """Change one crate's requirement and leave every other byte alone."""
+    line = re.compile(
+        rf'^(?P<head>{re.escape(crate)}\s*=\s*(?:\{{[^\n]*?\bversion\s*=\s*)?")(?P<old>{re.escape(old)})(?=")', re.MULTILINE
+    )
+    changed, count = line.subn(lambda match: match["head"] + new, text)
+    if count != 1:
+        raise ChainError(f"expected one {crate} requirement line in Cargo.toml, found {count}")
+    return changed
+
+
+def hours_since(moment: str, now: datetime) -> float:
+    """Return the hours since a publication; an unknown time counts as long ago."""
+    if not moment:
+        return float("inf")
+    return (now - datetime.fromisoformat(moment.replace("Z", "+00:00"))).total_seconds() / 3600
+
+
+def release_in_progress(owner: str, repository: str, live: Version, github: Fetch) -> str:
+    """Say which release of an upstream is proposed or merged but not yet live."""
+    where = f"/repos/{owner}/{repository}"
+    pulls = github(f"{where}/pulls?state=open&base=main&per_page=100")
+    for pull in pulls:
+        head = pull["head"]
+        if head["ref"].startswith("automation/release") and (head["repo"] or {}).get("full_name") == f"{owner}/{repository}":
+            return f"{repository} has release pull request #{pull['number']} open"
+    # Between the release merge and the tag there is neither a pull request nor
+    # a tag, but main already holds the new version.
+    manifest = tomllib.loads(base64.b64decode(github(f"{where}/contents/Cargo.toml?ref=main")["content"]).decode())
+    text = manifest.get("package", {}).get("version")
+    if not isinstance(text, str):
+        text = manifest.get("workspace", {}).get("package", {}).get("version", "")
+    if (version := stable(text)) and version > live:
+        return f"{repository} v{text} is merged but not on crates.io yet"
+    return ""
+
+
+def chain_pulls(repository: str, state: str, github: Fetch) -> list[dict]:
+    """Return this repository's own chain pull requests, most recently updated first."""
+    found = github(f"/repos/{repository}/pulls?state={state}&base=main&sort=updated&direction=desc&per_page=100")
+    return [pull for pull in found if pull["head"]["ref"].startswith(BRANCH_PREFIX)
+            and (pull["head"]["repo"] or {}).get("full_name") == repository]
+
+
+def refused_versions(repository: str, github: Fetch) -> set[str]:
+    """Return each ``crate@version`` whose pull request a person closed unmerged."""
+    refused: set[str] = set()
+    for pull in chain_pulls(repository, "closed", github):
+        body = pull.get("body") or ""
+        if not pull.get("merged_at") and REPLACED not in body and (match := TARGETS.search(body)):
+            refused.update(match[1].split())
+    return refused
+
+
+def make_plan(
+    root: Path, caller: str, listed: dict[str, tuple[str, ...]], *,
+    index: Fetch, github: Fetch, now: datetime, max_wait_hours: float,
+) -> Plan:
+    """Compare the lockfile with crates.io and decide what to do now."""
+    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    packages = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]
+    owner, refused = caller.split("/")[0], refused_versions(caller, github)
+    updates, busy, skipped = [], [], []
+    for repository, crates in listed.items():
+        live_versions = []
+        for crate in crates:
+            locked = [package["version"] for package in packages if package["name"] == crate and "source" in package]
+            if len(locked) != 1 or (current := stable(locked[0])) is None:
+                raise ChainError(f"expected one stable registry version of {crate} in Cargo.lock, found {locked}")
+            usable = usable_versions(index(index_path(crate)))
+            target = max(usable)
+            live_versions.append(target)
+            text = ".".join(map(str, target))
+            if target > current and f"{crate}@{text}" in refused:
+                skipped.append(f"{crate} {text} was proposed and closed; waiting for its next version")
+            elif target > current:
+                requirement = direct_requirement(manifest, crate)
+                # The wait counts from the first version this repository has not taken.
+                published = min(moment for version, moment in usable.items() if version > current)
+                updates.append(Update(crate, locked[0], text, published, "" if accepts(requirement, target) else text))
+        if reason := release_in_progress(owner, repository, min(live_versions), github):
+            busy.append(reason)
+    if not updates:
+        stale = chain_pulls(caller, "open", github)
+        return Plan("retire" if stale else "none", (), ("nothing new to move to", *skipped, *busy))
+    waited = max(hours_since(update.published_at, now) for update in updates)
+    if busy and waited < max_wait_hours:
+        return Plan("wait", tuple(updates), (*busy, f"waited {waited:.0f} of at most {max_wait_hours:.0f} hours"))
+    return Plan("propose", tuple(updates), (*skipped, *(f"not waiting any longer: {reason}" for reason in busy)))
+
+
+def apply(root: Path, plan: Plan) -> None:
+    """Write the new requirements and lock exactly the planned versions."""
+    manifest = root / "Cargo.toml"
+    parsed = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    for update in plan.updates:
+        if update.new_requirement:
+            old = direct_requirement(parsed, update.crate)
+            text = rewrite_requirement(manifest.read_text(encoding="utf-8"), update.crate, old, update.new_requirement)
+            manifest.write_text(text, encoding="utf-8")
+    # Every manifest edit has to be in place before the first lockfile resolution.
+    for update in plan.updates:
+        subprocess.run(  # nosec B603 B607: resolution only; cargo update builds and runs nothing
+            ["cargo", "update", "--manifest-path", str(manifest), "--package", update.crate, "--precise", update.target],
+            check=True,
+        )
+    locked = {(package["name"], package["version"])
+              for package in tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]}
+    missing = [update.crate for update in plan.updates if (update.crate, update.target) not in locked]
+    if missing:
+        raise ChainError(f"Cargo.lock did not move to the planned version of {', '.join(missing)}")
+
+
+def branch_for(plan: Plan) -> str:
+    """Name the branch after its target versions, so equal plans share it."""
+    targets = "\n".join(sorted(f"{update.crate}@{update.target}" for update in plan.updates))
+    return BRANCH_PREFIX + hashlib.sha256(targets.encode()).hexdigest()[:12]
+
+
+def title_for(plan: Plan) -> str:
+    """``fix(deps)`` makes the merge propose a release of this repository too."""
+    if len(plan.updates) == 1:
+        return f"fix(deps): update {plan.updates[0].crate} to {plan.updates[0].target}"
+    return f"fix(deps): update {len(plan.updates)} ThreatFlux crates"
+
+
+def body_for(plan: Plan) -> str:
+    """Describe the update for the reviewer."""
+    rows = "\n".join(
+        f"| `{update.crate}` | {update.current} | {update.target} | "
+        f"{'changed: may need code changes' if update.new_requirement else 'unchanged'} |" for update in plan.updates
+    )
+    notes = "".join(f"\n- {reason}" for reason in plan.reasons)
+    return (
+        "These ThreatFlux crates are published on crates.io, so this repository can now move to them.\n\n"
+        f"| Crate | From | To | Requirement in Cargo.toml |\n| --- | --- | --- | --- |\n{rows}\n"
+        + (f"\nOther upstream releases:{notes}\n" if notes else "")
+        + "\nOpened by the crate update chain. A newer set of versions replaces this pull request. "
+        "Close it to skip these versions.\n\n"
+        f"<!-- crate-chain: {' '.join(f'{update.crate}@{update.target}' for update in plan.updates)} -->\n"
+    )
+
+
+class Client:
+    """A small JSON client for one HTTPS host that never follows redirects."""
+
+    def __init__(self, host: str, token: str = "") -> None:  # nosec B107: empty means anonymous
+        self.host = host
+        self.headers = {"User-Agent": "ThreatFlux-crate-chain", "Accept": "application/vnd.github+json"}
+        if token:
+            self.headers["Authorization"] = f"Bearer {token}"
+
+    def send(self, method: str, route: str, payload: object = None, allow: tuple[int, ...] = ()) -> tuple[int, bytes]:
+        """Send one request and return its status and body."""
+        connection = http.client.HTTPSConnection(self.host, timeout=30, context=ssl.create_default_context())
+        try:
+            body = None if payload is None else json.dumps(payload)
+            connection.request(method, route, body=body, headers=self.headers)
+            response = connection.getresponse()
+            data = response.read()
+        except (OSError, http.client.HTTPException) as error:
+            raise ChainError(f"{method} {self.host} failed: {type(error).__name__}") from None
+        finally:
+            connection.close()
+        if response.status >= 300 and response.status not in allow:
+            raise ChainError(f"{method} {self.host}{route.split('?')[0]} returned HTTP {response.status}")
+        return response.status, data
+
+    def json(self, route: str) -> object:
+        """GET one JSON document."""
+        return json.loads(self.send("GET", route)[1])
+
+    def json_lines(self, route: str) -> object:
+        """GET one newline-delimited JSON document, as the sparse index serves it."""
+        return [json.loads(line) for line in self.send("GET", route)[1].splitlines() if line.strip()]
+
+
+def retire(where: str, pulls: list[dict], reason: str, api: Client) -> None:
+    """Close outdated chain pull requests, marked so they do not count as refused."""
+    for pull in pulls:
+        api.send("PATCH", f"{where}/pulls/{pull['number']}",
+                 {"state": "closed", "body": f"{pull.get('body') or ''}\n{reason}\n\n{REPLACED}\n"})
+
+
+def propose(root: Path, repository: str, plan: Plan, base: str, api: Client) -> str:
+    """Open the pull request unless it is already open, then retire older ones."""
+    where, own = f"/repos/{repository}", chain_pulls(repository, "open", api.json)
+    if plan.action == "retire":
+        retire(where, own, "Closed: main no longer needs these versions.", api)
+        return f"closed {len(own)} outdated pull request(s)"
+    same = branch_for(plan)
+    current = next((pull for pull in own if pull["head"]["ref"].startswith(same)), None)
+    # `mergeable` is null while GitHub computes it; only an actual conflict counts.
+    if current is not None and api.json(f"{where}/pulls/{current['number']}")["mergeable"] is not False:
+        others = [pull for pull in own if pull is not current]
+        retire(where, others, f"Replaced by #{current['number']}.", api)
+        return f"#{current['number']} already proposes these versions; leaving it and its approvals alone"
+
+    def created(route: str, payload: object) -> dict:
+        return json.loads(api.send("POST", f"{where}{route}", payload)[1])
+
+    if api.json(f"{where}/git/ref/heads/main")["object"]["sha"] != base:
+        return "main moved while this run was working; the next run starts from the new commit"
+    tree = [{"path": name, "mode": "100644", "type": "blob", "sha": created("/git/blobs", {
+        "encoding": "base64", "content": base64.b64encode((root / name).read_bytes()).decode()})["sha"]} for name in FILES]
+    parent = api.json(f"{where}/git/commits/{base}")
+    tree_sha = created("/git/trees", {"base_tree": parent["tree"]["sha"], "tree": tree})["sha"]
+    # GitHub signs commits that an App makes through this API.
+    commit = created("/git/commits", {"message": title_for(plan), "tree": tree_sha, "parents": [base]})["sha"]
+    branch = f"{same}-{base[:7]}"
+    status, _ = api.send("POST", f"{where}/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit}, allow=(422,))
+    if status == 422:  # an earlier run created the branch and stopped before the pull request
+        api.send("PATCH", f"{where}/git/refs/heads/{branch}", {"sha": commit, "force": True})
+    number = created("/pulls", {"title": title_for(plan), "body": body_for(plan), "head": branch, "base": "main"})["number"]
+    retire(where, own, f"Replaced by #{number}.", api)
+    return f"opened #{number}"
+
+
+def load_plan(path: Path) -> Plan:
+    """Read the plan an earlier step wrote."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return Plan(data["action"], tuple(Update(**update) for update in data["updates"]), tuple(data["reasons"]))
+
+
+def main() -> int:
+    """Run one phase. Only ``propose`` needs a token that can write."""
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("phase", choices=("plan", "propose"))
+    parser.add_argument("--root", type=Path, default=Path("."))
+    parser.add_argument("--repository", required=True)
+    parser.add_argument("--plan-file", type=Path, required=True)
+    parser.add_argument("--max-wait-hours", type=float, default=72)
+    parser.add_argument("--base", default="")
+    arguments = parser.parse_args()
+    if not REPOSITORY.fullmatch(arguments.repository):
+        raise ChainError("expected an owner/repository name")
+    api = Client("api.github.com", os.environ.get("GH_TOKEN", ""))
+    if arguments.phase == "propose":
+        if not re.fullmatch(r"[0-9a-f]{40}", arguments.base):
+            raise ChainError("--base must be a full commit SHA")
+        print(propose(arguments.root, arguments.repository, load_plan(arguments.plan_file), arguments.base, api))
+        return 0
+    plan = make_plan(
+        arguments.root, arguments.repository, upstreams(os.environ["UPSTREAMS"]),
+        index=Client("index.crates.io").json_lines, github=api.json, now=datetime.now(UTC),
+        max_wait_hours=arguments.max_wait_hours,
+    )
+    print(f"{plan.action}:")
+    for line in (*(f"{update.crate} {update.current} -> {update.target}" for update in plan.updates), *plan.reasons):
+        print(f"  {line}")
+    if plan.action == "propose":
+        apply(arguments.root, plan)
+    arguments.plan_file.write_text(json.dumps(asdict(plan)), encoding="utf-8")
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as handle:
+            handle.write(f"action={plan.action}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

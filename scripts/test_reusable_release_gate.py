@@ -80,7 +80,7 @@ class ReleaseGateTests(unittest.TestCase):
     def gate(self, runs=None, expected_returncode=0, **overrides):
         source = WORKFLOW.read_text(encoding="utf-8")
         step = source.split("      - name: Verify required workflows\n", 1)[1]
-        script = step.split("        run: |\n", 1)[1].split("\n  preview:", 1)[0]
+        script = step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
         script = "\n".join(line[10:] for line in script.splitlines())
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

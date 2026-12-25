@@ -1,0 +1,281 @@
+"""Exercise the crate chain with faked registries and a fake GitHub API."""
+
+import base64
+import json
+import tempfile
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest import mock
+
+import dependent_update as chain
+
+NOW = datetime(2026, 12, 25, 20, 0, tzinfo=UTC)
+LISTED = {"base-one": ("base-one",), "base-two": ("base-two",)}
+MANIFEST = """[package]
+name = "app"
+version = "1.0.0"
+
+[dependencies]
+# base-one = "0.4.1" in a comment is not a requirement
+base-one = { version = "0.4.1", features = ["serde"] }
+base-two = "1.0.0"
+"""
+LOCK = """version = 4
+
+[[package]]
+name = "base-one"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "base-two"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"""
+
+
+def release(version, published="2026-12-25T18:00:00Z", yanked=False):
+    return {"vers": version, "pubtime": published, "yanked": yanked}
+
+
+class PlanTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / "Cargo.toml").write_text(MANIFEST)
+        (self.root / "Cargo.lock").write_text(LOCK)
+        self.index = {"base-one": [release("0.4.1")], "base-two": [release("1.0.0")]}
+        self.pulls = {"base-one": [], "base-two": []}
+        self.main = {"base-one": "0.4.1", "base-two": "1.0.0"}
+        self.own = {"open": [], "closed": []}
+
+    def github(self, route):
+        repository = route.split("/")[3]
+        if repository == "app":
+            return self.own["open" if "state=open" in route else "closed"]
+        if "/pulls?" in route:
+            return self.pulls[repository]
+        section = "workspace.package" if repository == "base-two" else "package"
+        return {"content": base64.b64encode(f'[{section}]\nversion = "{self.main[repository]}"\n'.encode()).decode()}
+
+    def close_by_hand(self, targets, **extra):
+        self.own["closed"].append({
+            "number": 3, "merged_at": None, "body": f"text\n<!-- crate-chain: {targets} -->\n",
+            "head": {"ref": "automation/crate-chain/x", "repo": {"full_name": "ThreatFlux/app"}}, **extra})
+
+    def plan(self, wait=72):
+        return chain.make_plan(
+            self.root, "ThreatFlux/app", LISTED, index=lambda path: self.index[path.rsplit("/", 1)[1]],
+            github=self.github, now=NOW, max_wait_hours=wait,
+        )
+
+    def open_release(self, repository, owner="ThreatFlux", ref="automation/release"):
+        self.pulls[repository] = [{"number": 7, "head": {"ref": ref, "repo": {"full_name": f"{owner}/{repository}"}}}]
+
+    def test_nothing_newer_means_nothing_to_do(self):
+        self.open_release("base-two")
+        self.assertEqual(self.plan().action, "none")
+
+    def test_a_settled_release_is_proposed(self):
+        self.index["base-one"].append(release("0.4.2"))
+        plan = self.plan()
+        self.assertEqual((plan.action, plan.updates[0].target, plan.updates[0].new_requirement), ("propose", "0.4.2", ""))
+
+    def test_another_release_in_progress_holds_the_update(self):
+        self.index["base-one"].append(release("0.4.2"))
+        for ref in ("automation/release", "automation/release/auto"):
+            self.open_release("base-two", ref=ref)
+            self.assertEqual(self.plan().action, "wait")
+
+    def test_a_merged_release_that_is_not_published_yet_holds_the_update(self):
+        self.index["base-one"].append(release("0.4.2"))
+        self.main["base-two"] = "1.0.1"
+        self.assertEqual(self.plan().action, "wait")
+
+    def test_frequent_releases_do_not_restart_the_wait(self):
+        self.index["base-one"] += [release("0.4.2", published="2026-12-22T19:00:00Z"), release("0.4.3")]
+        self.open_release("base-two")
+        plan = self.plan()
+        self.assertEqual((plan.action, plan.updates[0].target), ("propose", "0.4.3"))
+
+    def test_a_version_a_person_closed_stays_closed_and_cannot_end_the_wait(self):
+        self.index["base-two"].append(release("2.0.0", published="2026-12-01T00:00:00Z"))
+        self.close_by_hand("base-two@2.0.0")
+        self.assertEqual(self.plan().action, "none")
+        self.index["base-one"].append(release("0.4.2"))
+        plan = self.plan()
+        self.assertEqual([update.crate for update in plan.updates], ["base-one"])
+        self.open_release("base-two")
+        self.assertEqual(self.plan().action, "wait")
+
+    def test_replaced_and_merged_pull_requests_are_not_refusals(self):
+        self.index["base-one"].append(release("0.4.2"))
+        self.close_by_hand("base-one@0.4.2", body=f"<!-- crate-chain: base-one@0.4.2 -->{chain.REPLACED}")
+        self.close_by_hand("base-one@0.4.2", merged_at="2026-12-25T00:00:00Z")
+        self.assertEqual(self.plan().action, "propose")
+
+    def test_an_open_pull_request_nobody_needs_is_retired(self):
+        self.own["open"] = [{"number": 4, "head": {"ref": "automation/crate-chain/x", "repo": {"full_name": "ThreatFlux/app"}}}]
+        self.assertEqual(self.plan().action, "retire")
+
+    def test_a_stuck_release_stops_holding_after_the_limit(self):
+        self.index["base-one"].append(release("0.4.2", published="2026-12-22T19:00:00Z"))
+        self.open_release("base-two")
+        plan = self.plan()
+        self.assertEqual(plan.action, "propose")
+        self.assertIn("not waiting any longer", plan.reasons[0])
+
+    def test_an_urgent_run_does_not_wait(self):
+        self.index["base-one"].append(release("0.4.2"))
+        self.open_release("base-two")
+        self.assertEqual(self.plan(wait=0).action, "propose")
+
+    def test_a_fork_cannot_hold_the_chain(self):
+        self.index["base-one"].append(release("0.4.2"))
+        self.open_release("base-two", owner="someone")
+        self.assertEqual(self.plan().action, "propose")
+
+    def test_yanked_and_prerelease_versions_are_ignored(self):
+        self.index["base-one"] += [release("0.4.2", yanked=True), release("0.5.0-rc.1")]
+        self.assertEqual(self.plan().action, "none")
+
+    def test_an_incompatible_release_changes_the_requirement(self):
+        self.index["base-one"].append(release("0.5.0"))
+        plan = self.plan()
+        self.assertEqual(plan.updates[0].new_requirement, "0.5.0")
+
+        def cargo(arguments, check):
+            self.assertTrue(check)
+            self.assertEqual(arguments[-4:], ["--package", "base-one", "--precise", "0.5.0"])
+            (self.root / "Cargo.lock").write_text(LOCK.replace('"0.4.1"', '"0.5.0"'))
+
+        with mock.patch.object(chain.subprocess, "run", side_effect=cargo):
+            chain.apply(self.root, plan)
+        text = (self.root / "Cargo.toml").read_text()
+        self.assertIn('base-one = { version = "0.5.0", features = ["serde"] }', text)
+        self.assertIn('# base-one = "0.4.1" in a comment', text)
+
+    def test_a_lockfile_that_did_not_move_is_an_error(self):
+        self.index["base-one"].append(release("0.4.2"))
+        with mock.patch.object(chain.subprocess, "run"), self.assertRaisesRegex(chain.ChainError, "did not move"):
+            chain.apply(self.root, self.plan())
+
+
+class RuleTests(unittest.TestCase):
+    def test_caret_requirements(self):
+        for requirement, version, expected in (
+            ("0.4.1", (0, 4, 2), True), ("0.4.1", (0, 5, 0), False), ("1.0.0", (1, 9, 0), True),
+            ("1.0.0", (2, 0, 0), False), ("0.4", (0, 4, 0), True), ("0.0.3", (0, 0, 4), False),
+            ("1", (1, 4, 0), True), ("0.4.2", (0, 4, 1), False),
+        ):
+            with self.subTest(requirement=requirement, version=version):
+                self.assertIs(chain.accepts(requirement, version), expected)
+
+    def test_other_requirement_operators_are_left_to_a_person(self):
+        for requirement in ("=0.4.1", "~0.4", ">=0.4, <0.6", "*"):
+            with self.subTest(requirement=requirement), self.assertRaises(chain.ChainError):
+                chain.accepts(requirement, (0, 4, 2))
+
+    def test_upstream_lines(self):
+        self.assertEqual(chain.upstreams("FluxEncrypt: fluxencrypt, fluxencrypt-async\n\n"),
+                         {"FluxEncrypt": ("fluxencrypt", "fluxencrypt-async")})
+        for text in ("", "FluxEncrypt", "../x: y", "..: y", "a/b: y", "a: --config"):
+            with self.subTest(text=text), self.assertRaises(chain.ChainError):
+                chain.upstreams(text)
+
+
+class FakeGitHub:
+    """Record writes and serve one repository's pull requests."""
+
+    def __init__(self, opened=(), closed=(), mergeable=True, main="b" * 40):
+        self.opened, self.closed, self.mergeable, self.main = list(opened), list(closed), mergeable, main
+        self.writes = []
+
+    def json(self, route):
+        if "/pulls?state=open" in route:
+            return self.opened
+        if "/pulls?state=closed" in route:
+            return self.closed
+        if "/pulls/" in route:
+            return {"mergeable": self.mergeable}
+        if "/git/ref/" in route:
+            return {"object": {"sha": self.main}}
+        return {"tree": {"sha": "t" * 40}}
+
+    def send(self, method, route, payload=None, allow=()):
+        self.writes.append((method, route.removeprefix("/repos/ThreatFlux/app"), payload))
+        return 201, json.dumps({"sha": "c" * 40, "number": 99}).encode()
+
+
+class ProposeTests(unittest.TestCase):
+    PLAN = chain.Plan("propose", (chain.Update("base-one", "0.4.1", "0.4.2", ""),), ())
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        for name in chain.FILES:
+            (self.root / name).write_text(name)
+
+    def pull(self, number, ref, repository="ThreatFlux/app"):
+        return {"number": number, "head": {"ref": ref, "repo": {"full_name": repository}}}
+
+    def run_propose(self, api):
+        return chain.propose(self.root, "ThreatFlux/app", self.PLAN, "b" * 40, api)
+
+    def test_it_opens_one_releasing_pull_request(self):
+        api = FakeGitHub()
+        self.assertEqual(self.run_propose(api), "opened #99")
+        method, route, payload = api.writes[-1]
+        self.assertEqual((method, route, payload["base"]), ("POST", "/pulls", "main"))
+        self.assertEqual(payload["title"], "fix(deps): update base-one to 0.4.2")
+        self.assertTrue(payload["head"].startswith("automation/crate-chain/"))
+
+    def test_an_open_proposal_keeps_its_approvals(self):
+        for mergeable in (True, None):
+            api = FakeGitHub(opened=[self.pull(5, chain.branch_for(self.PLAN) + "-aaaaaaa")], mergeable=mergeable)
+            self.assertIn("#5 already proposes", self.run_propose(api))
+            self.assertEqual(api.writes, [])
+
+    def test_a_conflicted_or_older_proposal_is_replaced_after_the_new_one_opens(self):
+        for ref, mergeable in ((chain.branch_for(self.PLAN) + "-aaaaaaa", False), ("automation/crate-chain/old-1", True)):
+            api = FakeGitHub(opened=[self.pull(5, ref)], mergeable=mergeable)
+            self.assertEqual(self.run_propose(api), "opened #99")
+            routes = [(method, route) for method, route, _ in api.writes]
+            self.assertLess(routes.index(("POST", "/pulls")), routes.index(("PATCH", "/pulls/5")))
+
+    def test_a_closed_pull_request_is_read_back_as_refused_unless_replaced(self):
+        api = FakeGitHub()
+        self.run_propose(api)
+        closed = self.pull(99, "automation/crate-chain/x") | {"body": api.writes[-1][2]["body"]}
+        self.assertEqual(chain.refused_versions("ThreatFlux/app", FakeGitHub(closed=[closed]).json), {"base-one@0.4.2"})
+        api = FakeGitHub(opened=[closed])
+        self.run_propose(api)
+        closed["body"] = api.writes[-1][2]["body"]
+        self.assertEqual(chain.refused_versions("ThreatFlux/app", FakeGitHub(closed=[closed]).json), set())
+
+    def test_a_leftover_is_closed_beside_an_open_proposal(self):
+        api = FakeGitHub(opened=[self.pull(5, chain.branch_for(self.PLAN) + "-aaaaaaa"), self.pull(4, "automation/crate-chain/old")])
+        self.assertIn("#5 already proposes", self.run_propose(api))
+        self.assertEqual([write[1] for write in api.writes], ["/pulls/4"])
+
+    def test_retire_closes_only_chain_pull_requests(self):
+        api = FakeGitHub(opened=[self.pull(5, "automation/crate-chain/old"), self.pull(6, "dependabot/x")])
+        chain.propose(self.root, "ThreatFlux/app", chain.Plan("retire", (), ()), "b" * 40, api)
+        self.assertEqual([write[1] for write in api.writes], ["/pulls/5"])
+
+    def test_other_pull_requests_are_never_touched(self):
+        api = FakeGitHub(opened=[self.pull(5, "dependabot/cargo/x"), self.pull(6, "automation/crate-chain/old", "fork/app")])
+        self.assertEqual(self.run_propose(api), "opened #99")
+        self.assertFalse([write for write in api.writes if "/5" in write[1] or "/6" in write[1]])
+
+    def test_it_stops_when_main_moved(self):
+        api = FakeGitHub(main="d" * 40)
+        self.assertIn("main moved", self.run_propose(api))
+        self.assertEqual(api.writes, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
