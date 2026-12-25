@@ -199,6 +199,11 @@ struct UserResponse {
 }
 
 #[derive(Debug, Deserialize)]
+struct CompareStatusResponse {
+    status: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct CompareResponse {
     total_commits: u64,
     commits: Vec<HistoryCommit>,
@@ -894,6 +899,28 @@ impl GitHubClient {
         }
         let truncated = commits.len() < total_commits;
         Ok(CommitHistory { commits, truncated })
+    }
+
+    /// Whether `ancestor` is `descendant` or one of its ancestors.
+    pub fn is_ancestor(
+        &self,
+        owner: &str,
+        repository: &str,
+        ancestor: &str,
+        descendant: &str,
+    ) -> Result<bool> {
+        let encoded_ancestor = urlencoding::encode(ancestor);
+        let encoded_descendant = urlencoding::encode(descendant);
+        let response = self.get_with_retry(
+            &format!(
+                "/repos/{owner}/{repository}/compare/{encoded_ancestor}...{encoded_descendant}?per_page=1"
+            ),
+            || format!("compare {ancestor}...{descendant} for {owner}/{repository}"),
+        )?;
+        let compare = response
+            .json::<CompareStatusResponse>()
+            .with_context(|| format!("failed to decode compare status for {owner}/{repository}"))?;
+        Ok(matches!(compare.status.as_str(), "ahead" | "identical"))
     }
 
     pub fn list_commits(

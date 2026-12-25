@@ -1086,3 +1086,63 @@ fn replacement_steps_back_when_an_overlapping_run_opened_it_first() {
     newer_proposal.assert();
     assert_all(&forbidden);
 }
+
+/// A recovery run kept 1.0.0 from the marker, moved the branch on, and then
+/// failed to open the replacement too. The marker still names the earlier
+/// proposal, which the branch head descends from, so the next run keeps
+/// 1.0.0 as well.
+#[test]
+fn a_retry_after_a_failed_recovery_keeps_the_selected_version() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
+    let tag_missing = mock_tag_lookup(&mut server, "v1.0.0", 404, NOT_FOUND);
+    let proposal = mock_proposal_without_open_pull_request(
+        &mut server,
+        "Automated release update.\n\n<!-- automated-release-replacing: earlierproposalsha -->",
+    );
+    let ancestry = server
+        .mock("GET", "/repos/acme/demo/compare/earlierproposalsha...replacingsha?per_page=1")
+        .expect(1)
+        .with_status(200)
+        .with_body(r#"{"status":"ahead"}"#)
+        .create();
+    let manifest = mock_major_manifest_at_replacing_commit(&mut server);
+    let build = mock_build_chain(&mut server);
+    let create = server
+        .mock("POST", "/repos/acme/demo/pulls")
+        .match_body(Matcher::Regex(r#""title":"chore\(release\): v1\.0\.0""#.into()))
+        .expect(1)
+        .with_status(201)
+        .with_body(r#"{"number":89,"html_url":"https://github.com/acme/demo/pull/89"}"#)
+        .create();
+    let no_tagging = mock_no_tagging(&mut server);
+
+    let report = run(&server, temp_dir.path(), false);
+
+    assert_eq!(report.outcome, ReleaseOutcome::PullRequestCreated);
+    assert_eq!(report.next_version.as_deref(), Some("1.0.0"));
+    tag_missing.assert();
+    ancestry.assert();
+    create.assert();
+    assert_all(&range);
+    assert_all(&proposal);
+    assert_all(&manifest);
+    assert_all(&build);
+    assert_all(&no_tagging);
+}
+
+#[test]
+fn replacement_marker_names_the_last_marked_commit() {
+    let body = format!(
+        "old\n{}\nnew\n{}",
+        crate::release::replacement_marker("aaa111"),
+        crate::release::replacement_marker("bbb222")
+    );
+    assert_eq!(crate::release::replacement_marker_commit(&body), Some("bbb222"));
+    assert_eq!(crate::release::replacement_marker_commit("no marker"), None);
+    assert_eq!(
+        crate::release::replacement_marker_commit("<!-- automated-release-replacing: x y -->"),
+        None
+    );
+}

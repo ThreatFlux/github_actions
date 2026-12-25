@@ -490,9 +490,19 @@ impl ReleasePublisher {
             &options.release_branch,
             base,
         )?;
-        Ok(closed.is_some_and(|closed| {
-            !closed.merged && closed.body.contains(&replacement_marker(head))
-        }))
+        let Some(closed) = closed.filter(|closed| !closed.merged) else {
+            return Ok(false);
+        };
+        let Some(marked) = replacement_marker_commit(&closed.body) else {
+            return Ok(false);
+        };
+        // A recovery run that failed to open the replacement may have moved
+        // the branch on from the marked commit. Its proposal still descends
+        // from the marked one, so the replacement is still pending.
+        if marked == head {
+            return Ok(true);
+        }
+        self.github.is_ancestor(&options.owner, &options.repo, marked, head)
     }
 
     fn version_rewrite_plan(
@@ -1140,8 +1150,19 @@ fn validate_release_branch(branch: &str) -> Result<()> {
 #[allow(clippy::significant_drop_tightening)]
 mod tests;
 
+const REPLACEMENT_MARKER_PREFIX: &str = "<!-- automated-release-replacing: ";
+const REPLACEMENT_MARKER_SUFFIX: &str = " -->";
+
 /// The marker a replacement writes into the release pull request it closes,
 /// naming the proposal commit that is still pending.
 fn replacement_marker(commit_sha: &str) -> String {
-    format!("<!-- automated-release-replacing: {commit_sha} -->")
+    format!("{REPLACEMENT_MARKER_PREFIX}{commit_sha}{REPLACEMENT_MARKER_SUFFIX}")
+}
+
+/// The proposal commit named by the last replacement marker in `body`.
+fn replacement_marker_commit(body: &str) -> Option<&str> {
+    let start = body.rfind(REPLACEMENT_MARKER_PREFIX)? + REPLACEMENT_MARKER_PREFIX.len();
+    let rest = &body[start..];
+    let commit = &rest[..rest.find(REPLACEMENT_MARKER_SUFFIX)?];
+    (!commit.is_empty() && commit.chars().all(|c| c.is_ascii_alphanumeric())).then_some(commit)
 }
