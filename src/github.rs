@@ -174,6 +174,8 @@ struct IssueClosedByResponse {
     user: Option<IssueActorResponse>,
     #[serde(default)]
     closed_by: Option<IssueActorResponse>,
+    #[serde(default)]
+    closed_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -186,6 +188,7 @@ struct IssueActorResponse {
 pub struct PullRequestActors {
     pub author: Option<String>,
     pub closer: Option<String>,
+    pub closed_at: Option<String>,
 }
 
 /// The most recently closed pull request for a head and base.
@@ -1154,7 +1157,7 @@ impl GitHubClient {
     }
 
     /// The accounts that opened a pull request and that made its latest
-    /// closure, when GitHub reports them.
+    /// closure, and when that closure happened, when GitHub reports them.
     pub fn pull_request_actors(
         &self,
         owner: &str,
@@ -1171,6 +1174,7 @@ impl GitHubClient {
         Ok(PullRequestActors {
             author: issue.user.map(|actor| actor.login),
             closer: issue.closed_by.map(|actor| actor.login),
+            closed_at: issue.closed_at,
         })
     }
 

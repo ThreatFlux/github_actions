@@ -500,16 +500,23 @@ impl ReleasePublisher {
         // A person may reopen a marked proposal and close it again by hand
         // before any run rewrites its body. That closure discards the version
         // even though the marker is still there. The replacing run names the
-        // account that closed the proposal in its marker. A marker without
-        // that name, from a run that stopped right after the close, falls
-        // back to the account that opened the pull request.
+        // account that closed the proposal and when, so any later closure,
+        // even by the same account, no longer matches. A marker without that
+        // stamp, from a run that stopped right after the close, falls back to
+        // the account that opened the pull request.
         let actors =
             self.github.pull_request_actors(&options.owner, &options.repo, closed.number)?;
-        let Some(latest_closer) = actors.closer else {
+        let Some(latest_closer) = actors.closer.as_deref() else {
             return Ok(false);
         };
-        let expected = replacement.closer.or(actors.author.as_deref());
-        if expected != Some(latest_closer.as_str()) {
+        let matches = match replacement.closure {
+            Some(closure) => {
+                closure.closer == latest_closer
+                    && actors.closed_at.as_deref() == Some(closure.closed_at)
+            }
+            None => actors.author.as_deref() == Some(latest_closer),
+        };
+        if !matches {
             return Ok(false);
         }
         // A recovery run that failed to open the replacement may have moved
@@ -990,9 +997,9 @@ impl ReleasePublisher {
         Ok(Some(updated))
     }
 
-    /// Names the account that just closed a stale proposal in its marker, so
-    /// a later run can tell that closure from one made by hand, even after
-    /// the repository switches release tokens. This is best effort: if it
+    /// Names the account that just closed a stale proposal, and when, in its
+    /// marker, so a later run can tell that closure from any later one made
+    /// by hand, even after the repository switches release tokens. This is best effort: if it
     /// fails, the marker without a name still works for the same token.
     fn stamp_replacement_closer(
         &self,
@@ -1008,10 +1015,14 @@ impl ReleasePublisher {
         let Some(closer) = actors.closer.filter(|login| is_marker_login(login)) else {
             return;
         };
+        let Some(closed_at) = actors.closed_at.filter(|time| is_marker_time(time)) else {
+            return;
+        };
         let Some(unstamped) = closing_body.strip_suffix(&replacement_marker(commit_sha)) else {
             return;
         };
-        let stamped = format!("{unstamped}{}", replacement_marker_by(commit_sha, &closer));
+        let closure = ReplacementClosure { closer: &closer, closed_at: &closed_at };
+        let stamped = format!("{unstamped}{}", replacement_marker_by(commit_sha, closure));
         // The pull request stays closed whether or not the stamp lands.
         self.github.close_pull_request_with_body(owner, repo, number, &stamped).ok();
     }
@@ -1218,21 +1229,37 @@ fn replacement_marker(commit_sha: &str) -> String {
 
 /// The proposal commit named by the last replacement marker in `body`.
 /// A replacement marker: the pending proposal commit and, once the replacing
-/// run has stamped it, the account that closed the stale proposal.
+/// run has stamped it, the closure it made.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub(crate) struct ReplacementMarker<'a> {
     pub(crate) commit: &'a str,
-    pub(crate) closer: Option<&'a str>,
+    pub(crate) closure: Option<ReplacementClosure<'a>>,
 }
 
-fn replacement_marker_by(commit_sha: &str, closer: &str) -> String {
-    format!("{REPLACEMENT_MARKER_PREFIX}{commit_sha} by {closer}{REPLACEMENT_MARKER_SUFFIX}")
+/// The account that closed a stale proposal and the time GitHub recorded.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) struct ReplacementClosure<'a> {
+    pub(crate) closer: &'a str,
+    pub(crate) closed_at: &'a str,
+}
+
+fn replacement_marker_by(commit_sha: &str, closure: ReplacementClosure<'_>) -> String {
+    format!(
+        "{REPLACEMENT_MARKER_PREFIX}{commit_sha} by {} at {}{REPLACEMENT_MARKER_SUFFIX}",
+        closure.closer, closure.closed_at
+    )
 }
 
 /// GitHub logins are letters, digits and hyphens; app accounts end in `[bot]`.
 fn is_marker_login(login: &str) -> bool {
     let name = login.strip_suffix("[bot]").unwrap_or(login);
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// GitHub's RFC 3339 timestamps, such as `2026-12-25T10:00:00Z`.
+fn is_marker_time(time: &str) -> bool {
+    !time.is_empty()
+        && time.chars().all(|c| c.is_ascii_digit() || matches!(c, 'T' | 'Z' | ':' | '-' | '+'))
 }
 
 fn parse_replacement_marker(body: &str) -> Option<ReplacementMarker<'_>> {
@@ -1244,13 +1271,18 @@ fn parse_replacement_marker(body: &str) -> Option<ReplacementMarker<'_>> {
         .strip_suffix(REPLACEMENT_MARKER_SUFFIX)?
         .rsplit_once(REPLACEMENT_MARKER_PREFIX)?
         .1;
-    let (commit, closer) = match content.split_once(" by ") {
-        Some((commit, closer)) => (commit, Some(closer)),
+    let (commit, closure) = match content.split_once(" by ") {
+        Some((commit, stamp)) => {
+            let (closer, closed_at) = stamp.split_once(" at ")?;
+            if !is_marker_login(closer) || !is_marker_time(closed_at) {
+                return None;
+            }
+            (commit, Some(ReplacementClosure { closer, closed_at }))
+        }
         None => (content, None),
     };
-    let commit_ok = !commit.is_empty() && commit.chars().all(|c| c.is_ascii_alphanumeric());
-    (commit_ok && closer.is_none_or(is_marker_login))
-        .then_some(ReplacementMarker { commit, closer })
+    (!commit.is_empty() && commit.chars().all(|c| c.is_ascii_alphanumeric()))
+        .then_some(ReplacementMarker { commit, closure })
 }
 
 #[cfg(test)]

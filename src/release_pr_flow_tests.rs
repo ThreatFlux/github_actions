@@ -923,7 +923,7 @@ fn mock_replacement_stamp(server: &mut ServerGuard, number: u64) -> Vec<Mock> {
             .expect(1)
             .with_status(200)
             .with_body(format!(
-                r#"{{"user":{{"login":"{RELEASE_ACCOUNT}"}},"closed_by":{{"login":"{REPLACING_APP}"}}}}"#
+                r#"{{"user":{{"login":"{RELEASE_ACCOUNT}"}},"closed_by":{{"login":"{REPLACING_APP}"}},"closed_at":"{REPLACEMENT_CLOSED_AT}"}}"#
             ))
             .create(),
         server
@@ -931,7 +931,7 @@ fn mock_replacement_stamp(server: &mut ServerGuard, number: u64) -> Vec<Mock> {
             .match_body(Matcher::AllOf(vec![
                 Matcher::PartialJsonString(r#"{"state":"closed"}"#.into()),
                 Matcher::Regex(
-                    r"<!-- automated-release-replacing: newcommitsha by release-app\[bot\] -->"
+                    r"<!-- automated-release-replacing: newcommitsha by release-app\[bot\] at 2026-12-25T10:00:00Z -->"
                         .into(),
                 ),
             ]))
@@ -958,14 +958,22 @@ fn closed_pull_request_json(number: u64, body: &str, closed_at: &str) -> String 
 /// person's account, as with a personal access token.
 const RELEASE_ACCOUNT: &str = "release-maintainer";
 
-/// Who closed pull request 88 most recently.
+/// The time of the replacing run's closure in the stamped markers below.
+const REPLACEMENT_CLOSED_AT: &str = "2026-12-25T10:00:00Z";
+
+/// Who closed pull request 88 most recently, at the replacing run's closure.
 fn mock_closed_by(server: &mut ServerGuard, closer: &str) -> Mock {
+    mock_closed_by_at(server, closer, REPLACEMENT_CLOSED_AT)
+}
+
+/// Who closed pull request 88 most recently, and when.
+fn mock_closed_by_at(server: &mut ServerGuard, closer: &str, closed_at: &str) -> Mock {
     server
         .mock("GET", "/repos/acme/demo/issues/88")
         .expect(1)
         .with_status(200)
         .with_body(format!(
-            r#"{{"user":{{"login":"{RELEASE_ACCOUNT}","type":"User"}},"closed_by":{{"login":"{closer}","type":"User"}}}}"#
+            r#"{{"user":{{"login":"{RELEASE_ACCOUNT}","type":"User"}},"closed_by":{{"login":"{closer}","type":"User"}},"closed_at":"{closed_at}"}}"#
         ))
         .create()
 }
@@ -1206,7 +1214,7 @@ fn a_replacement_by_a_new_release_account_keeps_the_selected_version() {
     let tag_missing = mock_tag_lookup(&mut server, "v1.0.0", 404, NOT_FOUND);
     let proposal = mock_proposal_without_open_pull_request(
         &mut server,
-        "Automated release update.\n\n<!-- automated-release-replacing: replacingsha by release-app[bot] -->",
+        "Automated release update.\n\n<!-- automated-release-replacing: replacingsha by release-app[bot] at 2026-12-25T10:00:00Z -->",
     );
     let closed_by = mock_closed_by(&mut server, REPLACING_APP);
     let manifest = mock_major_manifest_at_replacing_commit(&mut server);
@@ -1251,9 +1259,49 @@ fn a_stamped_proposal_closed_again_by_its_author_does_not_keep_its_version() {
     let tag_missing = mock_tag_lookup(&mut server, "v0.2.4", 404, NOT_FOUND);
     let proposal = mock_proposal_without_open_pull_request(
         &mut server,
-        "Automated release update.\n\n<!-- automated-release-replacing: replacingsha by release-app[bot] -->",
+        "Automated release update.\n\n<!-- automated-release-replacing: replacingsha by release-app[bot] at 2026-12-25T10:00:00Z -->",
     );
     let closed_by = mock_closed_by(&mut server, RELEASE_ACCOUNT);
+    let mut forbidden =
+        mock_never(&mut server, &[("GET", "/repos/acme/demo/git/trees/replacingsha?recursive=1")]);
+    let build = mock_build_chain(&mut server);
+    let create = server
+        .mock("POST", "/repos/acme/demo/pulls")
+        .match_body(Matcher::Regex(r#""title":"chore\(release\): v0\.2\.4""#.into()))
+        .expect(1)
+        .with_status(201)
+        .with_body(r#"{"number":89,"html_url":"https://github.com/acme/demo/pull/89"}"#)
+        .create();
+    forbidden.extend(mock_no_tagging(&mut server));
+
+    let report = run(&server, temp_dir.path(), false);
+
+    assert_eq!(report.outcome, ReleaseOutcome::PullRequestCreated);
+    assert_eq!(report.next_version.as_deref(), Some("0.2.4"));
+    tag_missing.assert();
+    closed_by.assert();
+    create.assert();
+    assert_all(&range);
+    assert_all(&proposal);
+    assert_all(&build);
+    assert_all(&forbidden);
+}
+
+/// A person's token replaced a stale proposal and stamped its closure. The
+/// same person then reopened it and closed it again by hand. The account
+/// matches the stamp, but the closing time does not, so the version is not
+/// kept.
+#[test]
+fn a_later_closure_by_the_stamped_account_does_not_keep_the_version() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
+    let tag_missing = mock_tag_lookup(&mut server, "v0.2.4", 404, NOT_FOUND);
+    let proposal = mock_proposal_without_open_pull_request(
+        &mut server,
+        "Automated release update.\n\n<!-- automated-release-replacing: replacingsha by release-maintainer at 2026-12-25T10:00:00Z -->",
+    );
+    let closed_by = mock_closed_by_at(&mut server, RELEASE_ACCOUNT, "2026-12-25T12:30:00Z");
     let mut forbidden =
         mock_never(&mut server, &[("GET", "/repos/acme/demo/git/trees/replacingsha?recursive=1")]);
     let build = mock_build_chain(&mut server);
@@ -1387,16 +1435,19 @@ fn replacement_marker_names_the_last_marked_commit() {
     assert_eq!(crate::release::replacement_marker_commit(&marker_in_notes), None);
     assert_eq!(
         crate::release::parse_replacement_marker(
-            "x\n<!-- automated-release-replacing: bbb222 by release-app[bot] -->"
+            "x\n<!-- automated-release-replacing: bbb222 by release-app[bot] at 2026-12-25T10:00:00Z -->"
         ),
         Some(crate::release::ReplacementMarker {
             commit: "bbb222",
-            closer: Some("release-app[bot]")
+            closure: Some(crate::release::ReplacementClosure {
+                closer: "release-app[bot]",
+                closed_at: "2026-12-25T10:00:00Z",
+            }),
         })
     );
     assert_eq!(
         crate::release::parse_replacement_marker(
-            "<!-- automated-release-replacing: bbb222 by some one -->"
+            "<!-- automated-release-replacing: bbb222 by release-app[bot] -->"
         ),
         None
     );

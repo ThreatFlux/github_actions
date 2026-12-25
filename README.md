@@ -422,8 +422,8 @@ base. GitHub's stale-review rule would otherwise dismiss every approval on the
 older pull request. The closed pull request's body names the proposal commit
 that is still pending, so a run that starts before the replacement opens, or
 after it failed to open, keeps the version proposed there. The marker also
-names the account that closed it, and counts only while that account made the
-latest closure. A release pull request closed by hand, including one reopened
+names the account that closed it and when, and counts only while that closure
+is still the latest. A release pull request closed by hand, including one reopened
 and closed again after a replacement marked it, has its version dropped.
 
 After the proposal merges, the next run checks its manifest version against
