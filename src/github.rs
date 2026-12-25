@@ -301,7 +301,7 @@ struct UpdatePullRequestRequest<'a> {
 }
 
 #[derive(Debug, Serialize)]
-struct ClosePullRequestRequest<'a> {
+struct PullRequestStateRequest<'a> {
     state: &'a str,
 }
 
@@ -1030,10 +1030,24 @@ impl GitHubClient {
     }
 
     pub fn close_pull_request(&self, owner: &str, repository: &str, number: u64) -> Result<()> {
+        self.set_pull_request_state(owner, repository, number, "closed")
+    }
+
+    pub fn reopen_pull_request(&self, owner: &str, repository: &str, number: u64) -> Result<()> {
+        self.set_pull_request_state(owner, repository, number, "open")
+    }
+
+    fn set_pull_request_state(
+        &self,
+        owner: &str,
+        repository: &str,
+        number: u64,
+        state: &str,
+    ) -> Result<()> {
         self.patch_json(
             &format!("/repos/{owner}/{repository}/pulls/{number}"),
-            &ClosePullRequestRequest { state: "closed" },
-            || format!("close pull request {number} for {owner}/{repository}"),
+            &PullRequestStateRequest { state },
+            || format!("set pull request {number} to {state} for {owner}/{repository}"),
         )?;
         Ok(())
     }

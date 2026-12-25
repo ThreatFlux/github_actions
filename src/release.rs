@@ -233,6 +233,19 @@ impl Analysis {
     }
 }
 
+/// The refs a release pull request is built from.
+#[derive(Clone, Copy)]
+struct ProposalRefs<'a> {
+    /// The automation-owned release branch.
+    head: &'a str,
+    /// The branch the release merges into.
+    base: &'a str,
+    /// The base commit this run analyzed.
+    base_sha: &'a str,
+    /// The proposal commit this run wrote to `head`.
+    commit_sha: &'a str,
+}
+
 #[derive(Debug)]
 struct PreparedRelease {
     branch: String,
@@ -787,16 +800,23 @@ impl ReleasePublisher {
                 prepared.head_sha, options.release_branch,
             )
         };
-        let pull_request = self.upsert_release_pull_request(
+        let Some(pull_request) = self.upsert_release_pull_request(
             owner,
             repo,
-            &options.release_branch,
-            &prepared.branch,
-            &prepared.head_sha,
+            &ProposalRefs {
+                head: &options.release_branch,
+                base: &prepared.branch,
+                base_sha: &prepared.head_sha,
+                commit_sha,
+            },
             &title,
             &body,
             report,
-        )?;
+        )?
+        else {
+            report.outcome = ReleaseOutcome::SkippedRace;
+            return Ok(());
+        };
         report.pull_request_number = Some(pull_request.number);
         report.pull_request_url = Some(pull_request.url);
         report.release_branch = Some(options.release_branch.clone());
@@ -826,23 +846,23 @@ impl ReleasePublisher {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Opens, refreshes or replaces the release pull request. `None` means a
+    /// newer run moved the release branch first and owns the pull request.
     fn upsert_release_pull_request(
         &self,
         owner: &str,
         repo: &str,
-        head: &str,
-        base: &str,
-        base_sha: &str,
+        refs: &ProposalRefs<'_>,
         title: &str,
         body: &str,
         report: &mut ReleaseReport,
-    ) -> Result<crate::github::PullRequestInfo> {
+    ) -> Result<Option<crate::github::PullRequestInfo>> {
+        let ProposalRefs { head, base, base_sha, commit_sha } = *refs;
         let existing = self.github.find_open_pull_request(owner, repo, head, base)?;
         let Some(existing) = existing else {
             let created = self.github.create_pull_request(owner, repo, title, body, head, base)?;
             report.outcome = ReleaseOutcome::PullRequestCreated;
-            return Ok(created);
+            return Ok(Some(created));
         };
         // GitHub keeps the base it recorded when the pull request was opened.
         // Once the base branch has moved past it, the stale-review rule
@@ -850,18 +870,40 @@ impl ReleasePublisher {
         // so a refreshed proposal could never be approved. Replace it with a
         // pull request opened from the current base instead.
         if existing.base_sha.as_deref().is_some_and(|recorded| recorded != base_sha) {
+            // An overlapping run that analyzed a newer base may have advanced
+            // the branch and opened its own replacement since this run's
+            // update. Leave that pull request alone.
+            let branch_head = self.github.reference_sha(owner, repo, &format!("heads/{head}"))?;
+            if branch_head.as_deref() != Some(commit_sha) {
+                return Ok(None);
+            }
             self.github.close_pull_request(owner, repo, existing.number)?;
             let body = format!(
                 "{body}\n\nReplaces #{} because `{base}` moved past the base GitHub recorded for it.",
                 existing.number
             );
-            let created = self.github.create_pull_request(owner, repo, title, &body, head, base)?;
-            report.outcome = ReleaseOutcome::PullRequestCreated;
-            return Ok(created);
+            return match self.github.create_pull_request(owner, repo, title, &body, head, base) {
+                Ok(created) => {
+                    report.outcome = ReleaseOutcome::PullRequestCreated;
+                    Ok(Some(created))
+                }
+                // Reopen the proposal so the next run still finds it and keeps
+                // any version selected there.
+                Err(error) => match self.github.reopen_pull_request(owner, repo, existing.number) {
+                    Ok(()) => Err(error.context(format!(
+                        "could not open a replacement for release pull request #{}; reopened it",
+                        existing.number
+                    ))),
+                    Err(reopen_error) => Err(error.context(format!(
+                        "could not open a replacement for release pull request #{} or reopen it: {reopen_error:#}",
+                        existing.number
+                    ))),
+                },
+            };
         }
         let updated = self.github.update_pull_request(owner, repo, existing.number, title, body)?;
         report.outcome = ReleaseOutcome::PullRequestUpdated;
-        Ok(updated)
+        Ok(Some(updated))
     }
 
     fn build_commit(&self, options: &ReleaseOptions, prepared: &PreparedRelease) -> Result<String> {
