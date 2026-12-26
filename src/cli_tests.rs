@@ -352,6 +352,7 @@ fn release_only_options_resolve_from_hyphenated_input_env() {
     with_env(
         &[
             ("INPUT_BUMP", "minor"),
+            ("INPUT_MINIMUM-BUMP", "patch"),
             ("INPUT_PRE-V1-BREAKING-MINOR", "true"),
             ("INPUT_TAG-PREFIX", "release-"),
             ("INPUT_TAG-STYLE", "lightweight"),
@@ -364,6 +365,7 @@ fn release_only_options_resolve_from_hyphenated_input_env() {
             let args = release_args(parse(&["bin", "release"]));
 
             assert_eq!(args.bump, super::release_cli::BumpArg::Minor);
+            assert_eq!(args.minimum_bump, Some(super::release_cli::MinimumBumpArg::Patch));
             assert!(args.pre_v1_breaking_minor);
             assert_eq!(args.tag_prefix, "release-");
             assert_eq!(args.tag_style, TagStyleArg::Lightweight);
@@ -469,6 +471,23 @@ fn release_analysis_sha_resolves_from_action_input_and_explicit_flag_wins() {
                 .as_deref(),
             Some("explicitsha")
         );
+    });
+}
+
+#[test]
+fn a_minimum_bump_needs_a_release_pull_request() {
+    with_env(&[], || {
+        let repo = tempfile::tempdir().expect("tempdir");
+        let mut server = mockito::Server::new();
+        let no_request = server.mock("GET", mockito::Matcher::Any).expect(0).create();
+        let mut args = mock_release_args(repo.path());
+        args.create_pr = false;
+        args.minimum_bump = Some(super::release_cli::MinimumBumpArg::Patch);
+        let error = super::release_cli::run_release(args, Some(server.url()))
+            .expect_err("a direct release cannot resume a minimum bump");
+        assert!(error.to_string().contains("requires --create-pr"));
+        no_request.assert();
+        drop(server);
     });
 }
 

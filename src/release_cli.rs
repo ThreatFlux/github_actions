@@ -57,6 +57,11 @@ pub struct ReleaseArgs {
     #[arg(long, env = "INPUT_BUMP", value_enum, default_value_t = BumpArg::Auto)]
     pub bump: BumpArg,
 
+    /// Lowest bump to release with `--bump auto`, even when no commit asks for
+    /// one. An explicit bump ignores it. Requires `--create-pr`.
+    #[arg(long, env = "INPUT_MINIMUM-BUMP", value_enum)]
+    pub minimum_bump: Option<MinimumBumpArg>,
+
     /// Infer a minor version for breaking changes to a 0.x package.
     #[arg(long, env = "INPUT_PRE-V1-BREAKING-MINOR", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
     pub pre_v1_breaking_minor: bool,
@@ -142,6 +147,23 @@ impl BumpArg {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum MinimumBumpArg {
+    Major,
+    Minor,
+    Patch,
+}
+
+impl MinimumBumpArg {
+    const fn level(self) -> BumpLevel {
+        match self {
+            Self::Major => BumpLevel::Major,
+            Self::Minor => BumpLevel::Minor,
+            Self::Patch => BumpLevel::Patch,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum TagStyleArg {
     /// Annotated tag object with a tagger identity (secure default).
     Annotated,
@@ -185,6 +207,12 @@ pub fn run_release(args: ReleaseArgs, github_api_base_url: Option<String>) -> Re
         analysis_sha.is_none() || (args.dry_run && expected_head.is_none()),
         "analysis SHA requires --dry-run and cannot be combined with --expected-head"
     );
+    // A direct release that stops between its commit and its tag resumes from
+    // the commits, which do not ask for this bump. A second run would add another.
+    anyhow::ensure!(
+        args.minimum_bump.is_none() || args.create_pr,
+        "a minimum bump requires --create-pr"
+    );
     let github = GitHubClient::new(
         github_api_base_url.unwrap_or_else(|| String::from("https://api.github.com")),
         args.token,
@@ -192,7 +220,8 @@ pub fn run_release(args: ReleaseArgs, github_api_base_url: Option<String>) -> Re
     let (owner, repo_name) = resolve_repository(args.owner.as_deref(), args.repo_name.as_deref())?;
     let publisher = ReleasePublisher::new(github)
         .with_draft_release(args.draft_release)
-        .with_pre_v1_breaking_minor(args.pre_v1_breaking_minor);
+        .with_pre_v1_breaking_minor(args.pre_v1_breaking_minor)
+        .with_minimum_bump(args.minimum_bump.map(MinimumBumpArg::level));
     let options = ReleaseOptions {
         repo_root: args.repo,
         owner,

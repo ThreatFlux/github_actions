@@ -575,6 +575,87 @@ fn auto_refresh_preserves_the_open_manual_major_and_protects_concurrent_updates(
     }
 }
 
+/// Preview the next version for `range` with a patch minimum and no open proposal.
+fn preview_with_patch_minimum(range: &str, forced: Option<BumpLevel>) -> ReleaseReport {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let _range = mock_range(&mut server, 1, TAGS_V023_V022, "v0.2.3", range);
+    let _tags = ["v0.2.4", "v0.3.0", "v1.0.0"].map(|tag| {
+        server
+            .mock("GET", &*format!("/repos/acme/demo/git/ref/tags/{tag}"))
+            .with_status(404)
+            .create()
+    });
+    let _branch = mock_missing_release_branch(&mut server);
+    let no_writes = mock_no_writes(&mut server);
+    let mut release_options = create_pr_options(temp_dir.path(), true);
+    release_options.bump = forced;
+    let report = publisher(&server)
+        .with_minimum_bump(Some(BumpLevel::Patch))
+        .release(&release_options)
+        .expect("release preview");
+    assert_all(&no_writes);
+    report
+}
+
+#[test]
+fn minimum_bump_raises_only_an_inferred_bump_below_it() {
+    for (range, forced, version) in [
+        (CI_ONLY, None, "0.2.4"),
+        (NEXT_FIX, None, "0.2.4"),
+        (BREAKING_AFTER_RELEASE, None, "1.0.0"),
+        (CI_ONLY, Some(BumpLevel::Minor), "0.3.0"),
+    ] {
+        let report = preview_with_patch_minimum(range, forced);
+        assert_eq!(report.next_version.as_deref(), Some(version));
+    }
+}
+
+/// Someone can choose a higher version after the caller computed its minimum.
+/// The proposal is read when publishing, so that version still wins.
+#[test]
+fn minimum_bump_keeps_a_higher_version_in_the_open_proposal() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let range = mock_range(&mut server, 1, TAGS_V023_V022, "v0.2.3", CI_ONLY);
+    let tag_missing = mock_tag_lookup(&mut server, "v1.0.0", 404, NOT_FOUND);
+    let proposal = mock_open_major_proposal(&mut server, 1);
+    let no_writes = mock_no_writes(&mut server);
+
+    let report = publisher(&server)
+        .with_minimum_bump(Some(BumpLevel::Patch))
+        .release(&create_pr_options(temp_dir.path(), true))
+        .expect("release preview");
+
+    assert_eq!(report.next_version.as_deref(), Some("1.0.0"));
+    tag_missing.assert();
+    assert_all(&range);
+    assert_all(&proposal);
+    assert_all(&no_writes);
+}
+
+/// The merged release pull request is tagged as it is, not bumped again.
+#[test]
+fn minimum_bump_does_not_move_a_merged_version() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let range = mock_range(&mut server, 1, TAGS_V022, "v0.2.2", CI_ONLY);
+    let tag_missing = mock_tag_lookup(&mut server, "v0.2.3", 404, NOT_FOUND);
+
+    let report = publisher(&server)
+        .with_minimum_bump(Some(BumpLevel::Patch))
+        .release(&create_pr_options(temp_dir.path(), true))
+        .expect("release preview");
+
+    assert_eq!(report.next_version.as_deref(), Some("0.2.3"));
+    assert_eq!(
+        report.action,
+        Some(crate::ReleaseAction::TagManifestVersion { branch: "main".into() })
+    );
+    tag_missing.assert();
+    assert_all(&range);
+}
+
 /// A second run for the same head (the CI and Security completions each start
 /// one) finds the tag the first run created via the latest-tag listing and
 /// treats the manifest as released.
