@@ -19,7 +19,8 @@ use github_actions_maintainer::{
     AptClient, CargoUpdateOptions, CargoUpdater, CratesIoClient, FileUpdate, GitHubClient, PinMode,
     PinOptions, PolicyOptions, PolicyReport, PolicyScanner, PullRequestAction, PullRequestOptions,
     RemoteUpdatePublisher, UpdateChange, UpdateMode, UpdateOptions, VersionPinOptions,
-    VersionPinReport, VersionPinUpdater, WorkflowPinner, WorkflowUpdater, update_digest,
+    VersionPinReport, VersionPinUpdater, WorkflowPinner, WorkflowUpdater, apply_updates,
+    update_digest,
 };
 use release_cli::{ReleaseArgs, run_release};
 
@@ -378,12 +379,11 @@ fn run_update(
 ) -> Result<()> {
     let repo_args = args.repo;
     let repo_root = repo_args.repo.clone();
-    let workflows_path = repo_args.workflows_path.clone();
     let token = repo_args.token.clone();
     let remote_mode = repo_args.create_pr;
     let targets = args.targets.resolve();
-    let update_mode =
-        if args.dry_run || remote_mode { UpdateMode::DryRun } else { UpdateMode::Apply };
+    // Nothing is written until all updates have been checked together.
+    let update_mode = UpdateMode::DryRun;
 
     let action_report = if targets.github_actions {
         let github = GitHubClient::new(
@@ -393,7 +393,7 @@ fn run_update(
         let updater = WorkflowUpdater::new(github);
         Some(updater.update(&UpdateOptions {
             repo_root: repo_root.clone(),
-            workflows_path,
+            workflows_path: repo_args.workflows_path.clone(),
             mode: update_mode,
         })?)
     } else {
@@ -413,18 +413,19 @@ fn run_update(
         None
     };
 
-    let pins_report = if targets.version_pins {
-        Some(check_version_pins(
-            &repo_root,
-            &args.targets.version_pins_file,
-            update_mode,
-            token.clone(),
-            github_api_base_url.clone(),
-            crates_api_base_url,
-        )?)
-    } else {
-        None
-    };
+    let pins_report = targets
+        .version_pins
+        .then(|| {
+            check_version_pins(
+                &repo_root,
+                &args.targets.version_pins_file,
+                update_mode,
+                token.clone(),
+                github_api_base_url.clone(),
+                crates_api_base_url,
+            )
+        })
+        .transpose()?;
     // Valid updates still go out below. Whatever they do not settle fails the
     // run at the end, so a failed lookup never passes for a current pin.
     let unresolved_pins =
@@ -477,16 +478,33 @@ fn run_update(
         return ensure_no_pin_problems(&unresolved_pins);
     }
 
-    println!(
-        "{} {} dependency updates across {} files.",
-        if args.dry_run { "Would apply" } else { "Applied" },
+    let refresh = cargo_report.as_ref().is_some_and(|report| !report.file_updates.is_empty());
+    update_checkout(
+        &combined_file_updates,
         combined_changes.len(),
-        count_changed_files(&combined_file_updates)
-    );
-
+        refresh.then_some(repo_root.as_path()),
+        args.dry_run,
+    )?;
     print_update_changes(&combined_changes);
 
     ensure_no_pin_problems(&unresolved_pins)
+}
+
+fn update_checkout(
+    file_updates: &[FileUpdate],
+    changes: usize,
+    lockfile_root: Option<&Path>,
+    dry_run: bool,
+) -> Result<()> {
+    if !dry_run {
+        apply_updates(file_updates, lockfile_root)?;
+    }
+    println!(
+        "{} {changes} dependency updates across {} files.",
+        if dry_run { "Would apply" } else { "Applied" },
+        count_changed_files(file_updates)
+    );
+    Ok(())
 }
 
 fn combine_updates(

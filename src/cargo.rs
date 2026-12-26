@@ -529,6 +529,13 @@ pub(crate) fn get_item_mut<'a>(item: &'a mut Item, path: &[String]) -> Option<&'
     get_item_mut(next, &path[1..])
 }
 
+/// Write updates that were computed in [`UpdateMode::DryRun`], and refresh the
+/// Cargo lockfiles below `lockfile_root` when it is given.
+pub fn apply_updates(file_updates: &[FileUpdate], lockfile_root: Option<&Path>) -> Result<()> {
+    write_file_updates(file_updates)?;
+    lockfile_root.map_or(Ok(()), refresh_lockfiles)
+}
+
 fn refresh_lockfiles(repo_root: &Path) -> Result<()> {
     let manifest_paths = discover_lockfile_manifests(repo_root);
 
@@ -563,7 +570,7 @@ fn refresh_lockfiles(repo_root: &Path) -> Result<()> {
 fn write_file_updates(file_updates: &[FileUpdate]) -> Result<()> {
     for file_update in file_updates {
         fs::write(&file_update.file, &file_update.updated_content).with_context(|| {
-            format!("failed to write updated Cargo manifest '{}'", file_update.file.display())
+            format!("failed to write updated file '{}'", file_update.file.display())
         })?;
     }
 

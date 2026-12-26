@@ -272,10 +272,14 @@ pub fn update_digest(repo_root: &Path, updates: &[FileUpdate]) -> Result<String>
     if updates.is_empty() {
         return Ok(String::new());
     }
+    // The Cargo updater reports resolved paths and the others do not.
+    let resolved = repo_root.canonicalize().unwrap_or_else(|_| repo_root.to_path_buf());
     let files = updates
         .iter()
         .map(|update| {
-            Ok((relative_repository_path(repo_root, &update.file)?, &update.updated_content))
+            let path = relative_repository_path(repo_root, &update.file)
+                .or_else(|_| relative_repository_path(&resolved, &update.file))?;
+            Ok((path, &update.updated_content))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
     let mut hasher = Sha256::new();

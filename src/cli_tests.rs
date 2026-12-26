@@ -642,3 +642,45 @@ fn updates_must_match_the_expected_digest() {
     check(&newer, digest).expect_err("another version came out in between");
     check(&[], digest).expect_err("nothing to update any more");
 }
+
+#[allow(clippy::significant_drop_tightening)]
+#[test]
+fn a_rejected_update_leaves_the_checkout_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let workflow = dir.path().join(".github/workflows/ci.yml");
+    std::fs::create_dir_all(workflow.parent().expect("directory")).expect("directory");
+    let before = "env:\n  DEMO_VERSION: 1.0.0\n";
+    std::fs::write(&workflow, before).expect("workflow");
+    std::fs::write(
+        dir.path().join(".github/version-pins.toml"),
+        r#"schema = 1
+[[pin]]
+name = "demo"
+file = ".github/workflows/ci.yml"
+pattern = 'DEMO_VERSION: (?P<version>\S+)'
+source = { type = "github-releases", repository = "acme/demo" }
+"#,
+    )
+    .expect("pins");
+    let mut server = mockito::Server::new();
+    let _releases = server
+        .mock("GET", "/repos/acme/demo/releases")
+        .match_query(mockito::Matcher::Any)
+        .with_body(r#"[{"tag_name":"v1.1.0","draft":false,"prerelease":false}]"#)
+        .create();
+    let update = |extra: &[&str]| {
+        let root = dir.path().to_str().expect("path");
+        let arguments = [&["bin", "update", "--version-pins", "--repo", root], extra].concat();
+        with_env(&[], || {
+            let Commands::Update(args) = parse(&arguments).command else {
+                panic!("expected the update command");
+            };
+            super::run_update(args, Some(server.url()), None)
+        })
+    };
+
+    update(&["--expected-update-digest", "1234"]).expect_err("unexpected updates");
+    assert_eq!(std::fs::read_to_string(&workflow).expect("read"), before);
+    update(&[]).expect("update");
+    assert_eq!(std::fs::read_to_string(&workflow).expect("read"), before.replace("1.0.0", "1.1.0"));
+}
