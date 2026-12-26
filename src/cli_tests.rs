@@ -487,6 +487,7 @@ fn a_minimum_bump_needs_a_release_pull_request() {
             .expect_err("a direct release cannot resume a minimum bump");
         assert!(error.to_string().contains("requires --create-pr"));
         no_request.assert();
+        drop(server);
     });
 }
 
