@@ -111,7 +111,7 @@ inputs:
     required: false
     default: ""
   minimum-bump:
-    description: Lowest bump to release when bump is auto, even if no commit asks for one. Use major, minor, or patch. Leave empty for no minimum. (release only)
+    description: Lowest bump to release when bump is auto, even if no commit asks for one. Use major, minor, or patch. Leave empty for no minimum. Requires create-pr. (release only)
     required: false
     default: ""
   pre-v1-breaking-minor:

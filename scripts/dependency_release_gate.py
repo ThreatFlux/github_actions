@@ -87,9 +87,16 @@ def is_excluded(folder: tuple[str, ...], top: dict) -> bool:
 
 
 def is_listed(path: str, top: dict) -> bool:
-    """Say whether the release tool moves this manifest: the root, or one that ``members`` names."""
+    """Say whether ``members`` makes this manifest part of the workspace, as Cargo reads it."""
     folder = PurePosixPath(path).parent.parts
-    return not folder or (any(matches(folder, member) for member in member_lists(top)[0]) and not is_excluded(folder, top))
+    return any(matches(folder, member) for member in member_lists(top)[0]) and not is_excluded(folder, top)
+
+
+def is_released(path: str, top: dict) -> bool:
+    """Say whether the release tool moves this manifest. It lets ``exclude`` win, but only for the folder itself."""
+    folder, (members, excluded) = PurePosixPath(path).parent.parts, member_lists(top)
+    return not folder or (any(matches(folder, member) for member in members)
+                          and not any(matches(folder, pattern) for pattern in excluded))
 
 
 def path_dependencies(path: str, data: dict, top: dict) -> list[str]:
@@ -177,7 +184,7 @@ def shipped_requirements(found: dict[str, dict]) -> dict[tuple[str, str, str], o
     # The release tool moves a requirement with every release when its key, not
     # a renamed ``package``, is one of these names and it stands in a manifest the
     # tool visits. A new version is no change then.
-    moved = {data["package"]["name"] for path, data in found.items() if "package" in data and is_listed(path, top)}
+    moved = {data["package"]["name"] for path, data in found.items() if "package" in data and is_released(path, top)}
     shipped: dict[tuple[str, str, str], object] = {}
     for path, data in found.items():
         package = data.get("package")
@@ -186,7 +193,7 @@ def shipped_requirements(found: dict[str, dict]) -> dict[tuple[str, str, str], o
         for table, name, spec in requirements(data, SHIPPED_TABLES):
             local = resolved(name, spec, shared)
             # An inherited version stands in the root manifest, which the tool always visits.
-            visited = is_listed(path, top) or (isinstance(spec, dict) and spec.get("workspace"))
+            visited = is_released(path, top) or (isinstance(spec, dict) and spec.get("workspace"))
             # Cargo publishes no path.
             unshipped = {"path", "version"} if name in moved and visited else {"path"}
             shipped[(package["name"], table, name)] = {key: value for key, value in local.items() if key not in unshipped}

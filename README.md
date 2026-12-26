@@ -255,7 +255,7 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `expected-head` | `release` | none | Exact validated branch commit; reject a different branch head before release analysis or writes. |
 | `analysis-sha` | `release` | none | Immutable commit for a dry-run preview; cannot enable writes or be combined with `expected-head`. |
 | `bump` | `release` | `auto` | `auto`, `major`, `minor`, or `patch`. |
-| `minimum-bump` | `release` | none | Lowest bump to release with `auto`: `major`, `minor`, or `patch`. |
+| `minimum-bump` | `release` | none | Lowest bump to release with `auto`: `major`, `minor`, or `patch`. Requires `create-pr`. |
 | `pre-v1-breaking-minor` | `release` | `false` | Infer a minor bump for breaking changes before 1.0. |
 | `tag-prefix` | `release` | `v` | Prefix for release tags. |
 | `tag-style` | `release` | `annotated` | `annotated` or `lightweight`. |

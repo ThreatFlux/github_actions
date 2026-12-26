@@ -58,7 +58,7 @@ pub struct ReleaseArgs {
     pub bump: BumpArg,
 
     /// Lowest bump to release with `--bump auto`, even when no commit asks for
-    /// one. An explicit bump ignores it.
+    /// one. An explicit bump ignores it. Requires `--create-pr`.
     #[arg(long, env = "INPUT_MINIMUM-BUMP", value_enum)]
     pub minimum_bump: Option<MinimumBumpArg>,
 
@@ -206,6 +206,12 @@ pub fn run_release(args: ReleaseArgs, github_api_base_url: Option<String>) -> Re
     anyhow::ensure!(
         analysis_sha.is_none() || (args.dry_run && expected_head.is_none()),
         "analysis SHA requires --dry-run and cannot be combined with --expected-head"
+    );
+    // A direct release that stops between its commit and its tag resumes from
+    // the commits, which do not ask for this bump. A second run would add another.
+    anyhow::ensure!(
+        args.minimum_bump.is_none() || args.create_pr,
+        "a minimum bump requires --create-pr"
     );
     let github = GitHubClient::new(
         github_api_base_url.unwrap_or_else(|| String::from("https://api.github.com")),

@@ -54,6 +54,7 @@ PAGE_SIZE = 100
 CRATES_IO = ("registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/")
 # Enough to try every combination of six updates.
 MAX_TRIALS = 64
+CLOSED = "which was proposed and closed"
 REPLACED = "<!-- crate-chain-replaced -->"
 TARGETS = re.compile(r"<!-- crate-chain: ([^>]*) -->")
 FILES = ("Cargo.toml", "Cargo.lock")
@@ -361,38 +362,61 @@ def apply(root: Path, plan: Plan) -> None:
 
 
 def apply_accepted(root: Path, plan: Plan) -> Plan:
-    """Apply the plan without any update that brings back a version a person closed.
+    """Apply the plan without the updates that Cargo cannot resolve or that bring back a closed version.
 
     An update can require a closed version of another crate. Cargo then selects
     it although it was never planned, so compare the whole resolved lockfile.
     """
-    original, before = {name: (root / name).read_bytes() for name in FILES}, set(published_packages(root))
+    def files() -> dict[str, bytes]:
+        return {name: (root / name).read_bytes() for name in FILES}
 
-    def returned(updates: tuple[Update, ...]) -> list[str]:
-        """Apply these updates to the original files and list the closed versions they bring back."""
-        for name, content in original.items():
+    def write(contents: dict[str, bytes]) -> None:
+        for name, content in contents.items():
             (root / name).write_bytes(content)
-        apply(root, replace(plan, updates=updates))
-        return sorted({f"{name}@{version}" for name, version in set(published_packages(root)) - before} & set(plan.refused))
+
+    original, before = files(), set(published_packages(root))
+    accepted = original
 
     def problem(updates: tuple[Update, ...]) -> str:
+        """Apply these updates to the original files, and say why they cannot be proposed together."""
+        nonlocal accepted
+        write(original)
         try:
-            found = returned(updates)
-        except (ChainError, subprocess.CalledProcessError):
-            return "cannot move without an update that is held"
-        return f"needs {', '.join(found)}, which was proposed and closed" if found else ""
+            apply(root, replace(plan, updates=updates))
+        except ChainError as error:
+            return f"is held: {error}"
+        except subprocess.CalledProcessError:
+            return "is held: Cargo cannot resolve it with the other versions"
+        added = {f"{name}@{version}" for name, version in set(published_packages(root)) - before}
+        if found := sorted(added & set(plan.refused)):
+            return f"needs {', '.join(found)}, {CLOSED}"
+        accepted = files()
+        return ""
 
-    if not returned(plan.updates):
+    if not problem(plan.updates):
         return plan
-    # Keep the most updates that work without the others. They are tried together,
-    # because some can only move at the same time.
+    # Keep the most updates that work without the others. Some can only move
+    # together, so try sets of them, largest first.
     smaller = itertools.chain.from_iterable(
         itertools.combinations(plan.updates, size) for size in range(len(plan.updates) - 1, 0, -1))
     kept = next((updates for updates in itertools.islice(smaller, MAX_TRIALS) if not problem(updates)), ())
-    held = [f"{update.crate} {update.target} {problem((*kept, update)) or 'was not tried without the others'}"
-            for update in plan.updates if update not in kept]
-    returned(kept)
-    return replace(plan, action="propose" if kept else "wait", updates=kept, reasons=(*plan.reasons, *held))
+    reasons = [] if kept or next(smaller, None) is None else [
+        f"stopped after {MAX_TRIALS} combinations, so an update that only moves together with another can be missing"]
+    # After a search that ended early, add what still works one at a time. After a complete one this only finds the reasons.
+    held, added = dict.fromkeys(plan.updates, ""), True
+    while added:
+        added = False
+        for update in [update for update in held if update not in kept]:
+            held[update] = problem((*kept, update))
+            if not held[update]:
+                kept, added = (*kept, update), True
+    held = {update: reason for update, reason in held.items() if update not in kept}
+    if not kept and not any(CLOSED in reason for reason in held.values()):
+        raise ChainError("; ".join(f"{update.crate} {update.target} {reason}" for update, reason in held.items()))
+    # Write the files that were checked. Resolving again could select something newer.
+    write(accepted)
+    reasons += [f"{update.crate} {update.target} {reason}" for update, reason in held.items()]
+    return replace(plan, action="propose" if kept else "wait", updates=kept, reasons=(*plan.reasons, *reasons))
 
 
 def branch_for(plan: Plan) -> str:
@@ -508,8 +532,8 @@ def propose(root: Path, repository: str, plan: Plan, base: str, api: Client) -> 
     tree_sha = created("/git/trees", {"base_tree": parent["tree"]["sha"], "tree": tree})["sha"]
     # GitHub signs commits that an App makes through this API.
     commit = created("/git/commits", {"message": title_for(plan), "tree": tree_sha, "parents": [base]})["sha"]
-    # Named after its content, so an existing branch never has to move under a reviewer.
-    branch = f"{same}-{tree_sha[:12]}"
+    # Named after its base and content, so an existing branch never has to move under a reviewer.
+    branch = f"{same}-{base[:7]}-{tree_sha[:12]}"
     status, _ = api.send("POST", f"{where}/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit}, allow=(422,))
     # An earlier run may have stopped between the branch and the pull request.
     if status == 422 and api.json(f"{where}/commits/{branch}")["commit"]["tree"]["sha"] != tree_sha:

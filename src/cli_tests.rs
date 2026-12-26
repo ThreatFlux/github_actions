@@ -475,6 +475,22 @@ fn release_analysis_sha_resolves_from_action_input_and_explicit_flag_wins() {
 }
 
 #[test]
+fn a_minimum_bump_needs_a_release_pull_request() {
+    with_env(&[], || {
+        let repo = tempfile::tempdir().expect("tempdir");
+        let mut server = mockito::Server::new();
+        let no_request = server.mock("GET", mockito::Matcher::Any).expect(0).create();
+        let mut args = mock_release_args(repo.path());
+        args.create_pr = false;
+        args.minimum_bump = Some(super::release_cli::MinimumBumpArg::Patch);
+        let error = super::release_cli::run_release(args, Some(server.url()))
+            .expect_err("a direct release cannot resume a minimum bump");
+        assert!(error.to_string().contains("requires --create-pr"));
+        no_request.assert();
+    });
+}
+
+#[test]
 fn analysis_sha_cannot_disable_the_real_release_guard_or_write_outputs() {
     for (dry_run, expected) in [(false, None), (true, Some("validatedsha"))] {
         with_env(&[], || {

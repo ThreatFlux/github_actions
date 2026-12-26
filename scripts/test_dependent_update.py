@@ -295,7 +295,7 @@ class PlanTests(unittest.TestCase):
         with self.resolver({"base-two": [("helper", "1.0.1")]}, first={"base-one": ("base-two", "1.0.1")}):
             plan = chain.apply_accepted(self.root, self.plan())
         self.assertEqual((plan.action, plan.updates), ("wait", ()))
-        self.assertIn("base-one 0.4.2 cannot move without an update that is held", plan.reasons)
+        self.assertIn("base-one 0.4.2 is held: Cargo.lock did not move to the planned version of base-one", plan.reasons)
 
     def test_updates_that_only_move_together_are_kept_together(self):
         (self.root / "Cargo.toml").write_text(MANIFEST + 'base-three = "1.0.0"\n')
@@ -323,6 +323,52 @@ class PlanTests(unittest.TestCase):
         self.assertEqual((plan.action, [update.crate for update in plan.updates]), ("propose", ["base-one", "base-two"]))
         self.assertEqual(plan.reasons, ("base-three 1.0.1 needs helper@1.0.1, which was proposed and closed",))
         self.assertEqual([version for _, version in chain.published_packages(self.root)], ["0.5.0", "2.0.0", "1.0.0", "1.0.0"])
+
+    def plan_for(self, count, refused=()):
+        """Return a plan that moves this many crates from 1.0.0 to 1.0.1, and lock them."""
+        block = LOCK.split("\n\n")[2]
+        crates = [f"crate-{number}" for number in range(count)]
+        (self.root / "Cargo.toml").write_text(MANIFEST + "".join(f'{crate} = "1.0.0"\n' for crate in crates))
+        (self.root / "Cargo.lock").write_text("\n".join([LOCK, *(block.replace("base-two", name) for name in (*crates, "helper"))]))
+        return chain.Plan("propose", tuple(chain.Update(crate, "1.0.0", "1.0.1", "") for crate in crates), (), (), refused)
+
+    def test_a_search_that_ends_early_still_keeps_what_works(self):
+        plan = self.plan_for(8, ("helper@1.0.1",))
+        with self.resolver({f"crate-{number}": [("helper", "1.0.1")] for number in range(3)}) as cargo:
+            plan = chain.apply_accepted(self.root, plan)
+        self.assertEqual([update.crate for update in plan.updates], [f"crate-{number}" for number in range(3, 8)])
+        self.assertIn("stopped after 64 combinations", plan.reasons[0])
+        self.assertEqual(len(plan.reasons), 4)
+        self.assertLess(cargo.call_count, 600)
+        self.assertNotIn(("helper", "1.0.1"), chain.published_packages(self.root))
+
+    def test_an_update_cargo_cannot_resolve_does_not_hold_the_others(self):
+        plan = self.plan_for(3)
+        with self.resolver({}, first={"crate-1": ("absent", "1.0.0")}):
+            kept = chain.apply_accepted(self.root, plan)
+            self.assertEqual((kept.action, [update.crate for update in kept.updates]), ("propose", ["crate-0", "crate-2"]))
+            self.assertEqual(kept.reasons, ("crate-1 1.0.1 is held: Cargo.lock did not move to the planned version of crate-1",))
+        with self.resolver({}, first={crate.crate: ("absent", "1.0.0") for crate in plan.updates}), \
+                self.assertRaisesRegex(chain.ChainError, "crate-0 1.0.1 is held.*crate-2 1.0.1 is held"):
+            chain.apply_accepted(self.root, self.plan_for(3))
+
+    def test_the_proposed_lockfile_is_the_one_that_was_checked(self):
+        plan = self.plan_for(2, ("helper@1.0.1",))
+        needs = {"crate-1": [("helper", "1.0.1")]}
+        with self.resolver(needs) as cargo:
+            resolve = cargo.side_effect
+
+            def publish_later(arguments, check):
+                """Once crate-0 was tried alone, a new release makes it need the closed version too."""
+                resolve(arguments, check)
+                locked = chain.published_packages(self.root)
+                if ("crate-0", "1.0.1") in locked and ("crate-1", "1.0.0") in locked and cargo.call_count > 2:
+                    needs["crate-0"] = [("helper", "1.0.1")]
+
+            cargo.side_effect = publish_later
+            plan = chain.apply_accepted(self.root, plan)
+        self.assertEqual((plan.action, [update.crate for update in plan.updates]), ("propose", ["crate-0"]))
+        self.assertIn(("helper", "1.0.0"), chain.published_packages(self.root))
 
     def test_the_same_version_from_elsewhere_does_not_excuse_a_closed_one(self):
         locked, other = (LOCK.split("\n\n")[2].replace("base-two", "helper").replace("1.0.0", version) for version in ("0.1.0", "0.1.1"))
@@ -528,7 +574,7 @@ class ProposeTests(unittest.TestCase):
         api = FakeGitHub(on_write=lambda _, route: 422 if route == "/git/refs" else 201)
         self.assertEqual(self.run_propose(api), "opened #99")
         self.assertEqual([write[:2] for write in api.writes[-2:]], [("POST", "/git/refs"), ("POST", "/pulls")])
-        self.assertTrue(api.writes[-1][2]["head"].endswith("-" + "c" * 12), "named after the tree")
+        self.assertTrue(api.writes[-1][2]["head"].endswith(f"-{'b' * 7}-{'c' * 12}"), "named after the base and the tree")
         api.leftover, api.writes = "e" * 40, []
         with self.assertRaisesRegex(chain.ChainError, "other content"):
             self.run_propose(api)
