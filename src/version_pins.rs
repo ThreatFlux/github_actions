@@ -27,7 +27,7 @@ use crate::{
 const CONFIG_SCHEMA: u32 = 1;
 const VERSION_PLACEHOLDER: &str = "{version}";
 const MAX_TAG_PAGES: u32 = 10;
-const MAX_RELEASE_PAGES: u32 = 3;
+const MAX_RELEASE_PAGES: u32 = 10;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -170,6 +170,17 @@ impl VersionPinEntry {
         }
     }
 
+    fn change(&self) -> UpdateChange {
+        UpdateChange {
+            kind: UpdateChangeKind::VersionPin,
+            file: self.file.clone(),
+            line_number: Some(self.line_number),
+            subject: self.name.clone(),
+            from_version: self.current_version.clone(),
+            to_version: self.latest_version.clone(),
+        }
+    }
+
     fn problem(&self) -> Option<String> {
         let mut parts = Vec::new();
         if self.update_needed {
@@ -284,35 +295,21 @@ impl VersionPinUpdater {
 
         for pin in &config.pins {
             let file = options.repo_root.join(&pin.file);
-            let result = read_once(&mut contents, &file).and_then(|text| {
-                let pinned = locate(pin, text)?;
-                let entry = self.check(pin, &pinned, &file, &mut indexes)?;
-                Ok((pinned, entry))
-            });
-            let (pinned, entry) = match result {
-                Ok(checked) => checked,
-                Err(error) => {
-                    report.failures.push(VersionPinFailure {
-                        name: pin.name.clone(),
-                        error: format!("{error:#}"),
-                    });
-                    continue;
+            match self.check_file(pin, &file, &mut contents, &mut indexes) {
+                Ok((pinned, entry)) => {
+                    if entry.can_update() {
+                        let text = contents.get_mut(&file).expect("the pin was read from here");
+                        *text = rewrite(&pinned.matcher, text, &entry.latest_version);
+                        changed.insert(file);
+                        report.changes.push(entry.change());
+                    }
+                    report.entries.push(entry);
                 }
-            };
-            if entry.can_update() {
-                let text = contents.get_mut(&file).expect("the pin was read from this file");
-                *text = rewrite(&pinned.matcher, text, &entry.latest_version);
-                changed.insert(file.clone());
-                report.changes.push(UpdateChange {
-                    kind: UpdateChangeKind::VersionPin,
-                    file,
-                    line_number: Some(entry.line_number),
-                    subject: pin.name.clone(),
-                    from_version: entry.current_version.clone(),
-                    to_version: entry.latest_version.clone(),
-                });
+                Err(error) => report.failures.push(VersionPinFailure {
+                    name: pin.name.clone(),
+                    error: format!("{error:#}"),
+                }),
             }
-            report.entries.push(entry);
         }
 
         for file in changed {
@@ -326,75 +323,52 @@ impl VersionPinUpdater {
         Ok(report)
     }
 
-    fn check(
+    fn check_file(
         &self,
         pin: &Pin,
-        pinned: &PinnedText,
         file: &Path,
+        contents: &mut BTreeMap<PathBuf, String>,
         indexes: &mut AptIndexes,
-    ) -> Result<VersionPinEntry> {
-        let current = parse_version_tag(&pinned.version)
-            .ok_or_else(|| anyhow!("'{}' is not a stable version", pinned.version))?;
-        let stable = self.stable_versions(&pin.source)?;
-        let newest = |allowed: &dyn Fn(&Version) -> bool| {
-            stable
-                .iter()
-                .filter(|(version, _)| allowed(version))
-                .max_by(|(left, _), (right, _)| left.cmp(right))
-        };
-        let (latest, latest_text) = newest(&|version| pin.track.allows(&current, version))
-            .ok_or_else(|| {
-                anyhow!("upstream lists no stable version on the line of {}", pinned.version)
-            })?;
-        // An upstream list that ends before the pin is incomplete or belongs to
-        // another project, so it cannot show that the pin is current.
-        ensure!(
-            current <= *latest,
-            "pinned version {} is newer than every upstream stable version ({latest_text})",
-            pinned.version
-        );
-        let newer_line =
-            newest(&|version| version > latest && !pin.track.allows(&current, version))
-                .map(|(_, text)| text.clone());
-
-        let update_needed = current < *latest;
-        let latest_version = if !update_needed {
-            pinned.version.clone()
-        } else if pinned.version.starts_with('v') && !latest_text.starts_with('v') {
-            format!("v{latest_text}")
-        } else {
-            latest_text.clone()
-        };
-        let (current_missing_for, latest_missing_for) = match &pin.apt {
-            None => (Vec::new(), Vec::new()),
-            Some(package) => (
-                self.missing_architectures(package, &pinned.version, indexes)?,
-                self.missing_architectures(package, &latest_version, indexes)?,
-            ),
-        };
-
-        Ok(VersionPinEntry {
+    ) -> Result<(PinnedText, VersionPinEntry)> {
+        let pinned = locate(pin, read_once(contents, file)?)?;
+        let stable = self.stable_versions(&pin.source, &pinned.version)?;
+        let choice = choose(pin.track, &pinned.version, &stable)?;
+        let mut entry = VersionPinEntry {
             name: pin.name.clone(),
             file: file.to_path_buf(),
             line_number: pinned.line_number,
             current_version: pinned.version.clone(),
-            latest_version,
-            newer_line,
-            update_needed,
+            latest_version: choice.latest,
+            newer_line: choice.newer_line,
+            update_needed: choice.update_needed,
             report_only: pin.report_only,
-            current_missing_for,
-            latest_missing_for: if update_needed { latest_missing_for } else { Vec::new() },
-        })
+            current_missing_for: Vec::new(),
+            latest_missing_for: Vec::new(),
+        };
+        if let Some(package) = &pin.apt {
+            entry.current_missing_for =
+                self.missing_architectures(package, &entry.current_version, indexes)?;
+            if entry.update_needed {
+                entry.latest_missing_for =
+                    self.missing_architectures(package, &entry.latest_version, indexes)?;
+            }
+        }
+        Ok((pinned, entry))
     }
 
-    fn stable_versions(&self, source: &Source) -> Result<Vec<StableVersion>> {
+    fn stable_versions(&self, source: &Source, pinned: &str) -> Result<Vec<StableVersion>> {
         let (names, prefix, origin) = match source {
             Source::CratesIo { name } => {
                 (self.crates_io.published_versions(name)?, "", format!("crate {name}"))
             }
             Source::GithubReleases { repository, tag_prefix } => {
                 let (owner, name) = split_repository(repository)?;
-                let tags = self.github.published_release_tags(owner, name, MAX_RELEASE_PAGES)?;
+                // The list is newest first, so it is complete enough once it
+                // reaches the pinned release.
+                let tags =
+                    self.github.published_release_tags(owner, name, MAX_RELEASE_PAGES, |tag| {
+                        tag.strip_prefix(tag_prefix.as_str()) == Some(pinned)
+                    })?;
                 (tags, tag_prefix.as_str(), format!("releases of {repository}"))
             }
             Source::GithubTags { repository, tag_prefix } => {
@@ -450,6 +424,43 @@ impl VersionPinUpdater {
         }
         Ok(missing)
     }
+}
+
+struct Choice {
+    latest: String,
+    newer_line: Option<String>,
+    update_needed: bool,
+}
+
+/// Pick the newest version the pin may move to.
+fn choose(track: Track, pinned: &str, stable: &[StableVersion]) -> Result<Choice> {
+    let current =
+        parse_version_tag(pinned).ok_or_else(|| anyhow!("'{pinned}' is not a stable version"))?;
+    let (latest, text) = stable
+        .iter()
+        .filter(|(version, _)| track.allows(&current, version))
+        .max_by(|(left, _), (right, _)| left.cmp(right))
+        .ok_or_else(|| anyhow!("upstream lists no stable version on the line of {pinned}"))?;
+    // An upstream list that ends before the pin is incomplete or belongs to
+    // another project, so it cannot show that the pin is current.
+    ensure!(
+        current <= *latest,
+        "pinned version {pinned} is newer than every upstream stable version ({text})"
+    );
+    let newer_line = stable
+        .iter()
+        .filter(|(version, _)| version > latest)
+        .max_by(|(left, _), (right, _)| left.cmp(right))
+        .map(|(_, text)| text.clone());
+    let update_needed = current < *latest;
+    let latest = if !update_needed {
+        pinned.to_owned()
+    } else if pinned.starts_with('v') && !text.starts_with('v') {
+        format!("v{text}")
+    } else {
+        text.clone()
+    };
+    Ok(Choice { latest, newer_line, update_needed })
 }
 
 fn load_config(path: &Path) -> Result<Config> {
@@ -528,17 +539,16 @@ fn locate(pin: &Pin, text: &str) -> Result<PinnedText> {
     let mut found: Option<(String, usize)> = None;
     for captures in matcher.captures_iter(text) {
         let version = captures.name("version").context("the 'version' group did not match")?;
-        match &found {
-            Some((first, _)) => ensure!(
+        if let Some((first, _)) = &found {
+            ensure!(
                 first == version.as_str(),
                 "{} holds both {first} and {}",
                 pin.file.display(),
                 version.as_str()
-            ),
-            None => {
-                let line_number = text[..version.start()].matches('\n').count() + 1;
-                found = Some((version.as_str().to_owned(), line_number));
-            }
+            );
+        } else {
+            let line_number = text[..version.start()].matches('\n').count() + 1;
+            found = Some((version.as_str().to_owned(), line_number));
         }
     }
     let (version, line_number) =

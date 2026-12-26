@@ -164,7 +164,8 @@ check only reads the package index to see whether a version exists. It does not
 verify the repository signature; the build that installs the package must.
 
 Give scheduled runs a fixed `--branch-name`. A later run then leaves an
-unchanged pull request alone, or adds a commit when a newer version is out.
+unchanged pull request alone, or adds a commit when a newer version is out. It refuses to
+touch a branch that also holds commits made by someone else.
 
 Remote update mode:
 

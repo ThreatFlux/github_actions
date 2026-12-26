@@ -1,3 +1,5 @@
+#![allow(clippy::significant_drop_tightening)]
+
 use std::{fs, io::Write as _, time::Duration};
 
 use flate2::{Compression, write::GzEncoder};
@@ -155,7 +157,7 @@ fn report_only_pin_is_never_rewritten() {
     let fixture = Fixture::new(&demo_pin("report-only = true")).releases(RELEASES);
     let report = fixture.run(UpdateMode::Apply);
 
-    assert!(report.changes.is_empty());
+    assert_eq!(report.changes.len(), 0);
     assert_eq!(fixture.read("tools.env"), ENV_FILE);
     assert_eq!(report.unresolved_problems().len(), 1);
 }
@@ -206,7 +208,7 @@ fn unusable_upstream_lists_are_failures() {
         ("<html>", "failed to decode releases"),
     ] {
         let report = Fixture::new(&demo_pin("")).releases(releases).run(UpdateMode::Status);
-        assert!(report.entries.is_empty(), "{releases}");
+        assert_eq!(report.entries.len(), 0, "{releases}");
         assert!(report.failures[0].error.contains(expected), "{}", report.failures[0].error);
     }
 }
@@ -232,7 +234,7 @@ fn update_waits_until_every_architecture_has_the_package() {
         Fixture::new(&pins).releases(RELEASES).apt("amd64", "1:1.3.0-1").apt("arm64", "1:1.2.0-1");
     let report = partial.run(UpdateMode::Apply);
 
-    assert!(report.changes.is_empty());
+    assert_eq!(report.changes.len(), 0);
     assert_eq!(report.entries[0].latest_missing_for, ["arm64"]);
     assert_eq!(report.entries[0].current_missing_for, ["amd64"]);
     assert_eq!(report.unresolved_problems().len(), 1);
@@ -241,7 +243,7 @@ fn update_waits_until_every_architecture_has_the_package() {
         Fixture::new(&pins).releases(RELEASES).apt("amd64", "1:1.3.0-1").apt("arm64", "1:1.3.0-1");
     let report = complete.run(UpdateMode::Apply);
     assert_eq!(report.changes[0].to_version, "1.3.0");
-    assert!(report.unresolved_problems().is_empty());
+    assert_eq!(report.unresolved_problems().len(), 0);
 }
 
 #[test]
@@ -269,7 +271,7 @@ fn unreadable_apt_index_is_a_failure_and_not_a_missing_package() {
         .with_status(404)
         .create();
     let report = missing.run(UpdateMode::Status);
-    assert!(report.entries.is_empty());
+    assert_eq!(report.entries.len(), 0);
     assert!(report.failures[0].error.contains("404"), "{}", report.failures[0].error);
 
     let mut corrupt = Fixture::new(&demo_pin(APT)).releases(RELEASES);
@@ -343,4 +345,37 @@ fn invalid_declarations_stop_the_run() {
         let error = Fixture::new(&pins).try_run(UpdateMode::Status).expect_err(expected);
         assert!(format!("{error:#}").contains(expected), "{error:#}");
     }
+}
+
+#[test]
+fn release_list_is_read_until_the_pinned_version() {
+    let page = |first: u32| {
+        let releases = (0..100)
+            .map(|index| {
+                format!(
+                    r#"{{"tag_name":"v1.{}.0","draft":false,"prerelease":false}}"#,
+                    first - index
+                )
+            })
+            .collect::<Vec<_>>();
+        format!("[{}]", releases.join(","))
+    };
+    let run = |pinned: &str| {
+        let mut fixture = Fixture::new(&demo_pin(""));
+        fs::write(fixture.dir.path().join("tools.env"), format!("DEMO_VERSION={pinned}\n"))
+            .expect("tools.env");
+        for (number, first) in (1..=10).zip((0..10).map(|index| 5000 - index * 100)) {
+            fixture
+                .server
+                .mock("GET", "/repos/acme/demo/releases")
+                .match_query(Matcher::UrlEncoded("page".into(), number.to_string()))
+                .with_body(page(first))
+                .create();
+        }
+        fixture.run(UpdateMode::Status)
+    };
+
+    assert_eq!(run("1.4850.0").entries[0].latest_version, "1.5000.0");
+    let beyond_the_cap = run("1.1.0");
+    assert!(beyond_the_cap.failures[0].error.contains("more releases than"));
 }

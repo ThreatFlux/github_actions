@@ -432,29 +432,17 @@ fn run_update(
         combined_file_updates.extend(report.file_updates.clone());
     }
     if let Some(report) = &pins_report {
-        // Each updater rewrites a whole file from the checkout, so two rewrites
-        // of one file would drop one of them.
-        if let Some(clash) = report
-            .file_updates
-            .iter()
-            .find(|update| combined_file_updates.iter().any(|other| other.file == update.file))
-        {
-            anyhow::bail!(
-                "{} is updated both as a version pin and by another target; run them separately",
-                clash.file.display()
-            );
-        }
+        ensure_no_shared_files(&report.file_updates, &combined_file_updates)?;
         combined_changes.extend(report.changes.clone());
         combined_file_updates.extend(report.file_updates.clone());
     }
 
     if combined_changes.is_empty() {
-        print_update_noop_summary(action_report.as_ref(), cargo_report.as_ref());
-        if let Some(report) = &pins_report
-            && unresolved_pins.is_empty()
-        {
-            println!("All {} declared version pins are already current.", report.pins_declared);
-        }
+        print_update_noop_summary(
+            action_report.as_ref(),
+            cargo_report.as_ref(),
+            pins_report.as_ref().filter(|_| unresolved_pins.is_empty()),
+        );
         return ensure_no_pin_problems(&unresolved_pins);
     }
 
@@ -470,36 +458,7 @@ fn run_update(
                 github_api_base_url.unwrap_or_else(|| String::from("https://api.github.com")),
                 token,
             )?;
-            let (owner, repo_name) = resolve_remote_repository(&repo_args)?;
-            let publisher = RemoteUpdatePublisher::new(github);
-            let result = publisher
-                .publish(
-                    &combined_file_updates,
-                    &combined_changes,
-                    &PullRequestOptions {
-                        repo_root,
-                        owner,
-                        repo: repo_name,
-                        base_branch: repo_args.base_branch,
-                        branch_name: repo_args.branch_name,
-                        labels: parse_labels(&repo_args.labels),
-                        title: repo_args.title,
-                        commit_message: repo_args.commit_message,
-                    },
-                )?
-                .expect("remote publish returns a pull request result when changes exist");
-
-            println!(
-                "{} pull request #{} on branch {}: {}",
-                match result.action {
-                    PullRequestAction::Created => "Created",
-                    PullRequestAction::Refreshed => "Refreshed",
-                    PullRequestAction::Unchanged => "Already up to date:",
-                },
-                result.number,
-                result.branch_name,
-                result.url
-            );
+            publish_update(github, repo_args, &combined_file_updates, &combined_changes)?;
         }
 
         print_update_changes(&combined_changes);
@@ -517,6 +476,56 @@ fn run_update(
     print_update_changes(&combined_changes);
 
     ensure_no_pin_problems(&unresolved_pins)
+}
+
+fn publish_update(
+    github: GitHubClient,
+    args: RepoArgs,
+    file_updates: &[FileUpdate],
+    changes: &[UpdateChange],
+) -> Result<()> {
+    let (owner, repo) = resolve_remote_repository(&args)?;
+    let result = RemoteUpdatePublisher::new(github)
+        .publish(
+            file_updates,
+            changes,
+            &PullRequestOptions {
+                repo_root: args.repo,
+                owner,
+                repo,
+                base_branch: args.base_branch,
+                branch_name: args.branch_name,
+                labels: parse_labels(&args.labels),
+                title: args.title,
+                commit_message: args.commit_message,
+            },
+        )?
+        .expect("remote publish returns a pull request result when changes exist");
+
+    println!(
+        "{} pull request #{} on branch {}: {}",
+        match result.action {
+            PullRequestAction::Created => "Created",
+            PullRequestAction::Refreshed => "Refreshed",
+            PullRequestAction::Unchanged => "Already up to date:",
+        },
+        result.number,
+        result.branch_name,
+        result.url
+    );
+    Ok(())
+}
+
+/// Each updater rewrites a whole file from the checkout, so two rewrites of one
+/// file would drop one of them.
+fn ensure_no_shared_files(pins: &[FileUpdate], others: &[FileUpdate]) -> Result<()> {
+    if let Some(clash) = pins.iter().find(|pin| others.iter().any(|other| other.file == pin.file)) {
+        anyhow::bail!(
+            "{} is updated both as a version pin and by another target; run them separately",
+            clash.file.display()
+        );
+    }
+    Ok(())
 }
 
 fn check_version_pins(
@@ -725,7 +734,12 @@ const fn cargo_status_label(
 fn print_update_noop_summary(
     action_report: Option<&github_actions_maintainer::UpdateReport>,
     cargo_report: Option<&github_actions_maintainer::CargoUpdateReport>,
+    current_pins: Option<&VersionPinReport>,
 ) {
+    if let Some(report) = current_pins {
+        println!("All {} declared version pins are already current.", report.pins_declared);
+    }
+
     if let Some(report) = action_report {
         println!(
             "All scanned GitHub Actions are already current and pinned. Scanned {} references across {} workflow files.",

@@ -787,11 +787,16 @@ impl GitHubClient {
     }
 
     /// Tags of published releases, newest first, without drafts and prereleases.
+    ///
+    /// Reads pages until the list ends or a page holds a release for which
+    /// `reached` is true. Running into `max_pages` first is an error, because a
+    /// cut-off list could hide a newer release.
     pub fn published_release_tags(
         &self,
         owner: &str,
         repository: &str,
         max_pages: u32,
+        reached: impl Fn(&str) -> bool,
     ) -> Result<Vec<String>> {
         let mut tags = Vec::new();
         for page in 1..=max_pages {
@@ -804,18 +809,19 @@ impl GitHubClient {
                 .with_context(|| {
                     format!("failed to decode releases response for {owner}/{repository}")
                 })?;
-            let page_len = releases.len();
+            let complete =
+                releases.len() < 100 || releases.iter().any(|release| reached(&release.tag_name));
             tags.extend(
                 releases
                     .into_iter()
                     .filter(|release| !release.draft && !release.prerelease)
                     .map(|release| release.tag_name),
             );
-            if page_len < 100 {
-                break;
+            if complete {
+                return Ok(tags);
             }
         }
-        Ok(tags)
+        bail!("{owner}/{repository} has more releases than the {max_pages} pages read")
     }
 
     /// Latest tag whose name is `prefix` followed by a semver version,
