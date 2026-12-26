@@ -418,3 +418,20 @@ source = { type = "crates-io", crate = "other" }
         ENV_FILE.replace("1.2.0", "1.3.0").replace("9.0.0", "10.0.0")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_second_name_for_a_pinned_file_is_refused() {
+    let linked = demo_pin("")
+        .replace("name = \"demo\"", "name = \"linked\"")
+        .replace("tools.env", "linked.env")
+        .replace("DEMO_VERSION", "OTHER_VERSION");
+    let fixture = Fixture::new(&(demo_pin("") + &linked)).releases(RELEASES);
+    std::os::unix::fs::symlink("tools.env", fixture.dir.path().join("linked.env")).expect("link");
+    let report = fixture.run(UpdateMode::Apply);
+
+    assert_eq!(report.failures.len(), 1);
+    assert!(report.failures[0].error.contains("is a link"), "{:?}", report.failures);
+    // The pin that names the file itself still moves.
+    assert_eq!(fixture.read("tools.env"), ENV_FILE.replace("1.2.0", "1.3.0"));
+}

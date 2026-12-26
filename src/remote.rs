@@ -846,4 +846,62 @@ mod tests {
         }
         assert_eq!(digest(&[]), "");
     }
+
+    #[test]
+    fn publish_keeps_the_mode_of_every_file() {
+        let mut server = Server::new();
+        let mocks = [
+            ("GET", "/repos/acme/demo", r#"{"default_branch":"main"}"#),
+            ("GET", "/repos/acme/demo/git/ref/heads/main", r#"{"object":{"sha":"basehead"}}"#),
+            ("GET", "/repos/acme/demo/git/commits/basehead", r#"{"tree":{"sha":"basetree"}}"#),
+            (
+                "GET",
+                "/repos/acme/demo/git/trees/basehead?recursive=1",
+                r#"{"truncated":false,"tree":[{"path":"install.sh","mode":"100755","type":"blob","sha":"a"},{"path":"tools.env","mode":"100644","type":"blob","sha":"b"}]}"#,
+            ),
+            ("POST", "/repos/acme/demo/git/blobs", r#"{"sha":"newblob"}"#),
+            ("POST", "/repos/acme/demo/git/commits", r#"{"sha":"newhead"}"#),
+            ("POST", "/repos/acme/demo/git/refs", "{}"),
+            (
+                "POST",
+                "/repos/acme/demo/pulls",
+                r#"{"number":8,"html_url":"https://example.test/8"}"#,
+            ),
+        ]
+        .map(|(method, path, body)| server.mock(method, path).with_body(body).create());
+        let tree = server
+            .mock("POST", "/repos/acme/demo/git/trees")
+            .match_body(Matcher::PartialJsonString(
+                r#"{"tree":[{"path":"install.sh","mode":"100755"},{"path":"tools.env","mode":"100644"}]}"#.into(),
+            ))
+            .with_body(r#"{"sha":"newtree"}"#)
+            .create();
+        let github = GitHubClient::new(server.url(), Some(String::from("ghs_testtoken")))
+            .expect("github client");
+        let updates = ["install.sh", "tools.env"].map(|file| FileUpdate {
+            file: format!("/work/{file}").into(),
+            updated_content: String::from("DEMO_VERSION=1.1.0\n"),
+        });
+        RemoteUpdatePublisher::new(github)
+            .publish(
+                &updates,
+                &[],
+                &PullRequestOptions {
+                    repo_root: "/work".into(),
+                    owner: String::from("acme"),
+                    repo: String::from("demo"),
+                    base_branch: None,
+                    branch_name: None,
+                    labels: Vec::new(),
+                    title: String::from("Update"),
+                    commit_message: String::from("Update"),
+                    require_checkout_base: false,
+                },
+            )
+            .expect("publish")
+            .expect("pull request");
+
+        tree.assert();
+        drop(mocks);
+    }
 }

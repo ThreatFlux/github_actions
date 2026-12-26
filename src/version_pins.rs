@@ -375,13 +375,25 @@ fn split_repository(repository: &str) -> Result<(&str, &str)> {
         .ok_or_else(|| anyhow!("'{repository}' is not an owner/name repository"))
 }
 
-fn read_once<'a>(contents: &'a mut BTreeMap<PathBuf, String>, file: &Path) -> Result<&'a str> {
-    if !contents.contains_key(file) {
-        let text = fs::read_to_string(file)
-            .with_context(|| format!("failed to read {}", file.display()))?;
-        contents.insert(file.to_path_buf(), text);
+/// Read a pinned file once. Links are refused: two names for one file would be
+/// edited as two files, and the later write would drop the earlier one.
+fn read_once<'a>(
+    contents: &'a mut BTreeMap<PathBuf, String>,
+    repo_root: &Path,
+    relative: &Path,
+) -> Result<&'a str> {
+    let file = repo_root.join(relative);
+    if !contents.contains_key(&file) {
+        let failure = || format!("failed to read {}", file.display());
+        let resolved = file.canonicalize().with_context(failure)?;
+        ensure!(
+            resolved == repo_root.canonicalize().with_context(failure)?.join(relative),
+            "{} is a link; name the file it points to",
+            relative.display()
+        );
+        contents.insert(file.clone(), fs::read_to_string(&file).with_context(failure)?);
     }
-    Ok(&contents[file])
+    Ok(&contents[&file])
 }
 
 fn pin_matcher(pin: &Pin) -> Result<Regex> {
@@ -435,7 +447,7 @@ fn locate_all(pins: &[Pin], repo_root: &Path) -> Result<LocatedPins> {
     let mut contents = BTreeMap::new();
     let located = pins
         .iter()
-        .map(|pin| locate(pin, read_once(&mut contents, &repo_root.join(&pin.file))?))
+        .map(|pin| locate(pin, read_once(&mut contents, repo_root, &pin.file)?))
         .collect::<Vec<_>>();
     ensure_no_overlap(pins, &located)?;
     Ok((contents, located))
