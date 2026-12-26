@@ -233,6 +233,19 @@ impl Analysis {
     }
 }
 
+/// The refs a release pull request is built from.
+#[derive(Clone, Copy)]
+struct ProposalRefs<'a> {
+    /// The automation-owned release branch.
+    head: &'a str,
+    /// The branch the release merges into.
+    base: &'a str,
+    /// The base commit this run analyzed.
+    base_sha: &'a str,
+    /// The proposal commit this run wrote to `head`.
+    commit_sha: &'a str,
+}
+
 #[derive(Debug)]
 struct PreparedRelease {
     branch: String,
@@ -454,6 +467,7 @@ impl ReleasePublisher {
         let owner = &options.owner;
         let repo = &options.repo;
         if self.github.find_open_pull_request(owner, repo, &options.release_branch, base)?.is_none()
+            && !self.replacement_in_progress(options, base, head)?
         {
             return Ok(None);
         }
@@ -465,6 +479,77 @@ impl ReleasePublisher {
                 .context("open release proposal manifest is not UTF-8")?,
         )?;
         Ok(Some(Version::parse(&version).context("open release proposal has an invalid version")?))
+    }
+
+    /// Whether the latest closed release pull request was closed by a
+    /// replacement whose proposal commit is still the release branch head.
+    ///
+    /// A replacement closes the stale pull request before it opens the next
+    /// one. A run that reads the branch in that gap, or after the replacement
+    /// failed to open, finds no open proposal. The marker written into the
+    /// closed pull request's body tells it that the proposal at `head` is
+    /// still pending. A proposal someone closed by hand carries no marker, so
+    /// its version is not brought back.
+    fn replacement_in_progress(
+        &self,
+        options: &ReleaseOptions,
+        base: &str,
+        head: &str,
+    ) -> Result<bool> {
+        let closed = self.github.find_latest_closed_pull_request(
+            &options.owner,
+            &options.repo,
+            &options.release_branch,
+            base,
+        )?;
+        let Some(closed) = closed.filter(|closed| !closed.merged) else {
+            return Ok(false);
+        };
+        let Some(replacement) = parse_replacement_marker(&closed.body) else {
+            return Ok(false);
+        };
+        let marked = replacement.commit;
+        // A person may reopen a marked proposal and close it again by hand
+        // before any run rewrites its body. That closure discards the version
+        // even though the marker is still there. The replacing run names the
+        // account that closed the proposal and when, so any later closure,
+        // even by the same account, no longer matches.
+        let actors =
+            self.github.pull_request_actors(&options.owner, &options.repo, closed.number)?;
+        let Some(latest_closer) = actors.closer.as_deref() else {
+            return Ok(false);
+        };
+        let matches = if let Some(closure) = replacement.closure {
+            closure.closer == latest_closer
+                && actors.closed_at.as_deref() == Some(closure.closed_at)
+        } else {
+            // The run that wrote this marker stopped, or has not yet got,
+            // to stamping it. The marker went on in the same request as the
+            // close, so a proposal that was never reopened has had only that
+            // closure, whichever account made it. Once reopened, the latest
+            // closure may be a person's, so stop rather than guess.
+            if self.github.pull_request_was_reopened(
+                &options.owner,
+                &options.repo,
+                closed.number,
+            )? {
+                bail!(
+                    "release pull request #{} carries an unstamped replacement marker but was reopened since, so it is unclear whether its last closure was the replacement's; delete the marker line from its body to drop its version, or reopen it to keep its version",
+                    closed.number
+                );
+            }
+            true
+        };
+        if !matches {
+            return Ok(false);
+        }
+        // A recovery run that failed to open the replacement may have moved
+        // the branch on from the marked commit. Its proposal still descends
+        // from the marked one, so the replacement is still pending.
+        if marked == head {
+            return Ok(true);
+        }
+        self.github.is_ancestor(&options.owner, &options.repo, marked, head)
     }
 
     fn version_rewrite_plan(
@@ -799,15 +884,23 @@ impl ReleasePublisher {
                 prepared.head_sha, options.release_branch,
             )
         };
-        let pull_request = self.upsert_release_pull_request(
+        let Some(pull_request) = self.upsert_release_pull_request(
             owner,
             repo,
-            &options.release_branch,
-            &prepared.branch,
+            &ProposalRefs {
+                head: &options.release_branch,
+                base: &prepared.branch,
+                base_sha: &prepared.head_sha,
+                commit_sha,
+            },
             &title,
             &body,
             report,
-        )?;
+        )?
+        else {
+            report.outcome = ReleaseOutcome::SkippedRace;
+            return Ok(());
+        };
         report.pull_request_number = Some(pull_request.number);
         report.pull_request_url = Some(pull_request.url);
         report.release_branch = Some(options.release_branch.clone());
@@ -837,26 +930,152 @@ impl ReleasePublisher {
         }
     }
 
+    /// Opens, refreshes or replaces the release pull request. `None` means a
+    /// newer run moved the release branch first and owns the pull request.
     fn upsert_release_pull_request(
         &self,
         owner: &str,
         repo: &str,
-        head: &str,
-        base: &str,
+        refs: &ProposalRefs<'_>,
         title: &str,
         body: &str,
         report: &mut ReleaseReport,
-    ) -> Result<crate::github::PullRequestInfo> {
+    ) -> Result<Option<crate::github::PullRequestInfo>> {
+        let ProposalRefs { head, base, base_sha, commit_sha } = *refs;
         let existing = self.github.find_open_pull_request(owner, repo, head, base)?;
-        if let Some(existing) = existing {
-            let updated =
-                self.github.update_pull_request(owner, repo, existing.number, title, body)?;
-            report.outcome = ReleaseOutcome::PullRequestUpdated;
-            Ok(updated)
-        } else {
+        let Some(existing) = existing else {
             let created = self.github.create_pull_request(owner, repo, title, body, head, base)?;
             report.outcome = ReleaseOutcome::PullRequestCreated;
-            Ok(created)
+            return Ok(Some(created));
+        };
+        // GitHub keeps the base it recorded when the pull request was opened.
+        // Once the base branch has moved past it, the stale-review rule
+        // dismisses every approval ("The merge-base changed after approval"),
+        // so a refreshed proposal could never be approved. Replace it with a
+        // pull request opened from the current base instead.
+        if existing.base_sha.as_deref().is_some_and(|recorded| recorded != base_sha) {
+            // An overlapping run that analyzed a newer base may have advanced
+            // the branch and opened its own replacement since this run's
+            // update. Leave that pull request alone.
+            let branch_head = self.github.reference_sha(owner, repo, &format!("heads/{head}"))?;
+            if branch_head.as_deref() != Some(commit_sha) {
+                return Ok(None);
+            }
+            let closing_body = format!(
+                "{body}\n\nReplaced by a pull request opened from the current `{base}`.\n\n{}",
+                replacement_marker(commit_sha)
+            );
+            let closed_at = self.github.close_pull_request_with_body(
+                owner,
+                repo,
+                existing.number,
+                &closing_body,
+            )?;
+            let closure = self.stamp_replacement_closer(
+                owner,
+                repo,
+                existing.number,
+                &closing_body,
+                commit_sha,
+                closed_at.as_deref(),
+            );
+            // Someone acted on the proposal after this run closed it. Leave
+            // their action in place and open nothing; the next run starts over.
+            if closure == ReplacementClosureCheck::Superseded {
+                return Ok(None);
+            }
+            let replacement_body = format!(
+                "{body}\n\nReplaces #{} because `{base}` moved past the base GitHub recorded for it.",
+                existing.number
+            );
+            return match self.github.create_pull_request(
+                owner,
+                repo,
+                title,
+                &replacement_body,
+                head,
+                base,
+            ) {
+                Ok(created) => {
+                    report.outcome = ReleaseOutcome::PullRequestCreated;
+                    Ok(Some(created))
+                }
+                // Reopen the proposal so the next run still finds it and keeps
+                // any version selected there.
+                Err(error) => {
+                    // An overlapping run that read the branch in the gap may
+                    // have opened the replacement first.
+                    if self.github.find_open_pull_request(owner, repo, head, base)?.is_some() {
+                        return Ok(None);
+                    }
+                    // Drop the marker again, so closing the reopened
+                    // proposal by hand later still discards its version.
+                    match self.github.reopen_pull_request_with_body(
+                        owner,
+                        repo,
+                        existing.number,
+                        body,
+                    ) {
+                    Ok(()) => Err(error.context(format!(
+                        "could not open a replacement for release pull request #{}; reopened it",
+                        existing.number
+                    ))),
+                    Err(reopen_error) => Err(error.context(format!(
+                        "could not open a replacement for release pull request #{} or reopen it: {reopen_error:#}",
+                        existing.number
+                    ))),
+                    }
+                }
+            };
+        }
+        let updated = self.github.update_pull_request(owner, repo, existing.number, title, body)?;
+        report.outcome = ReleaseOutcome::PullRequestUpdated;
+        Ok(Some(updated))
+    }
+
+    /// Names the account that just closed a stale proposal, and when, in its
+    /// marker, so a later run can tell that closure from any later one made
+    /// by hand, even after the repository switches release tokens. This is best effort: if it
+    /// fails, the unstamped marker still keeps the version while the proposal
+    /// has never been reopened.
+    fn stamp_replacement_closer(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        closing_body: &str,
+        commit_sha: &str,
+        closed_at: Option<&str>,
+    ) -> ReplacementClosureCheck {
+        // Only this run's own closure may be stamped. Someone may reopen, or
+        // reopen and close, the proposal before the closer is read. GitHub
+        // then reports no closing time or another one.
+        let Some(own_closure) = closed_at else {
+            return ReplacementClosureCheck::Unconfirmed;
+        };
+        let Ok(actors) = self.github.pull_request_actors(owner, repo, number) else {
+            return ReplacementClosureCheck::Unconfirmed;
+        };
+        if actors.closed_at.as_deref() != Some(own_closure) {
+            return ReplacementClosureCheck::Superseded;
+        }
+        let Some(closer) = actors.closer.filter(|login| is_marker_login(login)) else {
+            return ReplacementClosureCheck::Unconfirmed;
+        };
+        let Some(closed_at) = actors.closed_at.filter(|time| is_marker_time(time)) else {
+            return ReplacementClosureCheck::Unconfirmed;
+        };
+        let Some(unstamped) = closing_body.strip_suffix(&replacement_marker(commit_sha)) else {
+            return ReplacementClosureCheck::Unconfirmed;
+        };
+        let closure = ReplacementClosure { closer: &closer, closed_at: &closed_at };
+        let stamped = format!("{unstamped}{}", replacement_marker_by(commit_sha, closure));
+        // Only the body changes: someone may have reopened the proposal since
+        // the closure was read, and the stamp must not close it again.
+        if self.github.update_pull_request_body(owner, repo, number, &stamped).is_ok() {
+            ReplacementClosureCheck::Stamped
+        } else {
+            ReplacementClosureCheck::Unconfirmed
         }
     }
 
@@ -1050,3 +1269,87 @@ fn validate_release_branch(branch: &str) -> Result<()> {
 #[path = "release_tests.rs"]
 #[allow(clippy::significant_drop_tightening)]
 mod tests;
+
+const REPLACEMENT_MARKER_PREFIX: &str = "<!-- automated-release-replacing: ";
+const REPLACEMENT_MARKER_SUFFIX: &str = " -->";
+
+/// The marker a replacement writes into the release pull request it closes,
+/// naming the proposal commit that is still pending.
+fn replacement_marker(commit_sha: &str) -> String {
+    format!("{REPLACEMENT_MARKER_PREFIX}{commit_sha}{REPLACEMENT_MARKER_SUFFIX}")
+}
+
+/// The proposal commit named by the last replacement marker in `body`.
+/// A replacement marker: the pending proposal commit and, once the replacing
+/// run has stamped it, the closure it made.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) struct ReplacementMarker<'a> {
+    pub(crate) commit: &'a str,
+    pub(crate) closure: Option<ReplacementClosure<'a>>,
+}
+
+/// What the replacing run learned about its own closure of a stale proposal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplacementClosureCheck {
+    /// The marker now names the account and time of this run's closure.
+    Stamped,
+    /// The closure could not be read or stamped. The marker stays unstamped.
+    Unconfirmed,
+    /// GitHub shows the proposal reopened, or closed at another time, since
+    /// this run closed it.
+    Superseded,
+}
+
+/// The account that closed a stale proposal and the time GitHub recorded.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) struct ReplacementClosure<'a> {
+    pub(crate) closer: &'a str,
+    pub(crate) closed_at: &'a str,
+}
+
+fn replacement_marker_by(commit_sha: &str, closure: ReplacementClosure<'_>) -> String {
+    format!(
+        "{REPLACEMENT_MARKER_PREFIX}{commit_sha} by {} at {}{REPLACEMENT_MARKER_SUFFIX}",
+        closure.closer, closure.closed_at
+    )
+}
+
+/// GitHub logins are letters, digits and hyphens; app accounts end in `[bot]`.
+fn is_marker_login(login: &str) -> bool {
+    let name = login.strip_suffix("[bot]").unwrap_or(login);
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// GitHub's RFC 3339 timestamps, such as `2026-12-25T10:00:00Z`.
+fn is_marker_time(time: &str) -> bool {
+    !time.is_empty()
+        && time.chars().all(|c| c.is_ascii_digit() || matches!(c, 'T' | 'Z' | ':' | '-' | '+'))
+}
+
+fn parse_replacement_marker(body: &str) -> Option<ReplacementMarker<'_>> {
+    // The replacement appends its marker as the body's last line, after the
+    // proposal's own branch trailer. Text earlier in the body, such as a
+    // commit subject in the release notes, never counts as a marker.
+    let content = body
+        .trim_end()
+        .strip_suffix(REPLACEMENT_MARKER_SUFFIX)?
+        .rsplit_once(REPLACEMENT_MARKER_PREFIX)?
+        .1;
+    let (commit, closure) = match content.split_once(" by ") {
+        Some((commit, stamp)) => {
+            let (closer, closed_at) = stamp.split_once(" at ")?;
+            if !is_marker_login(closer) || !is_marker_time(closed_at) {
+                return None;
+            }
+            (commit, Some(ReplacementClosure { closer, closed_at }))
+        }
+        None => (content, None),
+    };
+    (!commit.is_empty() && commit.chars().all(|c| c.is_ascii_alphanumeric()))
+        .then_some(ReplacementMarker { commit, closure })
+}
+
+#[cfg(test)]
+fn replacement_marker_commit(body: &str) -> Option<&str> {
+    parse_replacement_marker(body).map(|marker| marker.commit)
+}

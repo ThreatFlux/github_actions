@@ -298,10 +298,16 @@ jobs:
           BUMP: ${{ github.event.inputs.version_bump || 'auto' }}
         run: |
           set -euo pipefail
-          existing="$(gh api --method GET "repos/${GITHUB_REPOSITORY}/pulls" \
+          # Reuse only a proposal built on this main commit whose pull request
+          # GitHub also records against it. A pull request left on an older
+          # base, for example one reopened after a failed replacement, goes
+          # back to the publisher so it can be replaced.
+          pull="$(gh api --method GET "repos/${GITHUB_REPOSITORY}/pulls" \
             -f state=open -f base=main -f "head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}" \
-            --jq '.[0].head.sha // empty')"
-          if [[ -n "${existing}" && "${BUMP}" == auto ]]; then
+            --jq '.[0] // empty | "\(.head.sha) \(.base.sha)"')"
+          existing="${pull%% *}"
+          existing_base="${pull#* }"
+          if [[ -n "${existing}" && "${BUMP}" == auto && "${existing_base}" == "${TARGET_SHA}" ]]; then
             parent="$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${existing}" --jq '.parents[0].sha // empty')"
             if [[ "${parent}" == "${TARGET_SHA}" ]]; then
               echo "reuse=true" >> "$GITHUB_OUTPUT"

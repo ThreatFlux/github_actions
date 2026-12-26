@@ -84,6 +84,9 @@ pub struct TreeEntry {
 pub struct PullRequestInfo {
     pub number: u64,
     pub url: String,
+    /// The base commit GitHub recorded for the pull request, when the response
+    /// carries one.
+    pub base_sha: Option<String>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -154,6 +157,94 @@ struct CreatedCommitResponse {
 struct PullRequestResponse {
     number: u64,
     html_url: String,
+    #[serde(default)]
+    base: Option<PullRequestBaseResponse>,
+}
+
+/// How many closed release pull requests the recovery lookup compares.
+const CLOSED_PULL_REQUEST_PAGE: u32 = 20;
+/// The most pages of closed release pull requests read before giving up
+/// rather than guessing which closure came last.
+const MAX_CLOSED_PULL_REQUEST_PAGES: u32 = 10;
+
+#[derive(Debug, Deserialize)]
+struct ClosedPullRequestResponse {
+    number: u64,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    merged_at: Option<String>,
+    #[serde(default)]
+    closed_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct IssueClosedByResponse {
+    #[serde(default)]
+    user: Option<IssueActorResponse>,
+    #[serde(default)]
+    closed_by: Option<IssueActorResponse>,
+    #[serde(default)]
+    closed_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct IssueActorResponse {
+    login: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ClosedAtResponse {
+    #[serde(default)]
+    closed_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct IssueEventResponse {
+    event: String,
+}
+
+/// Who opened a pull request and who closed it last.
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
+pub struct PullRequestActors {
+    pub author: Option<String>,
+    pub closer: Option<String>,
+    pub closed_at: Option<String>,
+}
+
+/// The most recently closed pull request for a head and base.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ClosedPullRequestInfo {
+    pub number: u64,
+    pub body: String,
+    pub merged: bool,
+}
+
+impl From<ClosedPullRequestResponse> for ClosedPullRequestInfo {
+    fn from(pull_request: ClosedPullRequestResponse) -> Self {
+        Self {
+            number: pull_request.number,
+            body: pull_request.body.unwrap_or_default(),
+            merged: pull_request.merged_at.is_some(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct PullRequestBaseResponse {
+    sha: String,
+}
+
+impl From<PullRequestResponse> for PullRequestInfo {
+    fn from(pull_request: PullRequestResponse) -> Self {
+        Self {
+            number: pull_request.number,
+            url: pull_request.html_url,
+            base_sha: pull_request.base.map(|base| base.sha),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -166,6 +257,11 @@ struct MergedPullRequestResponse {
 #[derive(Debug, Deserialize)]
 struct UserResponse {
     login: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CompareStatusResponse {
+    status: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -284,6 +380,18 @@ struct CreatePullRequestRequest<'a> {
 #[derive(Debug, Serialize)]
 struct UpdatePullRequestRequest<'a> {
     title: &'a str,
+    body: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct PullRequestStateWithBodyRequest<'a> {
+    state: &'a str,
+    body: &'a str,
+}
+
+/// Changes only a pull request's body and leaves its state as it is.
+#[derive(Debug, Serialize)]
+struct PullRequestBodyRequest<'a> {
     body: &'a str,
 }
 
@@ -891,6 +999,28 @@ impl GitHubClient {
         Ok(CommitHistory { commits, truncated })
     }
 
+    /// Whether `ancestor` is `descendant` or one of its ancestors.
+    pub fn is_ancestor(
+        &self,
+        owner: &str,
+        repository: &str,
+        ancestor: &str,
+        descendant: &str,
+    ) -> Result<bool> {
+        let encoded_ancestor = urlencoding::encode(ancestor);
+        let encoded_descendant = urlencoding::encode(descendant);
+        let response = self.get_with_retry(
+            &format!(
+                "/repos/{owner}/{repository}/compare/{encoded_ancestor}...{encoded_descendant}?per_page=1"
+            ),
+            || format!("compare {ancestor}...{descendant} for {owner}/{repository}"),
+        )?;
+        let compare = response
+            .json::<CompareStatusResponse>()
+            .with_context(|| format!("failed to decode compare status for {owner}/{repository}"))?;
+        Ok(matches!(compare.status.as_str(), "ahead" | "identical"))
+    }
+
     pub fn list_commits(
         &self,
         owner: &str,
@@ -1003,7 +1133,7 @@ impl GitHubClient {
         let pull_request = response.json::<PullRequestResponse>().with_context(|| {
             format!("failed to decode pull request response for {owner}/{repository}")
         })?;
-        Ok(PullRequestInfo { number: pull_request.number, url: pull_request.html_url })
+        Ok(pull_request.into())
     }
 
     pub fn find_open_pull_request(
@@ -1024,10 +1154,7 @@ impl GitHubClient {
         let pull_requests = response.json::<Vec<PullRequestResponse>>().with_context(|| {
             format!("failed to decode pull request list for {owner}/{repository}")
         })?;
-        Ok(pull_requests.into_iter().next().map(|pull_request| PullRequestInfo {
-            number: pull_request.number,
-            url: pull_request.html_url,
-        }))
+        Ok(pull_requests.into_iter().next().map(PullRequestInfo::from))
     }
 
     pub fn update_pull_request(
@@ -1047,7 +1174,177 @@ impl GitHubClient {
         let pull_request = response.json::<PullRequestResponse>().with_context(|| {
             format!("failed to decode updated pull request response for {owner}/{repository}")
         })?;
-        Ok(PullRequestInfo { number: pull_request.number, url: pull_request.html_url })
+        Ok(pull_request.into())
+    }
+
+    /// Closes a pull request and replaces its body in the same request, so a
+    /// closed pull request never lacks the body that explains its closing.
+    ///
+    /// Returns the closing time GitHub reports for this close, if any.
+    pub fn close_pull_request_with_body(
+        &self,
+        owner: &str,
+        repository: &str,
+        number: u64,
+        body: &str,
+    ) -> Result<Option<String>> {
+        let response = self.patch_json(
+            &format!("/repos/{owner}/{repository}/pulls/{number}"),
+            &PullRequestStateWithBodyRequest { state: "closed", body },
+            || format!("close pull request {number} for {owner}/{repository}"),
+        )?;
+        // The close has already happened, so a response that does not decode
+        // only means the closing time is unknown.
+        Ok(response.json::<ClosedAtResponse>().ok().and_then(|closed| closed.closed_at))
+    }
+
+    /// The most recently closed of the closed pull requests from `head` into
+    /// `base`. The closing time, unlike the update time, moves only on a
+    /// closure, so a later edit to an older proposal cannot outrank a newer
+    /// closure.
+    ///
+    /// GitHub lists closed pull requests by update time, newest first. A
+    /// closure also updates its pull request, so a pull request updated
+    /// before the newest closure seen so far cannot have closed after it.
+    /// Pages are read until that holds for the rest of the list, so edits to
+    /// many older proposals cannot push the newest closure out of view. A
+    /// list longer than this reads is reported as an error rather than
+    /// guessed at.
+    pub fn find_latest_closed_pull_request(
+        &self,
+        owner: &str,
+        repository: &str,
+        head: &str,
+        base: &str,
+    ) -> Result<Option<ClosedPullRequestInfo>> {
+        let encoded_head = urlencoding::encode(&format!("{owner}:{head}")).into_owned();
+        let encoded_base = urlencoding::encode(base).into_owned();
+        let mut latest: Option<ClosedPullRequestResponse> = None;
+        for page in 1..=MAX_CLOSED_PULL_REQUEST_PAGES {
+            let response = self.send_with_retry(
+                || self.get(&format!(
+                    "/repos/{owner}/{repository}/pulls?state=closed&head={encoded_head}&base={encoded_base}&sort=updated&direction=desc&per_page={CLOSED_PULL_REQUEST_PAGE}&page={page}"
+                )),
+                || format!("find closed release pull request for {owner}/{repository}"),
+            )?;
+            let pull_requests =
+                response.json::<Vec<ClosedPullRequestResponse>>().with_context(|| {
+                    format!("failed to decode closed pull request list for {owner}/{repository}")
+                })?;
+            let full_page = pull_requests.len() >= CLOSED_PULL_REQUEST_PAGE as usize;
+            let oldest_update = pull_requests.last().and_then(|pull| pull.updated_at.clone());
+            for pull_request in pull_requests {
+                // RFC 3339 timestamps in UTC order correctly as strings.
+                if latest.as_ref().is_none_or(|current| pull_request.closed_at > current.closed_at)
+                {
+                    latest = Some(pull_request);
+                }
+            }
+            if !full_page {
+                return Ok(latest.map(ClosedPullRequestInfo::from));
+            }
+            let newest_closure = latest.as_ref().and_then(|current| current.closed_at.as_deref());
+            if let (Some(oldest_update), Some(newest_closure)) =
+                (oldest_update.as_deref(), newest_closure)
+                && oldest_update < newest_closure
+            {
+                return Ok(latest.map(ClosedPullRequestInfo::from));
+            }
+        }
+        bail!(
+            "{owner}/{repository} has more than {} closed release pull requests updated since the newest closure; refusing to guess which closure came last",
+            MAX_CLOSED_PULL_REQUEST_PAGES * CLOSED_PULL_REQUEST_PAGE
+        )
+    }
+
+    /// The accounts that opened a pull request and that made its latest
+    /// closure, and when that closure happened, when GitHub reports them.
+    pub fn pull_request_actors(
+        &self,
+        owner: &str,
+        repository: &str,
+        number: u64,
+    ) -> Result<PullRequestActors> {
+        let response = self.send_with_retry(
+            || self.get(&format!("/repos/{owner}/{repository}/issues/{number}")),
+            || format!("read who opened and closed pull request {number} for {owner}/{repository}"),
+        )?;
+        let issue = response.json::<IssueClosedByResponse>().with_context(|| {
+            format!("failed to decode pull request {number} for {owner}/{repository}")
+        })?;
+        Ok(PullRequestActors {
+            author: issue.user.map(|actor| actor.login),
+            closer: issue.closed_by.map(|actor| actor.login),
+            closed_at: issue.closed_at,
+        })
+    }
+
+    /// Replaces a pull request's body without touching its state, so a pull
+    /// request someone reopened meanwhile stays open.
+    pub fn update_pull_request_body(
+        &self,
+        owner: &str,
+        repository: &str,
+        number: u64,
+        body: &str,
+    ) -> Result<()> {
+        self.patch_json(
+            &format!("/repos/{owner}/{repository}/pulls/{number}"),
+            &PullRequestBodyRequest { body },
+            || format!("update the body of pull request {number} for {owner}/{repository}"),
+        )?;
+        Ok(())
+    }
+
+    /// Whether pull request `number` was ever reopened, from its issue
+    /// events. A pull request with more events than this reads is reported as
+    /// an error rather than guessed at.
+    pub fn pull_request_was_reopened(
+        &self,
+        owner: &str,
+        repository: &str,
+        number: u64,
+    ) -> Result<bool> {
+        const MAX_EVENT_PAGES: u32 = 10;
+        for page in 1..=MAX_EVENT_PAGES {
+            let response = self.get_with_retry(
+                &format!(
+                    "/repos/{owner}/{repository}/issues/{number}/events?per_page=100&page={page}"
+                ),
+                || format!("read the events of pull request {number} for {owner}/{repository}"),
+            )?;
+            let events = response.json::<Vec<IssueEventResponse>>().with_context(|| {
+                format!(
+                    "failed to decode the events of pull request {number} for {owner}/{repository}"
+                )
+            })?;
+            if events.iter().any(|event| event.event == "reopened") {
+                return Ok(true);
+            }
+            if events.len() < 100 {
+                return Ok(false);
+            }
+        }
+        anyhow::bail!(
+            "pull request {number} for {owner}/{repository} has more than {} events; cannot tell whether it was reopened",
+            MAX_EVENT_PAGES * 100
+        )
+    }
+
+    /// Reopens a pull request and replaces its body in the same request.
+    pub fn reopen_pull_request_with_body(
+        &self,
+        owner: &str,
+        repository: &str,
+        number: u64,
+        body: &str,
+    ) -> Result<()> {
+        self.patch_json(
+            &format!("/repos/{owner}/{repository}/pulls/{number}"),
+            &PullRequestStateWithBodyRequest { state: "open", body },
+            || format!("reopen pull request {number} for {owner}/{repository}"),
+        )?;
+        Ok(())
     }
 
     pub fn add_labels(
@@ -1807,6 +2104,104 @@ mod tests {
             .expect("fast-forward ref");
 
         assert!(advanced);
+    }
+
+    const CLOSED_RELEASE_PULLS: &str = "/repos/acme/demo/pulls?state=closed&head=acme%3Aautomation%2Frelease&base=main&sort=updated&direction=desc&per_page=20";
+
+    fn closed_pull_json(number: u64, closed_at: &str, updated_at: &str) -> String {
+        format!(
+            r#"{{"number":{number},"body":"pull {number}","merged_at":null,"closed_at":"{closed_at}","updated_at":"{updated_at}"}}"#
+        )
+    }
+
+    #[test]
+    fn a_newer_closure_on_the_second_page_is_found() {
+        let mut server = Server::new();
+        // Twenty older proposals edited after the newest closure fill the
+        // first page and push that closure onto the second.
+        let edited: Vec<String> = (100..120)
+            .map(|number| closed_pull_json(number, "2026-01-01T08:00:00Z", "2026-01-01T11:00:00Z"))
+            .collect();
+        let _first = server
+            .mock("GET", format!("{CLOSED_RELEASE_PULLS}&page=1").as_str())
+            .expect(1)
+            .with_status(200)
+            .with_body(format!("[{}]", edited.join(",")))
+            .create();
+        let _second = server
+            .mock("GET", format!("{CLOSED_RELEASE_PULLS}&page=2").as_str())
+            .expect(1)
+            .with_status(200)
+            .with_body(format!(
+                "[{},{}]",
+                closed_pull_json(7, "2026-01-01T10:00:00Z", "2026-01-01T10:00:00Z"),
+                closed_pull_json(6, "2026-01-01T09:00:00Z", "2026-01-01T09:30:00Z")
+            ))
+            .create();
+
+        let client = GitHubClient::new(server.url(), Some(String::from("ghp_testtoken")))
+            .expect("github client");
+        let latest = client
+            .find_latest_closed_pull_request("acme", "demo", "automation/release", "main")
+            .expect("find closed pull request")
+            .expect("a closed pull request");
+
+        assert_eq!(latest.number, 7);
+        assert_eq!(latest.body, "pull 7");
+    }
+
+    #[test]
+    fn paging_stops_once_older_updates_cannot_hold_a_newer_closure() {
+        let mut server = Server::new();
+        let mut page: Vec<String> =
+            vec![closed_pull_json(42, "2026-01-01T12:00:00Z", "2026-01-01T12:00:00Z")];
+        page.extend((100..119).map(|number| {
+            closed_pull_json(number, "2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z")
+        }));
+        let _first = server
+            .mock("GET", format!("{CLOSED_RELEASE_PULLS}&page=1").as_str())
+            .expect(1)
+            .with_status(200)
+            .with_body(format!("[{}]", page.join(",")))
+            .create();
+        let second = server
+            .mock("GET", format!("{CLOSED_RELEASE_PULLS}&page=2").as_str())
+            .expect(0)
+            .with_status(200)
+            .with_body("[]")
+            .create();
+
+        let client = GitHubClient::new(server.url(), Some(String::from("ghp_testtoken")))
+            .expect("github client");
+        let latest = client
+            .find_latest_closed_pull_request("acme", "demo", "automation/release", "main")
+            .expect("find closed pull request")
+            .expect("a closed pull request");
+
+        assert_eq!(latest.number, 42);
+        second.assert();
+    }
+
+    #[test]
+    fn too_many_pages_of_edited_proposals_is_an_error() {
+        let mut server = Server::new();
+        let edited: Vec<String> = (100..120)
+            .map(|number| closed_pull_json(number, "2026-01-01T08:00:00Z", "2026-01-01T11:00:00Z"))
+            .collect();
+        let _pages = server
+            .mock("GET", Matcher::Regex(r"^/repos/acme/demo/pulls\?state=closed".into()))
+            .expect(10)
+            .with_status(200)
+            .with_body(format!("[{}]", edited.join(",")))
+            .create();
+
+        let client = GitHubClient::new(server.url(), Some(String::from("ghp_testtoken")))
+            .expect("github client");
+        let error = client
+            .find_latest_closed_pull_request("acme", "demo", "automation/release", "main")
+            .expect_err("too many pages");
+
+        assert!(error.to_string().contains("refusing to guess"), "{error}");
     }
 
     #[test]

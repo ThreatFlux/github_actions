@@ -520,6 +520,20 @@ jobs:
 A proposal returns `released=false` and reports the pull request through
 `release-pr-number`, `release-pr-url`, and `release-branch`. Automatic runs
 retain a higher version already proposed in an open release pull request.
+When the base branch has moved past the base GitHub recorded for the open
+release pull request, the run closes it and opens a replacement on the current
+base. GitHub's stale-review rule would otherwise dismiss every approval on the
+older pull request. The closed pull request's body names the proposal commit
+that is still pending, so a run that starts before the replacement opens, or
+after it failed to open, keeps the version proposed there. The marker also
+names the account that closed it and when, and counts only while that closure
+is still the latest. A release pull request closed by hand, including one reopened
+and closed again after a replacement marked it, has its version dropped. A marker
+that the replacing run has not named yet counts while the pull request has never
+been reopened; once it has been, the run stops and asks for the marker to be
+removed or the pull request reopened. If GitHub shows the proposal reopened,
+or closed again, between the replacing run's close and its check of that close,
+the run opens no replacement and reports a skipped race.
 
 After the proposal merges, the next run checks its manifest version against
 the commits since the latest release tag. If that version covers the range,
