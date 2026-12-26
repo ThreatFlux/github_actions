@@ -48,6 +48,40 @@ impl GitHubClient {
             .collect())
     }
 
+    /// The blob of one file below `tree`. Only the directories on its path are
+    /// read, so the size of the repository does not matter. Links and executable
+    /// files are refused, because an update would turn them into plain files.
+    pub(crate) fn regular_file_sha(
+        &self,
+        owner: &str,
+        repository: &str,
+        tree: &str,
+        path: &str,
+    ) -> Result<String> {
+        let mut found = None;
+        let mut directory = tree.to_owned();
+        for part in path.split('/') {
+            let response = self.get_with_retry(
+                &format!("/repos/{owner}/{repository}/git/trees/{directory}"),
+                || format!("read the directory of '{path}'"),
+            )?;
+            let source = response.json::<SourceTree>().context("decode a source directory")?;
+            let entry = source
+                .tree
+                .into_iter()
+                .find(|entry| entry.path == part)
+                .with_context(|| format!("'{path}' is not on the base branch"))?;
+            directory.clone_from(&entry.sha);
+            found = Some(entry);
+        }
+        let file = found.context("empty path")?;
+        ensure!(
+            file.kind == "blob" && file.mode == "100644",
+            "'{path}' is a link or an executable file on the base branch; update it by hand"
+        );
+        Ok(file.sha)
+    }
+
     pub(crate) fn validate_release_sources(
         &self,
         owner: &str,

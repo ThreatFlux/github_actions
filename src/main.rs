@@ -1,5 +1,6 @@
 mod input_env;
 mod release_cli;
+mod version_pins_cli;
 
 // Tests live in a sibling file to keep this module readable; they remain
 // `super::`-scoped unit tests.
@@ -7,9 +8,9 @@ mod release_cli;
 #[path = "cli_tests.rs"]
 mod cli_tests;
 
-use std::{ffi::OsString, path::PathBuf};
+use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use github_actions_maintainer::{
     CargoUpdateOptions, CargoUpdater, CratesIoClient, FileUpdate, GitHubClient, PinMode,
@@ -41,6 +42,9 @@ enum Commands {
     /// Resolve floating GitHub Action refs to immutable commit SHAs.
     Pin(PinArgs),
     /// Update GitHub Actions to the latest release or tag, then pin them.
+    // The root action calls `guarded-update` when a caller sets an input that
+    // older runtime images ignore. They do not know that name, so they stop.
+    #[command(alias = "guarded-update")]
     Update(UpdateArgs),
     /// Report current and latest versions for GitHub Actions in workflows.
     Status(StatusArgs),
@@ -123,6 +127,11 @@ struct UpdateArgs {
     /// Show available updates without rewriting files.
     #[arg(long, env = "INPUT_DRY-RUN", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
     dry_run: bool,
+
+    /// Fail unless the version pin updates have this digest, which an earlier
+    /// `update` printed.
+    #[arg(long, env = "INPUT_EXPECTED-UPDATE-DIGEST")]
+    expected_update_digest: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -162,6 +171,8 @@ struct PolicyArgs {
     _dry_run: bool,
 }
 
+// Each field is an independent action input.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Args, Clone, Default)]
 struct TargetArgs {
     /// Include GitHub Actions workflow updates.
@@ -175,6 +186,18 @@ struct TargetArgs {
     /// Include both GitHub Actions and cargo package updates.
     #[arg(long, env = "INPUT_ALL", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
     all: bool,
+
+    /// Check the versions declared in the version pins file, and nothing else.
+    #[arg(long = "version-pins", env = "INPUT_VERSION-PINS", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
+    version_pins: bool,
+
+    /// Version pin declarations, relative to the repository root. The default is
+    /// `.github/version-pins.toml`.
+    #[arg(long = "version-pins-file", env = "INPUT_VERSION-PINS-FILE")]
+    version_pins_file: Option<PathBuf>,
+
+    #[arg(long, env = "GITHUB_OUTPUT", hide = true)]
+    github_output: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -183,7 +206,34 @@ struct SelectedTargets {
     cargo: bool,
 }
 
+impl UpdateArgs {
+    fn only_version_pins(&self) -> Result<bool> {
+        let selected = self.targets.only_version_pins()?;
+        ensure!(
+            self.expected_update_digest.as_deref().is_none_or(|digest| !digest.trim().is_empty()),
+            "the expected update digest is blank; leave it out to skip the check"
+        );
+        ensure!(
+            selected || self.expected_update_digest.is_none(),
+            "--expected-update-digest needs --version-pins"
+        );
+        Ok(selected)
+    }
+}
+
 impl TargetArgs {
+    fn only_version_pins(&self) -> Result<bool> {
+        ensure!(
+            !self.version_pins || !(self.github_actions || self.cargo || self.all),
+            "--version-pins cannot be combined with another target; run them separately"
+        );
+        if let Some(file) = &self.version_pins_file {
+            ensure!(self.version_pins, "--version-pins-file needs --version-pins");
+            ensure!(!file.to_string_lossy().trim().is_empty(), "the version pins file is blank");
+        }
+        Ok(self.version_pins)
+    }
+
     const fn resolve(&self) -> SelectedTargets {
         if self.all {
             return SelectedTargets { github_actions: true, cargo: true };
@@ -209,11 +259,45 @@ fn main() {
     }
 }
 
+/// Refuse the version pin inputs for a command that would ignore them, so that
+/// nobody takes its success for a check of the pins.
+fn refuse_unused_inputs(command: &Commands) -> Result<()> {
+    let update = matches!(command, Commands::Update(_));
+    let pins = update || matches!(command, Commands::Status(_));
+    if let Commands::Pin(args) = command {
+        ensure!(
+            !args.targets.version_pins && args.targets.version_pins_file.is_none(),
+            "`pin` does not check version pins; use `status` or `update`"
+        );
+    }
+    // The action hands every input to every command, `version-pins` as `false`.
+    for (input, used, commands) in [
+        ("VERSION-PINS", pins, "`status` and `update`"),
+        ("VERSION-PINS-FILE", pins, "`status` and `update`"),
+        ("EXPECTED-UPDATE-DIGEST", update, "`update`"),
+    ] {
+        let set = std::env::var_os(format!("INPUT_{input}"))
+            .is_some_and(|value| input != "VERSION-PINS" || value != "false");
+        ensure!(used || !set, "the input {} is only for {commands}", input.to_ascii_lowercase());
+    }
+    Ok(())
+}
+
 fn run(args: Vec<OsString>) -> Result<()> {
-    let cli = Cli::parse_from(args);
+    execute(Cli::parse_from(args))
+}
+
+fn execute(cli: Cli) -> Result<()> {
+    refuse_unused_inputs(&cli.command)?;
 
     match cli.command {
         Commands::Pin(args) => run_pin(args, cli.github_api_base_url),
+        Commands::Update(args) if args.only_version_pins()? => {
+            version_pins_cli::update(args, cli.github_api_base_url, cli.crates_api_base_url)
+        }
+        Commands::Status(args) if args.targets.only_version_pins()? => {
+            version_pins_cli::status(&args, cli.github_api_base_url, cli.crates_api_base_url)
+        }
         Commands::Update(args) => {
             run_update(args, cli.github_api_base_url, cli.crates_api_base_url)
         }
@@ -428,6 +512,7 @@ fn run_update(
                         labels: parse_labels(&repo_args.labels),
                         title: repo_args.title,
                         commit_message: repo_args.commit_message,
+                        sources: BTreeMap::new(),
                     },
                 )?
                 .expect("remote publish returns a pull request result when changes exist");

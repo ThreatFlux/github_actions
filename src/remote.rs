@@ -5,7 +5,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail, ensure};
 
 use crate::{
     github::{GitHubClient, TreeEntry},
@@ -22,6 +22,10 @@ pub struct PullRequestOptions {
     pub labels: Vec<String>,
     pub title: String,
     pub commit_message: String,
+    /// The contents that updates were built from, by file. A listed file must
+    /// still have them on the base branch: an update replaces the whole file, so
+    /// it would drop any change made there in between.
+    pub sources: BTreeMap<PathBuf, String>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -54,15 +58,12 @@ impl RemoteUpdatePublisher {
 
         self.github.validate_token_scopes()?;
 
-        let base_branch = match options.base_branch.clone() {
-            Some(branch) if !branch.trim().is_empty() => branch,
-            _ => self.github.default_branch(&options.owner, &options.repo)?,
-        };
-
+        let base_branch = self.base_branch(options)?;
         let base_commit_sha =
             self.github.branch_head_sha(&options.owner, &options.repo, &base_branch)?;
         let base_tree_sha =
             self.github.commit_tree_sha(&options.owner, &options.repo, &base_commit_sha)?;
+        self.ensure_unchanged_sources(options, &base_tree_sha)?;
         let branch_name = options
             .branch_name
             .clone()
@@ -130,6 +131,50 @@ impl RemoteUpdatePublisher {
             url: pull_request.url,
         }))
     }
+
+    /// Fail if the named branch exists, and name its open pull request.
+    pub fn ensure_unused_branch(&self, options: &PullRequestOptions) -> Result<()> {
+        let (owner, repo) = (&options.owner, &options.repo);
+        // A generated branch name never matches an earlier run.
+        let Some(branch) = options.branch_name.as_deref().filter(|name| !name.trim().is_empty())
+        else {
+            return Ok(());
+        };
+        if self.github.reference_sha(owner, repo, &format!("heads/{branch}"))?.is_none() {
+            return Ok(());
+        }
+        let base = self.base_branch(options)?;
+        match self.github.find_open_pull_request(owner, repo, branch, &base)? {
+            Some(open) => bail!(
+                "nothing was published: {} is still open on branch {branch}; merge or close it, delete the branch once no running job or other pull request uses it, then run again",
+                open.url
+            ),
+            None => bail!(
+                "nothing was published: branch {branch} already exists without an open pull request against {base}; check for a running job and for other pull requests that use it, then delete it or choose another branch name"
+            ),
+        }
+    }
+
+    fn base_branch(&self, options: &PullRequestOptions) -> Result<String> {
+        match options.base_branch.clone() {
+            Some(branch) if !branch.trim().is_empty() => Ok(branch),
+            _ => self.github.default_branch(&options.owner, &options.repo),
+        }
+    }
+
+    fn ensure_unchanged_sources(&self, options: &PullRequestOptions, tree: &str) -> Result<()> {
+        let (owner, repo) = (&options.owner, &options.repo);
+        for (file, source) in &options.sources {
+            let path = relative_repository_path(&options.repo_root, file)?;
+            let sha = self.github.regular_file_sha(owner, repo, tree, &path)?;
+            let on_base = self.github.release_source_blob(owner, repo, &path, &sha)?;
+            ensure!(
+                on_base.as_ref() == source.as_bytes(),
+                "'{path}' on the base branch differs from the file this update was built from; run again"
+            );
+        }
+        Ok(())
+    }
 }
 
 fn default_branch_name() -> String {
@@ -175,7 +220,7 @@ fn generate_pr_body(changes: &[UpdateChange]) -> String {
 #[cfg(test)]
 #[allow(clippy::significant_drop_tightening)]
 mod tests {
-    use std::fs;
+    use std::{collections::BTreeMap, fs};
 
     use mockito::{Matcher, Server};
     use tempfile::tempdir;
@@ -283,6 +328,7 @@ mod tests {
                     labels: vec![String::from("dependencies"), String::from("security")],
                     title: String::from("Update GitHub Actions dependencies"),
                     commit_message: String::from("Update GitHub Actions dependencies"),
+                    sources: BTreeMap::new(),
                 },
             )
             .expect("publish remote update")
@@ -386,6 +432,7 @@ mod tests {
                     labels: Vec::new(),
                     title: String::from("Update dependencies"),
                     commit_message: String::from("Update dependencies"),
+                    sources: BTreeMap::new(),
                 },
             )
             .expect("publish remote update")
@@ -393,5 +440,71 @@ mod tests {
 
         assert_eq!(result.number, 43);
         assert_eq!(result.url, "https://example.test/pr/43");
+    }
+
+    fn options(branch: &str) -> PullRequestOptions {
+        PullRequestOptions {
+            repo_root: "/work".into(),
+            owner: String::from("acme"),
+            repo: String::from("demo"),
+            base_branch: Some(String::from("main")),
+            branch_name: Some(String::from(branch)),
+            labels: Vec::new(),
+            title: String::from("Update"),
+            commit_message: String::from("Update"),
+            sources: BTreeMap::from([(
+                "/work/tools/pins.env".into(),
+                String::from("DEMO_VERSION=1.0.0\n"),
+            )]),
+        }
+    }
+
+    /// Publish an update of `tools/pins.env`, which has `mode` and `content` on
+    /// the base branch. The tree has no recursive listing.
+    fn publish_over(mode: &str, content: &str) -> Result<(), String> {
+        let mut server = Server::new();
+        let file = format!(
+            r#"{{"truncated":false,"tree":[{{"path":"pins.env","mode":"{mode}","type":"blob","sha":"file"}}]}}"#
+        );
+        let _reads = [
+            ("git/ref/heads/main", r#"{"object":{"sha":"basehead"}}"#),
+            ("git/commits/basehead", r#"{"tree":{"sha":"basetree"}}"#),
+            (
+                "git/trees/basetree",
+                r#"{"truncated":false,"tree":[{"path":"tools","mode":"040000","type":"tree","sha":"tools"}]}"#,
+            ),
+            ("git/trees/tools", file.as_str()),
+            ("git/blobs/file", content),
+        ]
+        .map(|(path, body)| {
+            server.mock("GET", format!("/repos/acme/demo/{path}").as_str()).with_body(body).create()
+        });
+        let update = FileUpdate {
+            file: "/work/tools/pins.env".into(),
+            updated_content: String::from("DEMO_VERSION=1.1.0\n"),
+        };
+        // Creating the branch is the first write. It fails here to end the run.
+        let write = server
+            .mock("POST", Matcher::Any)
+            .with_status(422)
+            .with_body(r#"{"message":"first write"}"#)
+            .create();
+        let github = GitHubClient::new(server.url(), Some(String::from("ghs_testtoken")))
+            .expect("github client");
+        let error = RemoteUpdatePublisher::new(github)
+            .publish(&[update], &[], &options("updates"))
+            .expect_err("every case ends in an error");
+        if write.matched() { Ok(()) } else { Err(format!("{error:#}")) }
+    }
+
+    #[test]
+    fn publish_requires_the_contents_an_update_was_built_from() {
+        publish_over("100644", "DEMO_VERSION=1.0.0\n").expect("same contents");
+        let moved = publish_over("100644", "DEMO_VERSION=1.0.5\n").expect_err("changed file");
+        assert!(moved.contains("differs from the file this update was built from"), "{moved}");
+        for mode in ["100755", "120000"] {
+            let refused = publish_over(mode, "DEMO_VERSION=1.0.0\n").expect_err(mode);
+            assert!(refused.contains("a link or an executable file"), "{refused}");
+        }
     }
 }

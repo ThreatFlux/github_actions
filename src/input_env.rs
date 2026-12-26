@@ -16,11 +16,18 @@
 //!    which seed their `INPUT_*` counterparts;
 //! 4. otherwise the subcommand's own clap default, which is how subcommands
 //!    with conflicting defaults for the same input keep them.
+//!
+//! `version-pins`, `version-pins-file` and `expected-update-digest` decide what
+//! may be written, so a blank value must not silently drop them. Only an exactly empty input variable counts as not provided,
+//! because that is how GitHub passes an unset input.
 
 use std::{collections::BTreeMap, ffi::OsString};
 
 /// Prefix GitHub Actions gives every input variable exposed to a container.
 const INPUT_PREFIX: &str = "INPUT_";
+
+/// Inputs whose blank values are kept, so that they are refused later.
+const GUARDED_INPUTS: &[&str] = &["version-pins", "version-pins-file", "expected-update-digest"];
 
 /// Historic environment variables that seed an input when it is not provided.
 ///
@@ -83,7 +90,9 @@ fn environment_plan(environment: &BTreeMap<String, String>) -> BTreeMap<String, 
     let mut actions = BTreeMap::new();
 
     for (key, value) in environment {
-        if key.starts_with(INPUT_PREFIX) && value.trim().is_empty() {
+        let Some(input) = key.strip_prefix(INPUT_PREFIX) else { continue };
+        let guarded = GUARDED_INPUTS.contains(&input.to_ascii_lowercase().as_str());
+        if value.is_empty() || (!guarded && value.trim().is_empty()) {
             actions.insert(key.clone(), EnvAction::Remove);
         }
     }
@@ -129,6 +138,14 @@ where
             sanitized.push(arg);
             continue;
         };
+
+        if flag.split('=').next().is_some_and(|name| GUARDED_INPUTS.contains(&name)) {
+            sanitized.push(arg);
+            if !flag.contains('=') && remaining.peek().is_some_and(is_blank) {
+                sanitized.extend(remaining.next());
+            }
+            continue;
+        }
 
         if let Some((_, value)) = flag.split_once('=') {
             if !value.trim().is_empty() {

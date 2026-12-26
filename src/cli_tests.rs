@@ -22,10 +22,14 @@ mod draft_release;
 /// Runs the real startup pipeline: normalize the environment and command line,
 /// then parse.
 fn parse(args: &[&str]) -> Cli {
+    try_parse(args).unwrap_or_else(|error| error.exit())
+}
+
+fn try_parse(args: &[&str]) -> Result<Cli, clap::Error> {
     // SAFETY: callers run inside `with_env`, which holds the environment lock,
     // so no other test thread reads or writes the environment concurrently.
     let args = unsafe { input_env::normalize_inputs(args.iter().copied().map(OsString::from)) };
-    Cli::parse_from(args)
+    Cli::try_parse_from(args)
 }
 
 fn repo_args(cli: Cli) -> RepoArgs {
@@ -602,4 +606,275 @@ fn empty_action_expected_head_allows_read_only_release_analysis_without_startup_
             assert!(output.contains("released=false"));
         });
     }
+}
+
+#[test]
+fn version_pins_run_alone_and_never_with_all() {
+    let targets = |args: &[&str]| target_args(parse(args));
+    with_env(&[], || {
+        let selected = targets(&["bin", "status", "--version-pins"]);
+        assert!(selected.only_version_pins().expect("alone"));
+        assert_eq!(selected.version_pins_file, None);
+        assert!(!targets(&["bin", "status", "--all"]).only_version_pins().expect("others"));
+        for other in ["--all", "--cargo", "--github-actions"] {
+            targets(&["bin", "update", "--version-pins", other])
+                .only_version_pins()
+                .expect_err(other);
+        }
+    });
+    with_env(&[("INPUT_VERSION-PINS", "true"), ("INPUT_ALL", "false")], || {
+        assert!(targets(&["bin", "status"]).only_version_pins().expect("alone"));
+    });
+}
+
+#[test]
+fn updates_must_match_the_expected_digest() {
+    let output = tempfile::NamedTempFile::new().expect("output file");
+    let check = |digest: &str, expected: Option<&str>| {
+        super::version_pins_cli::ensure_expected_updates(digest, expected, Some(output.path()))
+    };
+    check("abc", None).expect("no expectation");
+    assert_eq!(std::fs::read_to_string(output.path()).expect("read"), "update-digest=abc\n");
+    check("abc", Some("abc")).expect("same updates");
+    check("abc", Some("abd")).expect_err("other updates");
+
+    // The other targets do not support the check, so they must not ignore it.
+    let error = with_env(&[], || {
+        let Commands::Update(args) =
+            parse(&["bin", "update", "--expected-update-digest", "abc"]).command
+        else {
+            panic!("expected the update command");
+        };
+        args.only_version_pins().expect_err("unsupported")
+    });
+    assert!(error.to_string().contains("needs --version-pins"), "{error:#}");
+}
+
+#[allow(clippy::significant_drop_tightening)]
+#[test]
+fn a_rejected_update_leaves_the_checkout_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let workflow = dir.path().join(".github/workflows/ci.yml");
+    std::fs::create_dir_all(workflow.parent().expect("directory")).expect("directory");
+    let before = "env:\n  DEMO_VERSION: 1.0.0\n";
+    std::fs::write(&workflow, before).expect("workflow");
+    std::fs::write(
+        dir.path().join(".github/version-pins.toml"),
+        r#"schema = 1
+[[pin]]
+name = "demo"
+file = ".github/workflows/ci.yml"
+pattern = 'DEMO_VERSION: (?P<version>\S+)'
+source = { type = "github-releases", repository = "acme/demo" }
+"#,
+    )
+    .expect("pins");
+    let mut server = mockito::Server::new();
+    let _releases = server
+        .mock("GET", "/repos/acme/demo/releases")
+        .match_query(mockito::Matcher::Any)
+        .with_body(r#"[{"tag_name":"v1.1.0","draft":false,"prerelease":false}]"#)
+        .create();
+    let update = |extra: &[&str]| {
+        let root = dir.path().to_str().expect("path");
+        let arguments = [&["bin", "update", "--version-pins", "--repo", root], extra].concat();
+        with_env(&[], || {
+            let Commands::Update(args) = parse(&arguments).command else {
+                panic!("expected the update command");
+            };
+            super::version_pins_cli::update(args, Some(server.url()), None)
+        })
+    };
+
+    update(&["--expected-update-digest", "1234"]).expect_err("unexpected updates");
+    assert_eq!(std::fs::read_to_string(&workflow).expect("read"), before);
+    update(&[]).expect("update");
+    assert_eq!(std::fs::read_to_string(&workflow).expect("read"), before.replace("1.0.0", "1.1.0"));
+}
+
+const TWO_PINS: &str = r#"schema = 1
+[[pin]]
+name = "demo"
+file = "tools.env"
+key = "DEMO_VERSION"
+source = { type = "github-releases", repository = "acme/tool" }
+[[pin]]
+name = "other"
+file = "tools.env"
+key = "OTHER_VERSION"
+source = { type = "github-releases", repository = "acme/other" }
+"#;
+
+/// Run an update pull request job for two pins at 1.0.0, with the given
+/// upstream releases. `open` lists the open pull requests of the branch, or is
+/// `None` when the branch does not exist. The job must not write anything.
+fn run_named_update(demo: &str, other: &str, open: Option<&str>) -> Result<(), String> {
+    run_proposal(demo, other, open, " --owner acme --repo-name demo --branch-name updates")
+}
+
+#[allow(clippy::significant_drop_tightening)]
+fn run_proposal(demo: &str, other: &str, open: Option<&str>, target: &str) -> Result<(), String> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("tools.env"), "DEMO_VERSION=1.0.0\nOTHER_VERSION=1.0.0\n")
+        .expect("tools");
+    std::fs::write(dir.path().join("pins.toml"), TWO_PINS).expect("pins");
+    let mut server = mockito::Server::new();
+    let _mocks = [
+        ("/repos/acme/tool/releases", demo),
+        ("/repos/acme/other/releases", other),
+        ("/repos/acme/demo", r#"{"default_branch":"main"}"#),
+        ("/repos/acme/demo/git/ref/heads/main", r#"{"object":{"sha":"base"}}"#),
+        ("/repos/acme/demo/pulls", open.unwrap_or("[]")),
+    ]
+    .map(|(path, body)| {
+        server.mock("GET", path).match_query(mockito::Matcher::Any).with_body(body).create()
+    });
+    let _branch = server
+        .mock("GET", "/repos/acme/demo/git/ref/heads/updates")
+        .with_status(if open.is_some() { 200 } else { 404 })
+        .with_body(r#"{"object":{"sha":"tip"}}"#)
+        .create();
+    let writes = ["PATCH", "POST"]
+        .map(|method| server.mock(method, mockito::Matcher::Any).expect(0).create());
+    let root = dir.path().to_str().expect("path");
+    let command = format!(
+        "bin update --version-pins --version-pins-file pins.toml --create-pr --token ghs_testtoken --repo {root}{target}"
+    );
+    let result = with_env(&[], || {
+        let Commands::Update(args) = parse(&command.split(' ').collect::<Vec<_>>()).command else {
+            panic!("expected the update command");
+        };
+        super::version_pins_cli::update(args, Some(server.url()), None)
+    });
+    writes.iter().for_each(mockito::Mock::assert);
+    result.map_err(|error| format!("{error:#}"))
+}
+
+const CURRENT_RELEASE: &str = r#"[{"tag_name":"v1.0.0","draft":false,"prerelease":false}]"#;
+const NEWER_RELEASE: &str = r#"[{"tag_name":"v1.1.0","draft":false,"prerelease":false},{"tag_name":"v1.0.0","draft":false,"prerelease":false}]"#;
+const OPEN_PROPOSAL: &str = r#"[{"number":7,"html_url":"https://example.test/7"}]"#;
+
+#[test]
+fn a_proposal_left_open_after_its_update_was_withdrawn_is_flagged() {
+    // 1.1.0 was proposed and then withdrawn, so 1.0.0 is the latest again.
+    let flagged = run_named_update(CURRENT_RELEASE, CURRENT_RELEASE, Some(OPEN_PROPOSAL))
+        .expect_err("open proposal");
+    assert!(flagged.contains("https://example.test/7 is still open"), "{flagged}");
+    run_named_update(CURRENT_RELEASE, CURRENT_RELEASE, None).expect("no branch");
+}
+
+#[test]
+fn a_leftover_branch_is_flagged_when_nothing_is_left_to_update() {
+    // Its pull request was merged or closed, but it would block the next update.
+    let flagged =
+        run_named_update(CURRENT_RELEASE, CURRENT_RELEASE, Some("[]")).expect_err("branch");
+    assert!(flagged.contains("branch updates already exists"), "{flagged}");
+}
+
+#[test]
+fn a_run_without_updates_or_a_branch_name_needs_no_repository() {
+    run_proposal(CURRENT_RELEASE, CURRENT_RELEASE, None, "").expect("nothing to do");
+}
+
+#[test]
+fn a_failed_lookup_publishes_nothing() {
+    // `other` could be updated, but nobody knows whether `demo` could be too.
+    for (other, open) in [
+        (NEWER_RELEASE, None),
+        (NEWER_RELEASE, Some(OPEN_PROPOSAL)),
+        (CURRENT_RELEASE, Some(OPEN_PROPOSAL)),
+    ] {
+        let failed = run_named_update("[]", other, open).expect_err("failed lookup");
+        assert!(failed.contains("lookup failed") && !failed.contains("still open"), "{failed}");
+    }
+}
+
+#[test]
+fn a_blank_expected_digest_is_refused_and_an_unset_one_is_not() {
+    const INPUT: &str = "INPUT_EXPECTED-UPDATE-DIGEST";
+    let selected =
+        |extra: &[&str]| match parse(&[&["bin", "update", "--version-pins"], extra].concat())
+            .command
+        {
+            Commands::Update(args) => args.only_version_pins(),
+            _ => panic!("expected the update command"),
+        };
+    // GitHub passes an unset input as an empty variable.
+    for unset in [&[][..], &[(INPUT, "")]] {
+        with_env(unset, || assert!(selected(&[]).expect("no digest")));
+    }
+    with_env(&[(INPUT, " \t")], || selected(&[]).expect_err("blank input"));
+    with_env(&[], || {
+        for blank in [
+            &["--expected-update-digest", ""][..],
+            &["--expected-update-digest", " "],
+            &["--expected-update-digest="],
+            &["--expected-update-digest= "],
+        ] {
+            let error = selected(blank).expect_err("blank flag");
+            assert!(error.to_string().contains("digest is blank"), "{error:#}");
+        }
+        assert!(selected(&["--expected-update-digest", "abc"]).expect("digest"));
+    });
+}
+
+/// Parse and run like `main` does. Every case fails while it reads its input.
+fn refused(environment: &[(&str, &str)], args: &[&str], expected: &str) {
+    let error = with_env(environment, || match try_parse(args) {
+        Ok(cli) => super::execute(cli).expect_err(expected).to_string(),
+        Err(error) => error.to_string(),
+    });
+    assert!(error.contains(expected), "{environment:?} {args:?}: {error}");
+}
+
+#[test]
+fn blank_version_pin_inputs_are_refused() {
+    let invalid = "for '--version-pins";
+    refused(&[("INPUT_VERSION-PINS", " ")], &["bin", "update"], invalid);
+    refused(&[("INPUT_VERSION-PINS", "\t")], &["bin", "status"], invalid);
+    for blank in [&["--version-pins="][..], &["--version-pins= "], &["--version-pins", ""]] {
+        refused(&[], &[&["bin", "update"], blank].concat(), invalid);
+    }
+    let file = "version pins file is blank";
+    refused(&[("INPUT_VERSION-PINS-FILE", " ")], &["bin", "status", "--version-pins"], file);
+    refused(&[], &["bin", "status", "--version-pins", "--version-pins-file", " "], file);
+
+    // GitHub passes an unset input as an empty variable.
+    with_env(&[("INPUT_VERSION-PINS", ""), ("INPUT_VERSION-PINS-FILE", "")], || {
+        assert!(!target_args(parse(&["bin", "status"])).only_version_pins().expect("unset"));
+    });
+}
+
+#[test]
+fn version_pin_inputs_are_refused_where_they_do_nothing() {
+    refused(&[], &["bin", "pin", "--version-pins"], "`pin` does not check version pins");
+    refused(&[], &["bin", "pin", "--version-pins-file", "x"], "`pin` does not check");
+    refused(&[], &["bin", "status", "--version-pins-file", "x"], "needs --version-pins");
+    for command in ["policy", "release"] {
+        refused(&[("INPUT_VERSION-PINS", "true")], &["bin", command], "version-pins is only for");
+        refused(&[("INPUT_VERSION-PINS-FILE", "x")], &["bin", command], "file is only for");
+    }
+    for command in ["pin", "status", "policy", "release"] {
+        let digest = [("INPUT_EXPECTED-UPDATE-DIGEST", "abc"), ("INPUT_VERSION-PINS", "false")];
+        refused(&digest, &["bin", command], "digest is only for `update`");
+    }
+    // Only `version-pins` is a boolean. Elsewhere `false` is a value.
+    refused(&[("INPUT_VERSION-PINS-FILE", "false")], &["bin", "policy"], "file is only for");
+    refused(&[("INPUT_EXPECTED-UPDATE-DIGEST", "false")], &["bin", "status"], "digest is only for");
+    // The action always sets the default of `version-pins`.
+    with_env(&[("INPUT_VERSION-PINS", "false"), ("INPUT_VERSION-PINS-FILE", "")], || {
+        super::refuse_unused_inputs(&parse(&["bin", "pin"]).command).expect("defaults");
+    });
+}
+
+#[test]
+fn guarded_update_is_another_name_for_update() {
+    with_env(&[], || {
+        let Commands::Update(args) =
+            parse(&["bin", "guarded-update", "--expected-update-digest", "abc"]).command
+        else {
+            panic!("expected the update command");
+        };
+        assert_eq!(args.expected_update_digest.as_deref(), Some("abc"));
+    });
 }

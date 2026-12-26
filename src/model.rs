@@ -117,6 +117,7 @@ impl PinReport {
 pub enum UpdateChangeKind {
     GitHubAction,
     CargoDependency,
+    VersionPin,
 }
 
 impl UpdateChangeKind {
@@ -125,6 +126,7 @@ impl UpdateChangeKind {
         match self {
             Self::GitHubAction => "GitHub Action",
             Self::CargoDependency => "cargo package",
+            Self::VersionPin => "version pin",
         }
     }
 }

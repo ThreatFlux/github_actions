@@ -321,4 +321,35 @@ jobs:
           command: ${{ matrix.command }}
           dry-run: "true"
           all: ${{ matrix.command == 'update' && 'true' || 'false' }}
+          version-pins: "" # an empty input is an unset one
           token: ${{ secrets.GITHUB_TOKEN }}
+
+      # These inputs need version-pins. Without it, no runtime image may fall
+      # back to an ordinary update.
+      - name: Run an update with only a digest
+        id: digest-only
+        if: matrix.command == 'update'
+        continue-on-error: true
+        uses: ./
+        with:
+          command: update
+          dry-run: "true"
+          expected-update-digest: "0"
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run an update with only a version pins file
+        id: file-only
+        if: matrix.command == 'update'
+        continue-on-error: true
+        uses: ./
+        with:
+          command: update
+          dry-run: "true"
+          version-pins-file: pins.toml
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Require that both failed
+        if: matrix.command == 'update'
+        env:
+          OUTCOMES: ${{ steps.digest-only.outcome }} ${{ steps.file-only.outcome }}
+        run: test "$OUTCOMES" = "failure failure"

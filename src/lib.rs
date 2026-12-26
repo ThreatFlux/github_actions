@@ -4,6 +4,7 @@
 //! `uses:` references to immutable commit SHAs while keeping the original ref in
 //! an inline comment.
 
+pub mod apt;
 pub mod cargo;
 pub mod conventional;
 pub mod crates_io;
@@ -14,9 +15,12 @@ pub mod policy;
 pub mod release;
 pub mod remote;
 pub mod update;
+mod version_pin_config;
+pub mod version_pins;
 pub mod versioning;
 pub mod workflow;
 
+pub use apt::AptClient;
 pub use cargo::{CargoDependencyEntry, CargoUpdateOptions, CargoUpdateReport, CargoUpdater};
 pub use conventional::{BumpLevel, CommitKind, ConventionalCommit};
 pub use crates_io::CratesIoClient;
@@ -33,4 +37,7 @@ pub use release::{
 };
 pub use remote::{PullRequestOptions, PullRequestResult, RemoteUpdatePublisher};
 pub use update::{UpdateMode, UpdateOptions, UpdateReport, VersionEntry, WorkflowUpdater};
+pub use version_pins::{
+    VersionPinEntry, VersionPinFailure, VersionPinOptions, VersionPinReport, VersionPinUpdater,
+};
 pub use versioning::{VersionRewritePlan, current_version, plan_version_rewrite};

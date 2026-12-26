@@ -9,6 +9,7 @@
 - rewrites the workflow to `owner/repo[/path]@<sha>  # <original-ref>`
 - `update`: resolves the latest release tag, or newest tag as a fallback, then rewrites workflows to that version and SHA
 - `status`: reports current tracked version versus latest upstream version without modifying files
+- `status` / `update --version-pins`: checks versions declared in a TOML file against GitHub releases, tags or crates.io, and optionally an apt repository
 - `policy`: reports explicit Bash/Python script usage and baseline workflow policy findings without modifying files
 - `release`: computes the next version from conventional commits, then publishes the release commit, tag, and GitHub Release, or stages them on a release pull request
 - one container action (root `action.yml`) exposes all five commands through its `command` input
@@ -26,6 +27,8 @@ That keeps the original intent visible while making the executed dependency immu
 - `src/update.rs`: version-aware update and status orchestration
 - `src/cargo.rs`: Cargo manifest scanning and registry-backed dependency updates
 - `src/crates_io.rs`: blocking crates.io API client with retry handling
+- `src/version_pins.rs`, `src/version_pins_cli.rs`: declared version pins: configuration, lookup, comparison and rewrites
+- `src/apt.rs`: read-only apt package index lookup
 - `src/conventional.rs`: conventional-commit classification and semver bump computation
 - `src/versioning.rs`: release version rewriting across workspace manifests and `Cargo.lock`
 - `src/release.rs`: release orchestration — commit range analysis, race-guarded commit/tag/release publishing, and notes generation

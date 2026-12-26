@@ -46,6 +46,17 @@ struct CrateMetadataResponse {
 }
 
 #[derive(Debug, Deserialize)]
+struct CrateVersionsResponse {
+    versions: Vec<CrateVersion>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CrateVersion {
+    num: String,
+    yanked: bool,
+}
+
+#[derive(Debug, Deserialize)]
 struct CrateMetadata {
     #[serde(rename = "max_version")]
     latest: Option<String>,
@@ -82,18 +93,36 @@ impl CratesIoClient {
         })
     }
 
+    /// Every published version that has not been yanked.
+    pub fn published_versions(&self, crate_name: &str) -> Result<Vec<String>> {
+        let response = self
+            .fetch_crate(crate_name)?
+            .json::<CrateVersionsResponse>()
+            .with_context(|| format!("failed to decode crates.io versions for {crate_name}"))?;
+        Ok(response
+            .versions
+            .into_iter()
+            .filter(|version| !version.yanked)
+            .map(|version| version.num)
+            .collect())
+    }
+
     pub fn latest_stable_version(&self, crate_name: &str) -> Result<String> {
-        let encoded = urlencoding::encode(crate_name);
-        let response = self.send_with_retry(
-            || self.client.get(format!("{}/crates/{encoded}", self.base_url)),
-            || format!("fetch crates.io metadata for {crate_name}"),
-        )?;
-        let metadata = response
+        let metadata = self
+            .fetch_crate(crate_name)?
             .json::<CrateMetadataResponse>()
             .with_context(|| format!("failed to decode crates.io metadata for {crate_name}"))?;
 
         select_stable_version(&metadata.metadata)
             .ok_or_else(|| anyhow!("no stable crates.io release found for {crate_name}"))
+    }
+
+    fn fetch_crate(&self, crate_name: &str) -> Result<Response> {
+        let encoded = urlencoding::encode(crate_name);
+        self.send_with_retry(
+            || self.client.get(format!("{}/crates/{encoded}", self.base_url)),
+            || format!("fetch crates.io metadata for {crate_name}"),
+        )
     }
 
     fn send_with_retry<F, D>(&self, mut build_request: F, describe: D) -> Result<Response>
@@ -148,11 +177,11 @@ fn is_stable_version(candidate: &str) -> bool {
     Version::parse(candidate).is_ok_and(|version| version.pre.is_empty())
 }
 
-fn should_retry_response(response: &Response) -> bool {
+pub(crate) fn should_retry_response(response: &Response) -> bool {
     response.status() == StatusCode::TOO_MANY_REQUESTS || response.status().is_server_error()
 }
 
-fn sleep_for_retry(
+pub(crate) fn sleep_for_retry(
     headers: &HeaderMap,
     attempt: u32,
     retry_delay: Duration,
@@ -164,7 +193,11 @@ fn sleep_for_retry(
     thread::sleep(delay);
 }
 
-fn calculate_backoff(retry_delay: Duration, max_retry_delay: Duration, attempt: u32) -> Duration {
+pub(crate) fn calculate_backoff(
+    retry_delay: Duration,
+    max_retry_delay: Duration,
+    attempt: u32,
+) -> Duration {
     let shift = attempt.min(10);
     let candidate = retry_delay.saturating_mul(1u32 << shift);
     candidate.min(max_retry_delay)
