@@ -100,11 +100,11 @@ impl RemoteUpdatePublisher {
         let tracked =
             self.github.tracked_files_at_commit(&options.owner, &options.repo, &base_commit_sha)?;
         let branch_name = named_branch.unwrap_or_else(default_branch_name);
-        self.github.create_branch(&options.owner, &options.repo, &branch_name, &base_commit_sha)?;
         let tree_entries = self.create_blobs(file_updates, options)?;
         let commit_sha =
             self.create_update_commit(options, &base_commit_sha, &tree_entries, &tracked)?;
-        self.github.update_branch(&options.owner, &options.repo, &branch_name, &commit_sha)?;
+        // Creating the branch last leaves nothing behind when a step above fails.
+        self.github.create_branch(&options.owner, &options.repo, &branch_name, &commit_sha)?;
 
         let body = generate_pr_body(changes, &[&commit_sha]);
         let pull_request = self.open_pull_request(options, &body, &branch_name, &base_branch)?;
@@ -272,14 +272,10 @@ pub fn update_digest(repo_root: &Path, updates: &[FileUpdate]) -> Result<String>
     if updates.is_empty() {
         return Ok(String::new());
     }
-    // The Cargo updater reports resolved paths and the others do not.
-    let resolved = repo_root.canonicalize().unwrap_or_else(|_| repo_root.to_path_buf());
     let files = updates
         .iter()
         .map(|update| {
-            let path = relative_repository_path(repo_root, &update.file)
-                .or_else(|_| relative_repository_path(&resolved, &update.file))?;
-            Ok((path, &update.updated_content))
+            Ok((relative_repository_path(repo_root, &update.file)?, &update.updated_content))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
     let mut hasher = Sha256::new();

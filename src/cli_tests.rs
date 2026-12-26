@@ -684,3 +684,43 @@ source = { type = "github-releases", repository = "acme/demo" }
     update(&[]).expect("update");
     assert_eq!(std::fs::read_to_string(&workflow).expect("read"), before.replace("1.0.0", "1.1.0"));
 }
+
+#[test]
+#[allow(clippy::significant_drop_tightening)]
+fn a_file_shared_by_two_targets_is_found_with_an_unresolved_root() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join(".github")).expect("directory");
+    let manifest = dir.path().join("Cargo.toml");
+    let before = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = \"1.0.0\"\n\n[package.metadata]\ntool = \"1.0.0\"\n";
+    std::fs::write(&manifest, before).expect("manifest");
+    std::fs::write(
+        dir.path().join(".github/version-pins.toml"),
+        r#"schema = 1
+[[pin]]
+name = "tool"
+file = "Cargo.toml"
+key = "tool"
+source = { type = "crates-io", crate = "left" }
+"#,
+    )
+    .expect("pins");
+    let mut server = mockito::Server::new();
+    let _crate = server
+        .mock("GET", "/crates/left")
+        .with_body(
+            r#"{"crate":{"max_version":"1.1.0","max_stable_version":"1.1.0"},"versions":[{"num":"1.1.0","yanked":false}]}"#,
+        )
+        .create();
+    let root = dir.path().join(".github/..");
+    let arguments =
+        ["bin", "update", "--cargo", "--version-pins", "--repo", root.to_str().expect("path")];
+    let error = with_env(&[], || {
+        let Commands::Update(args) = parse(&arguments).command else {
+            panic!("expected the update command");
+        };
+        super::run_update(args, None, Some(server.url())).expect_err("shared file")
+    });
+
+    assert!(error.to_string().contains("run them separately"), "{error:#}");
+    assert_eq!(std::fs::read_to_string(&manifest).expect("read"), before);
+}

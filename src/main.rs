@@ -377,8 +377,10 @@ fn run_update(
     github_api_base_url: Option<String>,
     crates_api_base_url: Option<String>,
 ) -> Result<()> {
-    let repo_args = args.repo;
-    let repo_root = repo_args.repo.clone();
+    let mut repo_args = args.repo;
+    // All targets have to name a file the same way to notice a shared one.
+    let repo_root = resolve_repo_root(&repo_args.repo)?;
+    repo_args.repo.clone_from(&repo_root);
     let token = repo_args.token.clone();
     let remote_mode = repo_args.create_pr;
     let targets = args.targets.resolve();
@@ -488,6 +490,11 @@ fn run_update(
     print_update_changes(&combined_changes);
 
     ensure_no_pin_problems(&unresolved_pins)
+}
+
+fn resolve_repo_root(path: &Path) -> Result<PathBuf> {
+    path.canonicalize()
+        .with_context(|| format!("failed to resolve repository root '{}'", path.display()))
 }
 
 fn update_checkout(
