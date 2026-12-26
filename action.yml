@@ -76,6 +76,10 @@ inputs:
     description: Version pin declarations, relative to the repository root. Leave empty to use the default (".github/version-pins.toml"). (update and status only)
     required: false
     default: ""
+  expected-update-digest:
+    description: The update-digest output of an earlier update step. The run fails before writing anything if the updates differ from it, or if an updated file changed on the base branch since the checkout. Leave empty to skip the check. (update only)
+    required: false
+    default: ""
   branch-name:
     description: Branch name for the dependency-update pull request. A later run with the same name updates the open pull request instead of failing. Leave empty to let the tool generate one. (update only)
     required: false
@@ -163,6 +167,8 @@ inputs:
 outputs:
   version-pins-checked:
     description: Number of declared version pins whose lookups succeeded. Empty when the runtime image predates version-pins, so a workflow can tell that nothing was checked. (update and status only)
+  update-digest:
+    description: SHA-256 of the paths and new contents of the updates. Empty when there is nothing to update. Pass it to expected-update-digest to publish exactly what was verified. (update only)
   release-draft:
     description: True only when this run created a draft release object. Does not mean native assets are complete or the release is published.
   analysis-sha:

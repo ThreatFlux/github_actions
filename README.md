@@ -72,6 +72,7 @@ Options:
 - `--github-actions`: target GitHub Actions updates explicitly
 - `--all`: target both GitHub Actions and cargo package dependencies
 - `--version-pins`: target the versions declared in `--version-pins-file`; not part of `--all`
+- `--expected-update-digest`: publish only the updates an earlier `update` step reported
 - `--version-pins-file`: pin declarations, defaults to `.github/version-pins.toml`
 - `--create-pr`: create a remote branch and pull request instead of editing files locally
 - `--owner` and `--repo-name`: remote repository coordinates for PR creation
@@ -324,6 +325,7 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `cargo` | `update`, `status` | `false` | Include cargo package dependency updates. |
 | `all` | `update`, `status` | `false` | Include both GitHub Actions and cargo updates. |
 | `version-pins` | `update`, `status` | `false` | Include [declared version pins](#declared-version-pins). |
+| `expected-update-digest` | `update` | empty | The `update-digest` of an earlier step. The run fails before writing anything if the updates differ, or if an updated file changed on the base branch since the checkout. |
 | `version-pins-file` | `update`, `status` | `.github/version-pins.toml` | Pin declarations, relative to the repository root. |
 | `branch-name` | `update` | generated | Branch name for the dependency-update pull request. A later run with the same name updates the open pull request. |
 | `labels` | `update` | `dependencies` | Comma-separated labels for the dependency-update pull request. |
@@ -345,12 +347,13 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 
 ### Outputs
 
-Every output except `version-pins-checked` is set by `release` and is empty for
+Every output except `version-pins-checked` and `update-digest` is set by `release` and is empty for
 the other commands.
 
 | Output | Description |
 |---|---|
 | `version-pins-checked` | Set by `status` and `update` with `version-pins`: how many pins were looked up. Empty when the runtime image predates the feature. |
+| `update-digest` | Set by `update`: SHA-256 of the paths and new contents of the updates. Empty when there is nothing to update. |
 | `released` | `true` when a release was created, otherwise `false`. |
 | `release-draft` | `true` only for a newly created unpublished draft; native asset completion and publication remain pending. |
 | `version` | Released version without the tag prefix (also set on dry runs and tag-exists skips). |

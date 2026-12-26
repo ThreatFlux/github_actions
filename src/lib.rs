@@ -35,7 +35,9 @@ pub use release::{
     ReleaseAction, ReleaseOptions, ReleaseOutcome, ReleasePhase, ReleasePublisher, ReleaseReport,
     TagStyle,
 };
-pub use remote::{PullRequestAction, PullRequestOptions, PullRequestResult, RemoteUpdatePublisher};
+pub use remote::{
+    PullRequestAction, PullRequestOptions, PullRequestResult, RemoteUpdatePublisher, update_digest,
+};
 pub use update::{UpdateMode, UpdateOptions, UpdateReport, VersionEntry, WorkflowUpdater};
 pub use version_pins::{
     VersionPinEntry, VersionPinFailure, VersionPinOptions, VersionPinReport, VersionPinUpdater,

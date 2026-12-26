@@ -19,7 +19,7 @@ use github_actions_maintainer::{
     AptClient, CargoUpdateOptions, CargoUpdater, CratesIoClient, FileUpdate, GitHubClient, PinMode,
     PinOptions, PolicyOptions, PolicyReport, PolicyScanner, PullRequestAction, PullRequestOptions,
     RemoteUpdatePublisher, UpdateChange, UpdateMode, UpdateOptions, VersionPinOptions,
-    VersionPinReport, VersionPinUpdater, WorkflowPinner, WorkflowUpdater,
+    VersionPinReport, VersionPinUpdater, WorkflowPinner, WorkflowUpdater, update_digest,
 };
 use release_cli::{ReleaseArgs, run_release};
 
@@ -127,6 +127,11 @@ struct UpdateArgs {
     /// Show available updates without rewriting files.
     #[arg(long, env = "INPUT_DRY-RUN", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
     dry_run: bool,
+
+    /// Fail unless the updates have this digest, which an earlier `update`
+    /// printed. The base branch must also still hold the files in this checkout.
+    #[arg(long, env = "INPUT_EXPECTED-UPDATE-DIGEST", default_value = "")]
+    expected_update_digest: String,
 }
 
 #[derive(Debug, Args)]
@@ -425,22 +430,17 @@ fn run_update(
     let unresolved_pins =
         pins_report.as_ref().map(VersionPinReport::unresolved_problems).unwrap_or_default();
 
-    let mut combined_changes = Vec::new();
-    let mut combined_file_updates = Vec::new();
-    if let Some(report) = &action_report {
-        combined_changes.extend(report.changes.clone());
-        combined_file_updates.extend(report.file_updates.clone());
-    }
-    if let Some(report) = &cargo_report {
-        combined_changes.extend(report.changes.clone());
-        combined_file_updates.extend(report.file_updates.clone());
-    }
     if let Some(report) = &pins_report {
         write_pins_output(args.targets.github_output.as_deref(), report)?;
-        ensure_no_shared_files(&report.file_updates, &combined_file_updates)?;
-        combined_changes.extend(report.changes.clone());
-        combined_file_updates.extend(report.file_updates.clone());
     }
+    let (combined_changes, combined_file_updates) =
+        combine_updates(action_report.as_ref(), cargo_report.as_ref(), pins_report.as_ref())?;
+    ensure_expected_updates(
+        &repo_root,
+        &combined_file_updates,
+        &args.expected_update_digest,
+        args.targets.github_output.as_deref(),
+    )?;
 
     if combined_changes.is_empty() {
         print_update_noop_summary(
@@ -463,7 +463,13 @@ fn run_update(
                 github_api_base_url.unwrap_or_else(|| String::from("https://api.github.com")),
                 token,
             )?;
-            publish_update(github, repo_args, &combined_file_updates, &combined_changes)?;
+            publish_update(
+                github,
+                repo_args,
+                &combined_file_updates,
+                &combined_changes,
+                !args.expected_update_digest.is_empty(),
+            )?;
         }
 
         print_update_changes(&combined_changes);
@@ -483,11 +489,35 @@ fn run_update(
     ensure_no_pin_problems(&unresolved_pins)
 }
 
+fn combine_updates(
+    actions: Option<&github_actions_maintainer::UpdateReport>,
+    cargo: Option<&github_actions_maintainer::CargoUpdateReport>,
+    pins: Option<&VersionPinReport>,
+) -> Result<(Vec<UpdateChange>, Vec<FileUpdate>)> {
+    let mut changes = Vec::new();
+    let mut file_updates = Vec::new();
+    if let Some(report) = actions {
+        changes.extend(report.changes.clone());
+        file_updates.extend(report.file_updates.clone());
+    }
+    if let Some(report) = cargo {
+        changes.extend(report.changes.clone());
+        file_updates.extend(report.file_updates.clone());
+    }
+    if let Some(report) = pins {
+        ensure_no_shared_files(&report.file_updates, &file_updates)?;
+        changes.extend(report.changes.clone());
+        file_updates.extend(report.file_updates.clone());
+    }
+    Ok((changes, file_updates))
+}
+
 fn publish_update(
     github: GitHubClient,
     args: RepoArgs,
     file_updates: &[FileUpdate],
     changes: &[UpdateChange],
+    require_checkout_base: bool,
 ) -> Result<()> {
     let (owner, repo) = resolve_remote_repository(&args)?;
     let result = RemoteUpdatePublisher::new(github)
@@ -503,6 +533,7 @@ fn publish_update(
                 labels: parse_labels(&args.labels),
                 title: args.title,
                 commit_message: args.commit_message,
+                require_checkout_base,
             },
         )?
         .expect("remote publish returns a pull request result when changes exist");
@@ -558,6 +589,29 @@ fn check_version_pins(
 /// Tell a workflow that this binary really checked the pins. An older runtime
 /// image ignores the `version-pins` input and leaves the output empty.
 fn write_pins_output(path: Option<&Path>, report: &VersionPinReport) -> Result<()> {
+    write_output(path, "version-pins-checked", &report.entries.len().to_string())
+}
+
+/// Print the digest of the updates and compare it with the expected one, so a
+/// workflow can publish exactly what an earlier step verified.
+fn ensure_expected_updates(
+    repo_root: &Path,
+    updates: &[FileUpdate],
+    expected: &str,
+    output: Option<&Path>,
+) -> Result<()> {
+    if expected.is_empty() && output.is_none() {
+        return Ok(());
+    }
+    let digest = update_digest(repo_root, updates)?;
+    write_output(output, "update-digest", &digest)?;
+    if !expected.is_empty() && expected != digest {
+        anyhow::bail!("the updates differ from the expected digest {expected}; verify them again");
+    }
+    Ok(())
+}
+
+fn write_output(path: Option<&Path>, name: &str, value: &str) -> Result<()> {
     let Some(path) = path else {
         return Ok(());
     };
@@ -565,7 +619,7 @@ fn write_pins_output(path: Option<&Path>, report: &VersionPinReport) -> Result<(
         .create(true)
         .append(true)
         .open(path)
-        .and_then(|mut file| writeln!(file, "version-pins-checked={}", report.entries.len()))
+        .and_then(|mut file| writeln!(file, "{name}={value}"))
         .with_context(|| format!("failed to write {}", path.display()))
 }
 

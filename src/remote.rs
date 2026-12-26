@@ -5,7 +5,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
+use sha2::{Digest as _, Sha256};
 
 use crate::{
     github::{GitHubClient, PullRequestInfo, TrackedFile, TreeEntry},
@@ -22,6 +23,9 @@ pub struct PullRequestOptions {
     pub labels: Vec<String>,
     pub title: String,
     pub commit_message: String,
+    /// Refuse to publish when the base branch holds other versions of the
+    /// updated files than the checkout the updates were computed from.
+    pub require_checkout_base: bool,
 }
 
 /// What publishing did with the update branch and its pull request.
@@ -72,6 +76,9 @@ impl RemoteUpdatePublisher {
 
         let base_commit_sha =
             self.github.branch_head_sha(&options.owner, &options.repo, &base_branch)?;
+        if options.require_checkout_base {
+            self.ensure_checkout_base(file_updates, options, &base_commit_sha)?;
+        }
         let named_branch = options.branch_name.clone().filter(|name| !name.trim().is_empty());
         if named_branch.as_deref() == Some(base_branch.as_str()) {
             bail!("the update branch must differ from the base branch {base_branch}");
@@ -160,6 +167,31 @@ impl RemoteUpdatePublisher {
         Ok(result(PullRequestAction::Refreshed))
     }
 
+    /// Updates replace whole files, so a file that changed on the base after the
+    /// checkout would lose that change.
+    fn ensure_checkout_base(
+        &self,
+        file_updates: &[FileUpdate],
+        options: &PullRequestOptions,
+        base: &str,
+    ) -> Result<()> {
+        let (owner, repo) = (&options.owner, &options.repo);
+        let tracked = self.github.tracked_files_at_commit(owner, repo, base)?;
+        for update in file_updates {
+            let path = relative_repository_path(&options.repo_root, &update.file)?;
+            let file = tracked
+                .get(&path)
+                .ok_or_else(|| anyhow!("'{path}' is not a regular file in commit {base}"))?;
+            let on_base = self.github.release_source_blob(owner, repo, &path, &file.sha)?;
+            let checkout = std::fs::read(&update.file)
+                .with_context(|| format!("failed to read {}", update.file.display()))?;
+            if on_base.as_ref() != checkout {
+                bail!("'{path}' changed on the base branch since this checkout; run again");
+            }
+        }
+        Ok(())
+    }
+
     fn create_update_commit(
         &self,
         options: &PullRequestOptions,
@@ -232,6 +264,33 @@ impl RemoteUpdatePublisher {
             })
             .collect()
     }
+}
+
+/// SHA-256 over the paths and new contents of `updates`, empty when there are
+/// none.
+pub fn update_digest(repo_root: &Path, updates: &[FileUpdate]) -> Result<String> {
+    if updates.is_empty() {
+        return Ok(String::new());
+    }
+    let files = updates
+        .iter()
+        .map(|update| {
+            Ok((relative_repository_path(repo_root, &update.file)?, &update.updated_content))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    let mut hasher = Sha256::new();
+    for (path, content) in files {
+        for part in [path.as_bytes(), content.as_bytes()] {
+            // The length keeps a path from running into its content.
+            hasher.update((part.len() as u64).to_be_bytes());
+            hasher.update(part);
+        }
+    }
+    let mut digest = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        write!(digest, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    Ok(digest)
 }
 
 fn default_branch_name() -> String {
@@ -405,6 +464,7 @@ mod tests {
                     labels: vec![String::from("dependencies"), String::from("security")],
                     title: String::from("Update GitHub Actions dependencies"),
                     commit_message: String::from("Update GitHub Actions dependencies"),
+                    require_checkout_base: false,
                 },
             )
             .expect("publish remote update")
@@ -518,6 +578,7 @@ mod tests {
                     labels: Vec::new(),
                     title: String::from("Update dependencies"),
                     commit_message: String::from("Update dependencies"),
+                    require_checkout_base: false,
                 },
             )
             .expect("publish remote update")
@@ -644,6 +705,7 @@ mod tests {
                 labels: Vec::new(),
                 title: String::from("Update"),
                 commit_message: String::from("Update"),
+                require_checkout_base: false,
             },
         )
     }
@@ -709,5 +771,79 @@ mod tests {
 
         assert_eq!((result.action, result.number), (PullRequestAction::Refreshed, 7));
         existing.assert_writes();
+    }
+
+    #[test]
+    fn publish_stops_when_the_base_moved_away_from_the_checkout() {
+        let dir = tempdir().expect("tempdir");
+        let file = dir.path().join("tools.env");
+        fs::write(&file, "DEMO_VERSION=1.0.0\n").expect("checkout");
+        for (on_base, moved) in [("DEMO_VERSION=1.0.0\n", false), ("DEMO_VERSION=1.0.5\n", true)] {
+            let mut server = Server::new();
+            let existing = mock_existing_branch(&mut server, "[]", 0);
+            let _base = server
+                .mock("GET", "/repos/acme/demo/git/trees/basehead?recursive=1")
+                .with_body(
+                    r#"{"truncated":false,"tree":[{"path":"tools.env","mode":"100644","type":"blob","sha":"baseblob"}]}"#,
+                )
+                .create();
+            let _blob = server
+                .mock("GET", "/repos/acme/demo/git/blobs/baseblob")
+                .with_body(on_base)
+                .create();
+            let github = GitHubClient::new(server.url(), Some(String::from("ghs_testtoken")))
+                .expect("github client");
+            let error = RemoteUpdatePublisher::new(github)
+                .publish(
+                    &[FileUpdate {
+                        file: file.clone(),
+                        updated_content: String::from("DEMO_VERSION=1.1.0\n"),
+                    }],
+                    &[],
+                    &PullRequestOptions {
+                        repo_root: dir.path().into(),
+                        owner: String::from("acme"),
+                        repo: String::from("demo"),
+                        base_branch: None,
+                        branch_name: Some(String::from("updates")),
+                        labels: Vec::new(),
+                        title: String::from("Update"),
+                        commit_message: String::from("Update"),
+                        require_checkout_base: true,
+                    },
+                )
+                .expect_err("neither case may publish");
+
+            // An unchanged base gets past this check to the existing branch.
+            assert_eq!(
+                error.to_string().contains("changed on the base branch"),
+                moved,
+                "{error:#}"
+            );
+            existing.assert_writes();
+        }
+    }
+
+    #[test]
+    fn update_digest_covers_every_path_and_content_in_any_order() {
+        let update = |file: &str, content: &str| FileUpdate {
+            file: format!("/work/{file}").into(),
+            updated_content: content.into(),
+        };
+        let digest = |updates: &[FileUpdate]| {
+            super::update_digest("/work".as_ref(), updates).expect("digest")
+        };
+        let reference = digest(&[update("a", "1"), update("b", "2")]);
+
+        assert_eq!(reference.len(), 64);
+        assert_eq!(digest(&[update("b", "2"), update("a", "1")]), reference);
+        for other in [
+            vec![update("a", "1")],
+            vec![update("a", "1"), update("b", "3")],
+            vec![update("a", "1"), update("c", "2")],
+        ] {
+            assert_ne!(digest(&other), reference);
+        }
+        assert_eq!(digest(&[]), "");
     }
 }

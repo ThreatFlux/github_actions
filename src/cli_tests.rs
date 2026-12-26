@@ -621,3 +621,24 @@ fn version_pins_output_reports_only_completed_lookups() {
         "version-pins-checked=0\n"
     );
 }
+
+#[test]
+fn updates_must_match_the_expected_digest() {
+    let output = tempfile::NamedTempFile::new().expect("output file");
+    let updates = [github_actions_maintainer::FileUpdate {
+        file: "/work/tools.env".into(),
+        updated_content: String::from("DEMO_VERSION=1.1.0\n"),
+    }];
+    let check = |updates: &[github_actions_maintainer::FileUpdate], expected: &str| {
+        super::ensure_expected_updates("/work".as_ref(), updates, expected, Some(output.path()))
+    };
+    check(&updates, "").expect("no expectation");
+    let written = std::fs::read_to_string(output.path()).expect("read output");
+    let digest = written.trim().strip_prefix("update-digest=").expect("digest output");
+
+    check(&updates, digest).expect("same updates");
+    let mut newer = updates;
+    newer[0].updated_content = String::from("DEMO_VERSION=1.1.1\n");
+    check(&newer, digest).expect_err("another version came out in between");
+    check(&[], digest).expect_err("nothing to update any more");
+}
