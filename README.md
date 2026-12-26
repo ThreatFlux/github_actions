@@ -165,8 +165,9 @@ check only reads the package index to see whether a version exists. It does not
 verify the repository signature; the build that installs the package must.
 
 Give scheduled runs a fixed `--branch-name`. A later run then leaves an
-unchanged pull request alone, or adds a commit when a newer version is out. The
-pull request body records the commit each run wrote. If the branch tip is any
+unchanged pull request alone, or adds a commit that brings it to the current
+updates. An update that is no longer proposed leaves the pull request. The
+pull request body records each commit a run wrote. If the branch tip is any
 other commit, or the branch has no open pull request, the run fails and changes
 nothing. Delete the branch after its pull request is merged or closed.
 

@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 
 #[path = "github_source.rs"]
 mod source;
-pub(crate) use source::TrackedFile;
 
 #[derive(Debug, Clone)]
 pub struct GitHubClient {
