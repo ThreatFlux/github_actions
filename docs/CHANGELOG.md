@@ -36,14 +36,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `--version-pins` target for `status` and `update`: checks versions declared in `.github/version-pins.toml` against GitHub releases, GitHub tags or crates.io, optionally requires the apt package to exist for every architecture, and exits nonzero for outdated pins, vanished packages and failed lookups; the `version-pins-checked` output shows that the runtime supports it. The `update-digest` output and the `expected-update-digest` input let a workflow publish exactly the updates it verified
-- `update --create-pr` with `--branch-name` can run repeatedly: it leaves an identical open pull request alone and adds newer updates to it, where it used to fail because the branch existed
+- `--version-pins` target for `status` and `update`: checks versions declared in `.github/version-pins.toml` against GitHub releases, GitHub tags or crates.io, and optionally requires the apt package to exist for every architecture. `status` exits nonzero for an outdated pin, a vanished package or a failed lookup. `update` exits zero when it changed or proposed every update, and nonzero when a problem remains after that. With `--create-pr`, a failed lookup publishes nothing. The `version-pins-checked` output shows that the runtime supports it. The `update-digest` output and the `expected-update-digest` input let a workflow publish exactly the updates it verified
+- The root action runs an update that sets `version-pins` or `expected-update-digest` as `guarded-update`, a name that runtime images without these inputs reject. They stop before they write instead of ignoring the input
 - `--tag-style` option for the `release` command; annotated tag objects are now the default so downstream provenance checks (`git cat-file -t`) pass, with `lightweight` as the opt-out
 - `command` input on the root action, which now exposes `pin`, `update`, `status`, and `release` from a single action
 - CLI options resolve from the `INPUT_<NAME>` environment variables GitHub sets for container actions when no explicit flag is given
 
 ### Changed
 
+- `update --create-pr` checks first whether the `--branch-name` branch exists. If it does, the run writes nothing and names the open pull request
 - `auto-release.yml` and `reusable-auto-release.yml` call the root action with `command: release` instead of the `release/` sub-action
 
 ### Deprecated

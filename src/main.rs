@@ -17,7 +17,7 @@ use anyhow::{Context as _, Result};
 use clap::{Args, Parser, Subcommand};
 use github_actions_maintainer::{
     AptClient, CargoUpdateOptions, CargoUpdater, CratesIoClient, FileUpdate, GitHubClient, PinMode,
-    PinOptions, PolicyOptions, PolicyReport, PolicyScanner, PullRequestAction, PullRequestOptions,
+    PinOptions, PolicyOptions, PolicyReport, PolicyScanner, PullRequestOptions,
     RemoteUpdatePublisher, UpdateChange, UpdateMode, UpdateOptions, VersionPinOptions,
     VersionPinReport, VersionPinUpdater, WorkflowPinner, WorkflowUpdater, apply_updates,
     update_digest,
@@ -46,6 +46,9 @@ enum Commands {
     /// Resolve floating GitHub Action refs to immutable commit SHAs.
     Pin(PinArgs),
     /// Update GitHub Actions to the latest release or tag, then pin them.
+    // The root action calls `guarded-update` when a caller sets an input that
+    // older runtime images ignore. They do not know that name, so they stop.
+    #[command(alias = "guarded-update")]
     Update(UpdateArgs),
     /// Report current and latest versions for GitHub Actions in workflows.
     Status(StatusArgs),
@@ -446,37 +449,33 @@ fn run_update(
         args.targets.github_output.as_deref(),
     )?;
 
+    // A pull request made without every answer would look complete.
+    if remote_mode && pins_report.as_ref().is_some_and(|report| !report.failures.is_empty()) {
+        println!("Nothing is published while a lookup fails.");
+        return ensure_no_pin_problems(&unresolved_pins);
+    }
+
     if combined_changes.is_empty() {
         print_update_noop_summary(
             action_report.as_ref(),
             cargo_report.as_ref(),
             pins_report.as_ref().filter(|_| unresolved_pins.is_empty()),
         );
-        // A failed lookup does not show that there is nothing to propose.
-        let verified = pins_report.as_ref().is_none_or(|report| report.failures.is_empty());
-        if remote_mode && !args.dry_run && verified {
-            ensure_no_outdated_pull_request(remote_client(github_api_base_url, token)?, repo_args)?;
+        if remote_mode && !args.dry_run {
+            ensure_no_open_proposal(remote_client(github_api_base_url, token)?, repo_args)?;
         }
         return ensure_no_pin_problems(&unresolved_pins);
     }
 
     if remote_mode {
-        if args.dry_run {
-            println!(
-                "Would create a pull request with {} dependency updates across {} files.",
-                combined_changes.len(),
-                count_changed_files(&combined_file_updates)
-            );
-        } else {
-            publish_update(
-                remote_client(github_api_base_url, token)?,
-                repo_args,
-                &combined_file_updates,
-                &combined_changes,
-                !args.expected_update_digest.is_empty(),
-            )?;
-        }
-
+        publish_update(
+            remote_client(github_api_base_url, token)?,
+            repo_args,
+            &combined_file_updates,
+            &combined_changes,
+            !args.expected_update_digest.is_empty(),
+            args.dry_run,
+        )?;
         print_update_changes(&combined_changes);
 
         return ensure_no_pin_problems(&unresolved_pins);
@@ -560,13 +559,13 @@ fn pull_request_options(args: RepoArgs, require_checkout_base: bool) -> Result<P
 
 /// Nothing is left to update, so an earlier proposal that is still open would
 /// bring in a version that no longer qualifies.
-fn ensure_no_outdated_pull_request(github: GitHubClient, args: RepoArgs) -> Result<()> {
+fn ensure_no_open_proposal(github: GitHubClient, args: RepoArgs) -> Result<()> {
     // A generated branch name never matches an earlier run.
     if args.branch_name.as_deref().is_none_or(|name| name.trim().is_empty()) {
         return Ok(());
     }
     let options = pull_request_options(args, false)?;
-    if let Some(url) = RemoteUpdatePublisher::new(github).outdated_pull_request(&options)? {
+    if let Some(url) = RemoteUpdatePublisher::new(github).open_proposal(&options)? {
         anyhow::bail!("nothing is left to update, but {url} is still open; review and close it");
     }
     Ok(())
@@ -578,22 +577,24 @@ fn publish_update(
     file_updates: &[FileUpdate],
     changes: &[UpdateChange],
     require_checkout_base: bool,
+    dry_run: bool,
 ) -> Result<()> {
+    if dry_run {
+        println!(
+            "Would create a pull request with {} dependency updates across {} files.",
+            changes.len(),
+            count_changed_files(file_updates)
+        );
+        return Ok(());
+    }
     let options = pull_request_options(args, require_checkout_base)?;
     let result = RemoteUpdatePublisher::new(github)
         .publish(file_updates, changes, &options)?
         .expect("remote publish returns a pull request result when changes exist");
 
     println!(
-        "{} pull request #{} on branch {}: {}",
-        match result.action {
-            PullRequestAction::Created => "Created",
-            PullRequestAction::Refreshed => "Refreshed",
-            PullRequestAction::Unchanged => "Already up to date:",
-        },
-        result.number,
-        result.branch_name,
-        result.url
+        "Created pull request #{} on branch {}: {}",
+        result.number, result.branch_name, result.url
     );
     Ok(())
 }

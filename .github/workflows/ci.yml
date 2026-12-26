@@ -322,3 +322,22 @@ jobs:
           dry-run: "true"
           all: ${{ matrix.command == 'update' && 'true' || 'false' }}
           token: ${{ secrets.GITHUB_TOKEN }}
+
+      # An update that has to match a digest must fail when it does not, also
+      # while the pinned runtime image predates that check.
+      - name: Run an update with a digest that cannot match
+        id: guarded
+        if: matrix.command == 'update'
+        continue-on-error: true
+        uses: ./
+        with:
+          command: update
+          dry-run: "true"
+          expected-update-digest: "0"
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Require that it failed
+        if: matrix.command == 'update'
+        env:
+          OUTCOME: ${{ steps.guarded.outcome }}
+        run: test "$OUTCOME" = failure

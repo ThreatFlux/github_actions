@@ -28,31 +28,11 @@ pub struct PullRequestOptions {
     pub require_checkout_base: bool,
 }
 
-/// What publishing did with the update branch and its pull request.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum PullRequestAction {
-    Created,
-    /// The named branch had an open pull request with older updates.
-    Refreshed,
-    /// The open pull request already carries exactly these updates.
-    Unchanged,
-}
-
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct PullRequestResult {
-    pub action: PullRequestAction,
     pub branch_name: String,
     pub number: u64,
     pub url: String,
-}
-
-/// An update branch that is already there, and the base it is compared with.
-#[derive(Clone, Copy)]
-struct ExistingBranch<'a> {
-    name: &'a str,
-    head: &'a str,
-    base: &'a str,
-    base_sha: &'a str,
 }
 
 #[derive(Debug, Clone)]
@@ -86,53 +66,29 @@ impl RemoteUpdatePublisher {
         if named_branch.as_deref() == Some(base_branch.as_str()) {
             bail!("the update branch must differ from the base branch {base_branch}");
         }
-        // A caller that names its branch runs repeatedly, so an earlier run may
-        // have left its pull request open.
-        if let Some(branch) = &named_branch
-            && let Some(head) = self.github.reference_sha(
-                &options.owner,
-                &options.repo,
-                &format!("heads/{branch}"),
-            )?
-        {
-            return self
-                .refresh(
-                    file_updates,
-                    changes,
-                    options,
-                    &ExistingBranch {
-                        name: branch,
-                        head: &head,
-                        base: &base_branch,
-                        base_sha: &base_commit_sha,
-                    },
-                )
-                .map(Some);
+        if let Some(branch) = &named_branch {
+            self.ensure_unused_branch(options, branch, &base_branch)?;
         }
 
         let branch_name = named_branch.unwrap_or_else(default_branch_name);
-        let commit_sha =
-            self.commit_updates(file_updates, options, &base_commit_sha, vec![&base_commit_sha])?;
+        let commit_sha = self.commit_updates(file_updates, options, &base_commit_sha)?;
         // Creating the branch last leaves nothing behind when a step above fails.
         self.github.create_branch(&options.owner, &options.repo, &branch_name, &commit_sha)?;
 
-        let digest = update_digest(&options.repo_root, file_updates)?;
-        let body = generate_pr_body(changes, &[(&commit_sha, &digest)]);
+        let body = generate_pr_body(changes);
         let pull_request = self.open_pull_request(options, &body, &branch_name, &base_branch)?;
         Ok(Some(PullRequestResult {
-            action: PullRequestAction::Created,
             branch_name,
             number: pull_request.number,
             url: pull_request.url,
         }))
     }
 
-    /// The open pull request of an earlier run on the named branch.
+    /// The open pull request on the named branch, if there is one.
     ///
-    /// Call it when a run finds nothing to update: such a pull request then
-    /// proposes updates that no longer apply. It is only reported, because it
-    /// may hold work that someone added.
-    pub fn outdated_pull_request(&self, options: &PullRequestOptions) -> Result<Option<String>> {
+    /// Call it when a run finds nothing to update: a pull request that an
+    /// earlier run left open then proposes updates that no longer apply.
+    pub fn open_proposal(&self, options: &PullRequestOptions) -> Result<Option<String>> {
         let Some(branch) = options.branch_name.as_deref().filter(|name| !name.trim().is_empty())
         else {
             return Ok(None);
@@ -140,7 +96,30 @@ impl RemoteUpdatePublisher {
         let (base, _) = self.base(options)?;
         let open =
             self.github.find_open_pull_request(&options.owner, &options.repo, branch, &base)?;
-        Ok(open.filter(|open| open.body.contains(COMMITS_MARKER)).map(|open| open.url))
+        Ok(open.map(|open| open.url))
+    }
+
+    /// An existing branch is never written to, whoever made it: someone may
+    /// have added commits, or be reviewing it.
+    fn ensure_unused_branch(
+        &self,
+        options: &PullRequestOptions,
+        branch: &str,
+        base: &str,
+    ) -> Result<()> {
+        let (owner, repo) = (&options.owner, &options.repo);
+        if self.github.reference_sha(owner, repo, &format!("heads/{branch}"))?.is_none() {
+            return Ok(());
+        }
+        match self.github.find_open_pull_request(owner, repo, branch, base)? {
+            Some(open) => bail!(
+                "nothing was published: {} is still open on branch {branch}; merge or close it, delete the branch, then run again",
+                open.url
+            ),
+            None => bail!(
+                "nothing was published: branch {branch} already exists without an open pull request against {base}; delete it or choose another branch name"
+            ),
+        }
     }
 
     /// The base branch and its current commit.
@@ -152,54 +131,6 @@ impl RemoteUpdatePublisher {
         };
         let commit = self.github.branch_head_sha(owner, repo, &branch)?;
         Ok((branch, commit))
-    }
-
-    /// Bring the open pull request of an earlier run to the current updates.
-    ///
-    /// The branch is only touched while its tip is the exact commit an earlier
-    /// run recorded in the pull request. The new commit is built from the base,
-    /// so an update that is no longer proposed leaves the pull request.
-    fn refresh(
-        &self,
-        file_updates: &[FileUpdate],
-        changes: &[UpdateChange],
-        options: &PullRequestOptions,
-        existing: &ExistingBranch<'_>,
-    ) -> Result<PullRequestResult> {
-        let ExistingBranch { name: branch, head, base, base_sha } = *existing;
-        let (owner, repo) = (&options.owner, &options.repo);
-        let Some(open) = self.github.find_open_pull_request(owner, repo, branch, base)? else {
-            bail!(
-                "branch {branch} already exists without an open pull request against {base}; delete it or choose another branch name"
-            );
-        };
-        let result = |action| PullRequestResult {
-            action,
-            branch_name: branch.to_owned(),
-            number: open.number,
-            url: open.url.clone(),
-        };
-
-        let Some(written) = recorded_digest(&open.body, head) else {
-            bail!(
-                "pull request #{} on branch {branch} was changed since the last update; merge or close it, then delete the branch",
-                open.number
-            );
-        };
-        let digest = update_digest(&options.repo_root, file_updates)?;
-        if written == digest {
-            return Ok(result(PullRequestAction::Unchanged));
-        }
-
-        // The base is a parent too, so the pull request shows only the updates.
-        let commit_sha =
-            self.commit_updates(file_updates, options, base_sha, vec![head, base_sha])?;
-        // Record the new commit first, and keep the old one, so a run that
-        // stops between these two calls does not lock the next one out.
-        let body = generate_pr_body(changes, &[(head, written), (&commit_sha, &digest)]);
-        self.github.update_pull_request(owner, repo, open.number, &options.title, &body)?;
-        self.github.update_branch(owner, repo, branch, &commit_sha)?;
-        Ok(result(PullRequestAction::Refreshed))
     }
 
     /// Updates replace whole files, so a file that changed on the base after the
@@ -233,7 +164,6 @@ impl RemoteUpdatePublisher {
         file_updates: &[FileUpdate],
         options: &PullRequestOptions,
         base: &str,
-        parents: Vec<&str>,
     ) -> Result<String> {
         let (owner, repo) = (&options.owner, &options.repo);
         let tracked = self.github.tracked_files_at_commit(owner, repo, base)?;
@@ -260,7 +190,7 @@ impl RemoteUpdatePublisher {
             repo,
             &options.commit_message,
             &tree_sha,
-            parents,
+            vec![base],
         )
     }
 
@@ -340,26 +270,21 @@ pub(crate) fn relative_repository_path(repo_root: &Path, file: &Path) -> Result<
     let relative = file
         .strip_prefix(repo_root)
         .map_err(|error| anyhow!("failed to derive repository-relative path: {error}"))?;
-    let path = relative.to_string_lossy().replace('\\', "/");
-    if path.is_empty() {
+    // Join the components instead of replacing backslashes: on Unix a backslash
+    // is part of a name, and replacing it would name a different file.
+    let parts = relative
+        .components()
+        .map(|part| {
+            part.as_os_str().to_str().ok_or_else(|| anyhow!("{} is not UTF-8", file.display()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if parts.is_empty() {
         bail!("repository-relative path is empty");
     }
-    Ok(path)
+    Ok(parts.join("/"))
 }
 
-const COMMITS_MARKER: &str = "<!-- github-actions-maintainer-commits:";
-
-/// The digest of the updates in `commit`, if an earlier run recorded it.
-fn recorded_digest<'a>(body: &'a str, commit: &str) -> Option<&'a str> {
-    body.lines()
-        .filter_map(|line| line.trim().strip_prefix(COMMITS_MARKER)?.strip_suffix("-->"))
-        .flat_map(str::split_whitespace)
-        .filter_map(|record| record.split_once('='))
-        .find_map(|(recorded, digest)| (recorded == commit).then_some(digest))
-}
-
-/// `commits` pairs each written commit with the digest of its updates.
-fn generate_pr_body(changes: &[UpdateChange], commits: &[(&str, &str)]) -> String {
+fn generate_pr_body(changes: &[UpdateChange]) -> String {
     let mut body = String::from("This PR updates repository dependencies:\n\n");
 
     for change in changes {
@@ -376,11 +301,7 @@ fn generate_pr_body(changes: &[UpdateChange], commits: &[(&str, &str)]) -> Strin
     }
 
     body.push_str("\n---\n");
-    body.push_str("Generated automatically by github-actions-maintainer.\n\n");
-    let records =
-        commits.iter().map(|(commit, digest)| format!("{commit}={digest}")).collect::<Vec<_>>();
-    writeln!(body, "{COMMITS_MARKER} {} -->", records.join(" "))
-        .expect("writing to a String cannot fail");
+    body.push_str("Generated automatically by github-actions-maintainer.\n");
     body
 }
 
@@ -392,7 +313,7 @@ mod tests {
     use mockito::{Matcher, Server};
     use tempfile::tempdir;
 
-    use super::{PullRequestAction, PullRequestOptions, RemoteUpdatePublisher};
+    use super::{PullRequestOptions, RemoteUpdatePublisher, relative_repository_path};
     use crate::{
         github::GitHubClient,
         model::{FileUpdate, UpdateChange, UpdateChangeKind},
@@ -510,7 +431,6 @@ mod tests {
             .expect("publish remote update")
             .expect("pull request result");
 
-        assert_eq!(result.action, PullRequestAction::Created);
         assert_eq!(result.number, 42);
         assert_eq!(result.url, "https://example.test/pr/42");
     }
@@ -653,17 +573,12 @@ mod tests {
         ),
     ];
 
-    /// A repository whose update branch already exists at `branchhead`.
-    /// `refreshes` is how often its ref and pull request may be written.
-    fn mock_existing_branch(
-        server: &mut Server,
-        open_pull_requests: &str,
-        refreshes: usize,
-    ) -> MockedBranch {
-        let mut mocks = Vec::new();
-        for (method, path, body) in EXISTING_BRANCH_RESPONSES {
-            mocks.push(server.mock(method, path).with_body(body).create());
-        }
+    /// A repository whose update branch already exists. Nothing may be written.
+    fn mock_existing_branch(server: &mut Server, open_pull_requests: &str) -> MockedBranch {
+        let mut mocks = Vec::from(
+            EXISTING_BRANCH_RESPONSES
+                .map(|(method, path, body)| server.mock(method, path).with_body(body).create()),
+        );
         mocks.push(
             server
                 .mock("GET", "/repos/acme/demo/pulls")
@@ -671,63 +586,16 @@ mod tests {
                 .with_body(open_pull_requests)
                 .create(),
         );
-        let writes = vec![
-            // Only the current updates, on the base: an update that an earlier
-            // run made to `other.env` does not survive. The mode is kept.
-            server
-                .mock("POST", "/repos/acme/demo/git/trees")
-                .match_body(Matcher::JsonString(
-                    r#"{"base_tree":"basetree","tree":[{"path":"tools.env","mode":"100755","type":"blob","sha":"newblob"}]}"#.into(),
-                ))
-                .with_body(r#"{"sha":"newtree"}"#)
-                .expect(refreshes)
-                .create(),
-            server
-                .mock("POST", "/repos/acme/demo/git/commits")
-                .match_body(Matcher::PartialJsonString(r#"{"parents":["branchhead","basehead"]}"#.into()))
-                .with_body(r#"{"sha":"newhead"}"#)
-                .expect(refreshes)
-                .create(),
-            server
-                .mock("PATCH", "/repos/acme/demo/pulls/7")
-                .match_body(Matcher::Regex("maintainer-commits: branchhead=[0-9a-f]+ newhead=[0-9a-f]{64} -->".into()))
-                .with_body(r#"{"number":7,"html_url":"https://example.test/7"}"#)
-                .expect(refreshes)
-                .create(),
-            // No other ref may change, and no update may be forced.
-            server
-                .mock("PATCH", Matcher::Regex("^/repos/acme/demo/git/refs/".into()))
-                .match_body(Matcher::JsonString(r#"{"sha":"newhead","force":false}"#.into()))
-                .with_body(r#"{"object":{"sha":"newhead"}}"#)
-                .expect(refreshes)
-                .create(),
-            server.mock("POST", "/repos/acme/demo/git/refs").expect(0).create(),
-            server.mock("POST", "/repos/acme/demo/pulls").expect(0).create(),
-        ];
+        let writes = ["POST", "PATCH", "PUT", "DELETE"]
+            .map(|method| server.mock(method, Matcher::Any).expect(0).create())
+            .into();
         MockedBranch { _mocks: mocks, writes }
     }
 
-    fn open_pull_request(body: &str) -> String {
-        let body = body.replace('\r', "\\r").replace('\n', "\\n").replace('"', "\\\"");
-        format!(r#"[{{"number":7,"html_url":"https://example.test/7","body":"{body}"}}]"#)
-    }
-
-    fn try_publish_to_existing_branch(
-        server: &mut Server,
-        blob: &str,
-    ) -> anyhow::Result<Option<super::PullRequestResult>> {
-        try_publish_to_branch(server, blob, "updates")
-    }
-
     fn try_publish_to_branch(
-        server: &mut Server,
-        blob: &str,
+        server: &Server,
         branch: &str,
     ) -> anyhow::Result<Option<super::PullRequestResult>> {
-        let _blob = server
-            .mock("POST", "/repos/acme/demo/git/blobs")
-            .with_body(format!(r#"{{"sha":"{blob}"}}"#))
-            .create();
         let github = GitHubClient::new(server.url(), Some(String::from("ghs_testtoken")))
             .expect("github client");
         RemoteUpdatePublisher::new(github).publish(
@@ -751,28 +619,16 @@ mod tests {
     }
 
     #[test]
-    fn publish_never_touches_an_existing_branch_without_an_open_pull_request() {
-        let mut server = Server::new();
-        let existing = mock_existing_branch(&mut server, "[]", 0);
-        let error = try_publish_to_existing_branch(&mut server, "newblob").expect_err("refusal");
-
-        assert!(error.to_string().contains("without an open pull request"), "{error:#}");
-        existing.assert_writes();
-    }
-
-    #[test]
-    fn publish_never_touches_a_pull_request_whose_tip_it_did_not_write() {
-        // The tip `branchhead` stands for an added or amended commit or a merge
-        // resolution: whatever its message, its hash is not the recorded one.
-        for body in
-            ["", "Opened by hand", "<!-- github-actions-maintainer-commits: older=1 oldest=2 -->"]
+    fn publish_never_touches_an_existing_branch() {
+        let open = r#"[{"number":7,"html_url":"https://example.test/7"}]"#;
+        for (pull_requests, expected) in
+            [("[]", "without an open pull request"), (open, "https://example.test/7 is still open")]
         {
             let mut server = Server::new();
-            let existing = mock_existing_branch(&mut server, &open_pull_request(body), 0);
-            let error =
-                try_publish_to_existing_branch(&mut server, "newblob").expect_err("refusal");
+            let existing = mock_existing_branch(&mut server, pull_requests);
+            let error = try_publish_to_branch(&server, "updates").expect_err("refusal");
 
-            assert!(error.to_string().contains("was changed since the last update"), "{error:#}");
+            assert!(error.to_string().contains(expected), "{error:#}");
             existing.assert_writes();
         }
     }
@@ -780,60 +636,20 @@ mod tests {
     #[test]
     fn publish_refuses_the_base_branch_as_the_update_branch() {
         let mut server = Server::new();
-        let existing = mock_existing_branch(&mut server, "[]", 0);
-        let error = try_publish_to_branch(&mut server, "newblob", "main").expect_err("refusal");
+        let existing = mock_existing_branch(&mut server, "[]");
+        let error = try_publish_to_branch(&server, "main").expect_err("refusal");
 
         assert!(error.to_string().contains("must differ from the base branch"), "{error:#}");
         existing.assert_writes();
     }
 
-    /// The body an earlier run wrote for its commit `branchhead`, as GitHub
-    /// returns it.
-    fn earlier_proposal(files: &[(&str, &str)]) -> String {
-        let updates = files
-            .iter()
-            .map(|(file, content)| FileUpdate {
-                file: format!("/work/{file}").into(),
-                updated_content: (*content).to_owned(),
-            })
-            .collect::<Vec<_>>();
-        let digest = super::update_digest("/work".as_ref(), &updates).expect("digest");
-        let body = super::generate_pr_body(&[], &[("older", "0"), ("branchhead", &digest)]);
-        open_pull_request(&body.replace('\n', "\r\n"))
-    }
-
+    #[cfg(unix)]
     #[test]
-    fn publish_leaves_an_identical_open_pull_request_alone() {
-        let mut server = Server::new();
-        let proposal = earlier_proposal(&[("tools.env", "DEMO_VERSION=1.1.0\n")]);
-        let existing = mock_existing_branch(&mut server, &proposal, 0);
-        let result = try_publish_to_existing_branch(&mut server, "newblob")
-            .expect("publish")
-            .expect("pull request");
-
-        assert_eq!((result.action, result.number), (PullRequestAction::Unchanged, 7));
-        existing.assert_writes();
-    }
-
-    #[test]
-    fn publish_brings_its_pull_request_to_exactly_the_current_updates() {
-        let (same, older) = ("DEMO_VERSION=1.1.0\n", "DEMO_VERSION=1.0.9\n");
-        let withdrawn = ("other.env", "OTHER_VERSION=2.0.0\n");
-        for earlier in [
-            vec![("tools.env", older)],
-            // `other.env` is withdrawn while `tools.env` changes or stays.
-            vec![("tools.env", older), withdrawn],
-            vec![("tools.env", same), withdrawn],
-        ] {
-            let mut server = Server::new();
-            let existing = mock_existing_branch(&mut server, &earlier_proposal(&earlier), 1);
-            let result = try_publish_to_existing_branch(&mut server, "newblob")
-                .expect("publish")
-                .expect("pull request");
-
-            assert_eq!((result.action, result.number), (PullRequestAction::Refreshed, 7));
-            existing.assert_writes();
-        }
+    fn a_backslash_in_a_file_name_is_not_a_separator() {
+        let path = |file: &str| relative_repository_path("/work".as_ref(), file.as_ref());
+        assert_eq!(path("/work/tools/pins.env").expect("path"), "tools/pins.env");
+        assert_eq!(path("/work/tools\\pins.env").expect("path"), "tools\\pins.env");
+        path("/work").expect_err("the root is not a file");
     }
 
     #[test]
@@ -843,7 +659,7 @@ mod tests {
         fs::write(&file, "DEMO_VERSION=1.0.0\n").expect("checkout");
         for (on_base, moved) in [("DEMO_VERSION=1.0.0\n", false), ("DEMO_VERSION=1.0.5\n", true)] {
             let mut server = Server::new();
-            let existing = mock_existing_branch(&mut server, "[]", 0);
+            let existing = mock_existing_branch(&mut server, "[]");
             let _blob = server
                 .mock("GET", "/repos/acme/demo/git/blobs/oldblob")
                 .with_body(on_base)

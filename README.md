@@ -160,27 +160,21 @@ cargo run -- update --version-pins --create-pr --branch-name automation/version-
 `status --version-pins` exits nonzero when a pin is outdated, when the apt
 repository no longer lists the pinned package, or when a lookup failed. `update`
 applies or proposes what it can and then exits nonzero if a problem remains. A
-failed lookup is always reported as `lookup-failed`, never as current. The apt
+failed lookup is always reported as `lookup-failed`, never as current, and with
+`--create-pr` nothing is published while one fails. The apt
 check only reads the package index to see whether a version exists. It does not
 verify the repository signature; the build that installs the package must.
 
-Give scheduled runs a fixed `--branch-name`. A later run then leaves an
-unchanged pull request alone, or adds a commit that brings it to the current
-updates. An update that is no longer proposed leaves the pull request. The
-pull request body records each commit a run wrote. If the branch tip is any
-other commit, or the branch has no open pull request, the run fails and changes
-nothing. Delete the branch after its pull request is merged or closed. When
-nothing is left to update but that pull request is still open, the run fails and
-names it, so that someone closes it.
-
-Put such a job in a `concurrency` group. If two runs refresh the same pull
-request at once, one can overwrite the commit record of the other. Later runs
-then leave the branch alone until someone deletes it.
+Give scheduled runs a fixed `--branch-name`, so that one proposal is open at a
+time. A run never writes to a branch that exists: it fails and names the open
+pull request, also when nothing is left to update. Merge or close that pull
+request and delete its branch, and the next run proposes the current updates.
 
 Two pins may not cover the same text in a file.
 
-An older runtime image ignores the `version-pins` input and would report
-success without checking anything. Assert the output in a workflow:
+An older runtime image rejects an `update` with `version-pins`, but `status`
+ignores the input there and would report success without checking anything.
+Assert the output in a workflow:
 
 ```yaml
       - id: pins
@@ -334,7 +328,7 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `version-pins` | `update`, `status` | `false` | Include [declared version pins](#declared-version-pins). |
 | `expected-update-digest` | `update` | empty | The `update-digest` of an earlier step. The run fails before writing anything if the updates differ. With `create-pr` it also fails if an updated file changed on the base branch since the checkout. |
 | `version-pins-file` | `update`, `status` | `.github/version-pins.toml` | Pin declarations, relative to the repository root. |
-| `branch-name` | `update` | generated | Branch name for the dependency-update pull request. A later run with the same name updates the open pull request. |
+| `branch-name` | `update` | generated | Branch name for the dependency-update pull request. The run fails, and writes nothing, if the branch already exists. |
 | `labels` | `update` | `dependencies` | Comma-separated labels for the dependency-update pull request. |
 | `title` | `update` | `Update dependencies` | Title for the dependency-update pull request. |
 | `check-scripts` | `policy` | `true` | Report explicit Bash/sh and Python usage in `run:` and `shell:` blocks. |

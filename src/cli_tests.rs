@@ -725,12 +725,13 @@ source = { type = "crates-io", crate = "left" }
     assert_eq!(std::fs::read_to_string(&manifest).expect("read"), before);
 }
 
-/// Run a named update pull request job for one pin at 1.0.0, with the given
+/// Run a named update pull request job for two pins at 1.0.0, with the given
 /// upstream releases and open pull requests. It must not write anything.
 #[allow(clippy::significant_drop_tightening)]
-fn run_named_update(releases: &str, open: &str) -> Result<(), String> {
+fn run_named_update(demo: &str, other: &str, open: &str) -> Result<(), String> {
     let dir = tempfile::tempdir().expect("tempdir");
-    std::fs::write(dir.path().join("tools.env"), "DEMO_VERSION=1.0.0\n").expect("tools");
+    std::fs::write(dir.path().join("tools.env"), "DEMO_VERSION=1.0.0\nOTHER_VERSION=1.0.0\n")
+        .expect("tools");
     std::fs::write(
         dir.path().join("pins.toml"),
         r#"schema = 1
@@ -739,12 +740,18 @@ name = "demo"
 file = "tools.env"
 key = "DEMO_VERSION"
 source = { type = "github-releases", repository = "acme/tool" }
+[[pin]]
+name = "other"
+file = "tools.env"
+key = "OTHER_VERSION"
+source = { type = "github-releases", repository = "acme/other" }
 "#,
     )
     .expect("pins");
     let mut server = mockito::Server::new();
     let _mocks = [
-        ("/repos/acme/tool/releases", releases),
+        ("/repos/acme/tool/releases", demo),
+        ("/repos/acme/other/releases", other),
         ("/repos/acme/demo", r#"{"default_branch":"main"}"#),
         ("/repos/acme/demo/git/ref/heads/main", r#"{"object":{"sha":"base"}}"#),
         ("/repos/acme/demo/pulls", open),
@@ -768,16 +775,36 @@ source = { type = "github-releases", repository = "acme/tool" }
     result.map_err(|error| format!("{error:#}"))
 }
 
+const CURRENT_RELEASE: &str = r#"[{"tag_name":"v1.0.0","draft":false,"prerelease":false}]"#;
+const NEWER_RELEASE: &str = r#"[{"tag_name":"v1.1.0","draft":false,"prerelease":false},{"tag_name":"v1.0.0","draft":false,"prerelease":false}]"#;
+const OPEN_PROPOSAL: &str = r#"[{"number":7,"html_url":"https://example.test/7"}]"#;
+
 #[test]
 fn a_proposal_left_open_after_its_update_was_withdrawn_is_flagged() {
-    let ours = r#"[{"number":7,"html_url":"https://example.test/7","body":"<!-- github-actions-maintainer-commits: a=b -->"}]"#;
     // 1.1.0 was proposed and then withdrawn, so 1.0.0 is the latest again.
-    let current = r#"[{"tag_name":"v1.0.0","draft":false,"prerelease":false}]"#;
-
-    let flagged = run_named_update(current, ours).expect_err("open proposal");
+    let flagged = run_named_update(CURRENT_RELEASE, CURRENT_RELEASE, OPEN_PROPOSAL)
+        .expect_err("open proposal");
     assert!(flagged.contains("https://example.test/7 is still open"), "{flagged}");
-    run_named_update(current, "[]").expect("no open proposal");
-    // A failed lookup is reported as such and says nothing about the proposal.
-    let failed = run_named_update("[]", ours).expect_err("failed lookup");
-    assert!(failed.contains("lookup failed") && !failed.contains("still open"), "{failed}");
+    run_named_update(CURRENT_RELEASE, CURRENT_RELEASE, "[]").expect("no open proposal");
+}
+
+#[test]
+fn a_failed_lookup_publishes_nothing() {
+    // `other` could be updated, but nobody knows whether `demo` could be too.
+    for (other, open) in
+        [(NEWER_RELEASE, "[]"), (NEWER_RELEASE, OPEN_PROPOSAL), (CURRENT_RELEASE, OPEN_PROPOSAL)]
+    {
+        let failed = run_named_update("[]", other, open).expect_err("failed lookup");
+        assert!(failed.contains("lookup failed") && !failed.contains("still open"), "{failed}");
+    }
+}
+
+#[test]
+fn guarded_update_is_another_name_for_update() {
+    let Commands::Update(args) =
+        parse(&["bin", "guarded-update", "--expected-update-digest", "abc"]).command
+    else {
+        panic!("expected the update command");
+    };
+    assert_eq!(args.expected_update_digest, "abc");
 }

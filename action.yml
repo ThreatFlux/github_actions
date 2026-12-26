@@ -81,7 +81,7 @@ inputs:
     required: false
     default: ""
   branch-name:
-    description: Branch name for the dependency-update pull request. A later run with the same name updates the open pull request instead of failing. Leave empty to let the tool generate one. (update only)
+    description: Branch name for the dependency-update pull request. The run fails, and writes nothing, if the branch already exists. Leave empty to let the tool generate one. (update only)
     required: false
     default: ""
   labels:
@@ -201,8 +201,12 @@ runs:
   # it is deliberately absent here). Every other input travels through the
   # INPUT_<NAME> environment variables GitHub sets automatically for Docker
   # container actions.
+  #
+  # Older binaries ignore variables they do not know. They would run an update
+  # without the check a caller asked for, so such an update uses a command name
+  # they reject.
   args:
-    - ${{ inputs.command }}
+    - ${{ inputs.command == 'update' && (inputs.expected-update-digest != '' || inputs.version-pins != 'false') && 'guarded-update' || inputs.command }}
     - --repo
     - ${{ inputs.repo }}
     - --token

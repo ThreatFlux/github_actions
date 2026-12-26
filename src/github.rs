@@ -84,7 +84,6 @@ pub struct TreeEntry {
 pub struct PullRequestInfo {
     pub number: u64,
     pub url: String,
-    pub body: String,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -155,18 +154,6 @@ struct CreatedCommitResponse {
 struct PullRequestResponse {
     number: u64,
     html_url: String,
-    #[serde(default)]
-    body: Option<String>,
-}
-
-impl From<PullRequestResponse> for PullRequestInfo {
-    fn from(response: PullRequestResponse) -> Self {
-        Self {
-            number: response.number,
-            url: response.html_url,
-            body: response.body.unwrap_or_default(),
-        }
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1035,7 +1022,7 @@ impl GitHubClient {
         let pull_request = response.json::<PullRequestResponse>().with_context(|| {
             format!("failed to decode pull request response for {owner}/{repository}")
         })?;
-        Ok(pull_request.into())
+        Ok(PullRequestInfo { number: pull_request.number, url: pull_request.html_url })
     }
 
     pub fn find_open_pull_request(
@@ -1056,7 +1043,10 @@ impl GitHubClient {
         let pull_requests = response.json::<Vec<PullRequestResponse>>().with_context(|| {
             format!("failed to decode pull request list for {owner}/{repository}")
         })?;
-        Ok(pull_requests.into_iter().next().map(PullRequestInfo::from))
+        Ok(pull_requests.into_iter().next().map(|pull_request| PullRequestInfo {
+            number: pull_request.number,
+            url: pull_request.html_url,
+        }))
     }
 
     pub fn update_pull_request(
@@ -1076,7 +1066,7 @@ impl GitHubClient {
         let pull_request = response.json::<PullRequestResponse>().with_context(|| {
             format!("failed to decode updated pull request response for {owner}/{repository}")
         })?;
-        Ok(pull_request.into())
+        Ok(PullRequestInfo { number: pull_request.number, url: pull_request.html_url })
     }
 
     pub fn add_labels(
