@@ -130,8 +130,18 @@ pub struct VersionPinReport {
 }
 
 impl VersionPinReport {
-    /// Write the updated files.
+    /// Write the updated files. If one of them changed since it was read, fail
+    /// before the first write.
     pub fn apply(&self) -> Result<()> {
+        for update in &self.file_updates {
+            let current = fs::read(&update.file)
+                .with_context(|| format!("failed to read {}", update.file.display()))?;
+            ensure!(
+                self.sources.get(&update.file).is_some_and(|source| source.as_bytes() == current),
+                "{} changed while its update was computed; nothing was written, run again",
+                update.file.display()
+            );
+        }
         for update in &self.file_updates {
             fs::write(&update.file, &update.updated_content)
                 .with_context(|| format!("failed to write {}", update.file.display()))?;

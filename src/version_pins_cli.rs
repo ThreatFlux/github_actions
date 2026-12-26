@@ -32,7 +32,7 @@ pub fn update(
     let report = check(&args.repo, &args.targets, github.clone(), crates_api_base_url)?;
     ensure_expected_updates(
         &report.update_digest(&args.repo.repo)?,
-        &args.expected_update_digest,
+        args.expected_update_digest.as_deref(),
         args.targets.github_output.as_deref(),
     )?;
 
@@ -114,13 +114,19 @@ fn propose(github: GitHubClient, repo: RepoArgs, report: &VersionPinReport) -> R
 
 /// Print the digest of the updates and compare it with the expected one, so a
 /// workflow can publish exactly what an earlier step verified.
-pub fn ensure_expected_updates(digest: &str, expected: &str, output: Option<&Path>) -> Result<()> {
+pub fn ensure_expected_updates(
+    digest: &str,
+    expected: Option<&str>,
+    output: Option<&Path>,
+) -> Result<()> {
     println!("Update digest: {digest}");
     write_output(output, "update-digest", digest)?;
-    ensure!(
-        expected.is_empty() || expected == digest,
-        "the updates differ from the expected digest {expected}; verify them again"
-    );
+    if let Some(expected) = expected {
+        ensure!(
+            expected == digest,
+            "the updates differ from the expected digest {expected}; verify them again"
+        );
+    }
     Ok(())
 }
 

@@ -130,8 +130,8 @@ struct UpdateArgs {
 
     /// Fail unless the version pin updates have this digest, which an earlier
     /// `update` printed.
-    #[arg(long, env = "INPUT_EXPECTED-UPDATE-DIGEST", default_value = "")]
-    expected_update_digest: String,
+    #[arg(long, env = "INPUT_EXPECTED-UPDATE-DIGEST")]
+    expected_update_digest: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -213,7 +213,11 @@ impl UpdateArgs {
     fn only_version_pins(&self) -> Result<bool> {
         let selected = self.targets.only_version_pins()?;
         ensure!(
-            selected || self.expected_update_digest.is_empty(),
+            self.expected_update_digest.as_deref().is_none_or(|digest| !digest.trim().is_empty()),
+            "the expected update digest is blank; leave it out to skip the check"
+        );
+        ensure!(
+            selected || self.expected_update_digest.is_none(),
             "--expected-update-digest needs --version-pins"
         );
         Ok(selected)

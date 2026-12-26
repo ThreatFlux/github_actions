@@ -146,11 +146,11 @@ impl RemoteUpdatePublisher {
         let base = self.base_branch(options)?;
         match self.github.find_open_pull_request(owner, repo, branch, &base)? {
             Some(open) => bail!(
-                "nothing was published: {} is still open on branch {branch}; merge or close it, delete the branch, then run again",
+                "nothing was published: {} is still open on branch {branch}; merge or close it, delete the branch once no running job or other pull request uses it, then run again",
                 open.url
             ),
             None => bail!(
-                "nothing was published: branch {branch} already exists without an open pull request against {base}; delete it or choose another branch name"
+                "nothing was published: branch {branch} already exists without an open pull request against {base}; check for a running job and for other pull requests that use it, then delete it or choose another branch name"
             ),
         }
     }

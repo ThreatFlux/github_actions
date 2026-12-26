@@ -355,6 +355,7 @@ fn invalid_declarations_stop_the_run() {
         (String::new(), "declares no pins"),
         (demo_pin("").repeat(2), "declared twice"),
         (demo_pin("").replace("tools.env", "../tools.env"), "inside the repository"),
+        (demo_pin("").replace("\"tools.env\"", r"'dir\tools.env'"), "has a backslash"),
         (demo_pin("unknown = 1"), "unknown field"),
         (demo_pin("").replace("repository =", "repo ="), "failed to parse"),
         (demo_pin(APT).replace("1:{version}-1", "1:1.2.0-1"), "needs {version}"),
@@ -384,6 +385,25 @@ fn a_pin_that_would_edit_a_cargo_manifest_is_refused() {
     let report = fixture.releases(RELEASES).run();
     assert_eq!(report.status_problems().len(), 1);
     assert_eq!(report.file_updates, []);
+}
+
+#[test]
+fn a_file_that_changed_since_it_was_read_stops_every_write() {
+    let second =
+        demo_pin("").replace("name = \"demo\"", "name = \"second\"").replace("tools.env", "z.env");
+    let fixture = Fixture::new(&(demo_pin("") + &second)).releases(RELEASES);
+    let last = fixture.dir.path().join("z.env");
+    fs::write(&last, ENV_FILE).expect("second file");
+    let report = fixture.run();
+    assert_eq!(report.file_updates.len(), 2);
+
+    let edited = format!("{ENV_FILE}NEW=1\n");
+    fs::write(&last, &edited).expect("edit");
+    let error = report.apply().expect_err("changed file");
+    assert!(error.to_string().contains("z.env changed while"), "{error:#}");
+    // The first file is unchanged on disk and still not written.
+    assert_eq!(fixture.read("tools.env"), ENV_FILE);
+    assert_eq!(fixture.read("z.env"), edited);
 }
 
 #[test]

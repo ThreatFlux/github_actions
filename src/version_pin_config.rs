@@ -128,6 +128,12 @@ pub fn load_config(path: &Path) -> Result<Config> {
             "version pin '{}' must name a file inside the repository",
             pin.name
         );
+        // Published paths turn a backslash into a slash, which can name another file.
+        ensure!(
+            !pin.file.to_string_lossy().contains('\\'),
+            "version pin '{}' has a backslash in its file; separate directories with /",
+            pin.name
+        );
         ensure!(
             pin.report_only || !pin.file.ends_with("Cargo.toml"),
             "version pin '{}' would edit a Cargo.toml without its lockfile; update dependencies with --cargo, or set report-only",

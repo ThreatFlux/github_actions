@@ -171,8 +171,8 @@ verify the repository signature; the build that installs the package must.
 Give scheduled runs a fixed `--branch-name`, so that one proposal is open at a
 time. A run never writes to a branch that exists: it fails and names the open
 pull request, if there is one, also when nothing is left to update. Merge or
-close that pull request and delete its branch, and the next run proposes the
-current updates.
+close that pull request. Check that no running job and no other pull request uses
+the branch, then delete it. The next run proposes the current updates.
 
 The pull request is refused if a file on the base branch differs from the one the
 update was built from, or is a link or an executable file there.
@@ -336,7 +336,7 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `cargo` | `update`, `status` | `false` | Include cargo package dependency updates. |
 | `all` | `update`, `status` | `false` | Include both GitHub Actions and cargo updates. |
 | `version-pins` | `update`, `status` | `false` | Check [declared version pins](#declared-version-pins), and nothing else. |
-| `expected-update-digest` | `update` | empty | The `update-digest` of an earlier step. Needs `version-pins`. The run fails before writing anything if the updates differ. |
+| `expected-update-digest` | `update` | empty | The `update-digest` of an earlier step. Needs `version-pins`. The run fails before writing anything if the updates differ, or if the value is only spaces. An exactly empty input counts as unset, because GitHub passes an unset input that way. On the command line an empty value is refused too. |
 | `version-pins-file` | `update`, `status` | `.github/version-pins.toml` | Pin declarations, relative to the repository root. |
 | `branch-name` | `update` | generated | Branch name for the dependency-update pull request. |
 | `labels` | `update` | `dependencies` | Comma-separated labels for the dependency-update pull request. |

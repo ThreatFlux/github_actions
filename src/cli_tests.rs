@@ -607,13 +607,13 @@ fn version_pins_run_alone_and_never_with_all() {
 #[test]
 fn updates_must_match_the_expected_digest() {
     let output = tempfile::NamedTempFile::new().expect("output file");
-    let check = |digest: &str, expected: &str| {
+    let check = |digest: &str, expected: Option<&str>| {
         super::version_pins_cli::ensure_expected_updates(digest, expected, Some(output.path()))
     };
-    check("abc", "").expect("no expectation");
+    check("abc", None).expect("no expectation");
     assert_eq!(std::fs::read_to_string(output.path()).expect("read"), "update-digest=abc\n");
-    check("abc", "abc").expect("same updates");
-    check("abc", "abd").expect_err("other updates");
+    check("abc", Some("abc")).expect("same updates");
+    check("abc", Some("abd")).expect_err("other updates");
 
     // The other targets do not support the check, so they must not ignore it.
     let error = with_env(&[], || {
@@ -767,6 +767,35 @@ fn a_failed_lookup_publishes_nothing() {
 }
 
 #[test]
+fn a_blank_expected_digest_is_refused_and_an_unset_one_is_not() {
+    const INPUT: &str = "INPUT_EXPECTED-UPDATE-DIGEST";
+    let selected =
+        |extra: &[&str]| match parse(&[&["bin", "update", "--version-pins"], extra].concat())
+            .command
+        {
+            Commands::Update(args) => args.only_version_pins(),
+            _ => panic!("expected the update command"),
+        };
+    // GitHub passes an unset input as an empty variable.
+    for unset in [&[][..], &[(INPUT, "")]] {
+        with_env(unset, || assert!(selected(&[]).expect("no digest")));
+    }
+    with_env(&[(INPUT, " \t")], || selected(&[]).expect_err("blank input"));
+    with_env(&[], || {
+        for blank in [
+            &["--expected-update-digest", ""][..],
+            &["--expected-update-digest", " "],
+            &["--expected-update-digest="],
+            &["--expected-update-digest= "],
+        ] {
+            let error = selected(blank).expect_err("blank flag");
+            assert!(error.to_string().contains("digest is blank"), "{error:#}");
+        }
+        assert!(selected(&["--expected-update-digest", "abc"]).expect("digest"));
+    });
+}
+
+#[test]
 fn guarded_update_is_another_name_for_update() {
     with_env(&[], || {
         let Commands::Update(args) =
@@ -774,6 +803,6 @@ fn guarded_update_is_another_name_for_update() {
         else {
             panic!("expected the update command");
         };
-        assert_eq!(args.expected_update_digest, "abc");
+        assert_eq!(args.expected_update_digest.as_deref(), Some("abc"));
     });
 }
