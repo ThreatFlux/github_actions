@@ -73,6 +73,9 @@ impl RemoteUpdatePublisher {
         let base_commit_sha =
             self.github.branch_head_sha(&options.owner, &options.repo, &base_branch)?;
         let named_branch = options.branch_name.clone().filter(|name| !name.trim().is_empty());
+        if named_branch.as_deref() == Some(base_branch.as_str()) {
+            bail!("the update branch must differ from the base branch {base_branch}");
+        }
         // A caller that names its branch runs repeatedly, so an earlier run may
         // have left the branch and its pull request open.
         let existing_head = match &named_branch {
@@ -118,11 +121,14 @@ impl RemoteUpdatePublisher {
                     url: pull_request.url.clone(),
                 }));
             }
-            self.ensure_only_own_commits(options, &base_commit_sha, head, &branch_name)?;
             PullRequestAction::Refreshed
         } else {
             PullRequestAction::Created
         };
+
+        if let Some(head) = existing_head.as_ref().filter(|head| **head != base_commit_sha) {
+            self.ensure_only_own_commits(options, &base_commit_sha, head, &branch_name)?;
+        }
 
         // Build on the open pull request, and otherwise on the base. Every
         // branch update is a fast-forward.
@@ -193,7 +199,9 @@ impl RemoteUpdatePublisher {
     /// Refuse to replace files on a branch that someone else has edited.
     ///
     /// Updates are whole files computed from the checkout, so they would drop
-    /// edits made to the same files in the open pull request.
+    /// edits made to the same files in the open pull request. Without an open
+    /// pull request the branch restarts from the base, which would drop
+    /// everything an unrelated branch of the same name holds.
     fn ensure_only_own_commits(
         &self,
         options: &PullRequestOptions,
@@ -210,7 +218,7 @@ impl RemoteUpdatePublisher {
             .all(|commit| commit.is_merge || commit.message == options.commit_message);
         if range.truncated || !only_own {
             bail!(
-                "the open pull request on {branch} has other commits; merge or close it before the next update"
+                "branch {branch} has commits that are not updates; merge or rename it, or choose another branch name"
             );
         }
         Ok(())
@@ -583,6 +591,14 @@ mod tests {
         server: &mut Server,
         blob: &str,
     ) -> anyhow::Result<Option<super::PullRequestResult>> {
+        try_publish_to_branch(server, blob, "updates")
+    }
+
+    fn try_publish_to_branch(
+        server: &mut Server,
+        blob: &str,
+        branch: &str,
+    ) -> anyhow::Result<Option<super::PullRequestResult>> {
         let _blob = server
             .mock("POST", "/repos/acme/demo/git/blobs")
             .with_body(format!(r#"{{"sha":"{blob}"}}"#))
@@ -600,7 +616,7 @@ mod tests {
                 owner: String::from("acme"),
                 repo: String::from("demo"),
                 base_branch: None,
-                branch_name: Some(String::from("updates")),
+                branch_name: Some(String::from(branch)),
                 labels: Vec::new(),
                 title: String::from("Update"),
                 commit_message: String::from("Update"),
@@ -613,13 +629,26 @@ mod tests {
     }
 
     #[test]
-    fn publish_refuses_to_overwrite_other_commits_on_the_open_pull_request() {
-        let mut server = Server::new();
-        let existing =
-            mock_existing_branch(&mut server, OPEN_PULL_REQUEST, "fix: by hand", "[]", 0);
-        let error = try_publish_to_existing_branch(&mut server, "newblob").expect_err("refusal");
+    fn publish_refuses_a_branch_with_other_commits() {
+        for open_pull_requests in [OPEN_PULL_REQUEST, "[]"] {
+            let mut server = Server::new();
+            let existing =
+                mock_existing_branch(&mut server, open_pull_requests, "fix: by hand", "[]", 0);
+            let error =
+                try_publish_to_existing_branch(&mut server, "newblob").expect_err("refusal");
 
-        assert!(error.to_string().contains("has other commits"), "{error:#}");
+            assert!(error.to_string().contains("commits that are not updates"), "{error:#}");
+            existing.commit.assert();
+        }
+    }
+
+    #[test]
+    fn publish_refuses_the_base_branch_as_the_update_branch() {
+        let mut server = Server::new();
+        let existing = mock_existing_branch(&mut server, "[]", "Update", "[]", 0);
+        let error = try_publish_to_branch(&mut server, "newblob", "main").expect_err("refusal");
+
+        assert!(error.to_string().contains("must differ from the base branch"), "{error:#}");
         existing.commit.assert();
     }
 
