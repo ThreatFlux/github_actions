@@ -1163,7 +1163,7 @@ fn mock_reopened(server: &mut ServerGuard, reopened: bool) -> Mock {
         .create()
 }
 
-const FIND_CLOSED_RELEASE_PR: &str = "/repos/acme/demo/pulls?state=closed&head=acme%3Aautomation%2Frelease&base=main&sort=updated&direction=desc&per_page=20";
+const FIND_CLOSED_RELEASE_PR: &str = "/repos/acme/demo/pulls?state=closed&head=acme%3Aautomation%2Frelease&base=main&sort=updated&direction=desc&per_page=20&page=1";
 
 /// One closed release pull request as the list endpoint returns it.
 fn closed_pull_request_json(number: u64, body: &str, closed_at: &str) -> String {

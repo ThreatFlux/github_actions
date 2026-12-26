@@ -156,6 +156,9 @@ struct PullRequestResponse {
 
 /// How many closed release pull requests the recovery lookup compares.
 const CLOSED_PULL_REQUEST_PAGE: u32 = 20;
+/// The most pages of closed release pull requests read before giving up
+/// rather than guessing which closure came last.
+const MAX_CLOSED_PULL_REQUEST_PAGES: u32 = 10;
 
 #[derive(Debug, Deserialize)]
 struct ClosedPullRequestResponse {
@@ -166,6 +169,8 @@ struct ClosedPullRequestResponse {
     merged_at: Option<String>,
     #[serde(default)]
     closed_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -208,6 +213,16 @@ pub struct ClosedPullRequestInfo {
     pub number: u64,
     pub body: String,
     pub merged: bool,
+}
+
+impl From<ClosedPullRequestResponse> for ClosedPullRequestInfo {
+    fn from(pull_request: ClosedPullRequestResponse) -> Self {
+        Self {
+            number: pull_request.number,
+            body: pull_request.body.unwrap_or_default(),
+            merged: pull_request.merged_at.is_some(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1140,9 +1155,18 @@ impl GitHubClient {
         Ok(response.json::<ClosedAtResponse>().ok().and_then(|closed| closed.closed_at))
     }
 
-    /// The most recently opened of the closed pull requests from `head` into
-    /// `base`. Ordering by creation keeps an edit to an older proposal from
-    /// taking the place of a newer one.
+    /// The most recently closed of the closed pull requests from `head` into
+    /// `base`. The closing time, unlike the update time, moves only on a
+    /// closure, so a later edit to an older proposal cannot outrank a newer
+    /// closure.
+    ///
+    /// GitHub lists closed pull requests by update time, newest first. A
+    /// closure also updates its pull request, so a pull request updated
+    /// before the newest closure seen so far cannot have closed after it.
+    /// Pages are read until that holds for the rest of the list, so edits to
+    /// many older proposals cannot push the newest closure out of view. A
+    /// list longer than this reads is reported as an error rather than
+    /// guessed at.
     pub fn find_latest_closed_pull_request(
         &self,
         owner: &str,
@@ -1152,29 +1176,42 @@ impl GitHubClient {
     ) -> Result<Option<ClosedPullRequestInfo>> {
         let encoded_head = urlencoding::encode(&format!("{owner}:{head}")).into_owned();
         let encoded_base = urlencoding::encode(base).into_owned();
-        let response = self.send_with_retry(
-            || self.get(&format!(
-                "/repos/{owner}/{repository}/pulls?state=closed&head={encoded_head}&base={encoded_base}&sort=updated&direction=desc&per_page={CLOSED_PULL_REQUEST_PAGE}"
-            )),
-            || format!("find closed release pull request for {owner}/{repository}"),
-        )?;
-        let pull_requests =
-            response.json::<Vec<ClosedPullRequestResponse>>().with_context(|| {
-                format!("failed to decode closed pull request list for {owner}/{repository}")
-            })?;
-        // The pull request closed last decides. Its closure also updated it,
-        // so it is on this page unless that many others changed since. The
-        // closing time, unlike the update time, moves only on a closure, so
-        // a later edit to an older proposal cannot outrank a newer closure.
-        // RFC 3339 timestamps in UTC order correctly as strings.
-        Ok(pull_requests
-            .into_iter()
-            .max_by(|left, right| left.closed_at.cmp(&right.closed_at))
-            .map(|pull_request| ClosedPullRequestInfo {
-                number: pull_request.number,
-                body: pull_request.body.unwrap_or_default(),
-                merged: pull_request.merged_at.is_some(),
-            }))
+        let mut latest: Option<ClosedPullRequestResponse> = None;
+        for page in 1..=MAX_CLOSED_PULL_REQUEST_PAGES {
+            let response = self.send_with_retry(
+                || self.get(&format!(
+                    "/repos/{owner}/{repository}/pulls?state=closed&head={encoded_head}&base={encoded_base}&sort=updated&direction=desc&per_page={CLOSED_PULL_REQUEST_PAGE}&page={page}"
+                )),
+                || format!("find closed release pull request for {owner}/{repository}"),
+            )?;
+            let pull_requests =
+                response.json::<Vec<ClosedPullRequestResponse>>().with_context(|| {
+                    format!("failed to decode closed pull request list for {owner}/{repository}")
+                })?;
+            let full_page = pull_requests.len() >= CLOSED_PULL_REQUEST_PAGE as usize;
+            let oldest_update = pull_requests.last().and_then(|pull| pull.updated_at.clone());
+            for pull_request in pull_requests {
+                // RFC 3339 timestamps in UTC order correctly as strings.
+                if latest.as_ref().is_none_or(|current| pull_request.closed_at > current.closed_at)
+                {
+                    latest = Some(pull_request);
+                }
+            }
+            if !full_page {
+                return Ok(latest.map(ClosedPullRequestInfo::from));
+            }
+            let newest_closure = latest.as_ref().and_then(|current| current.closed_at.as_deref());
+            if let (Some(oldest_update), Some(newest_closure)) =
+                (oldest_update.as_deref(), newest_closure)
+                && oldest_update < newest_closure
+            {
+                return Ok(latest.map(ClosedPullRequestInfo::from));
+            }
+        }
+        bail!(
+            "{owner}/{repository} has more than {} closed release pull requests updated since the newest closure; refusing to guess which closure came last",
+            MAX_CLOSED_PULL_REQUEST_PAGES * CLOSED_PULL_REQUEST_PAGE
+        )
     }
 
     /// The accounts that opened a pull request and that made its latest
@@ -2024,6 +2061,104 @@ mod tests {
             .expect("fast-forward ref");
 
         assert!(advanced);
+    }
+
+    const CLOSED_RELEASE_PULLS: &str = "/repos/acme/demo/pulls?state=closed&head=acme%3Aautomation%2Frelease&base=main&sort=updated&direction=desc&per_page=20";
+
+    fn closed_pull_json(number: u64, closed_at: &str, updated_at: &str) -> String {
+        format!(
+            r#"{{"number":{number},"body":"pull {number}","merged_at":null,"closed_at":"{closed_at}","updated_at":"{updated_at}"}}"#
+        )
+    }
+
+    #[test]
+    fn a_newer_closure_on_the_second_page_is_found() {
+        let mut server = Server::new();
+        // Twenty older proposals edited after the newest closure fill the
+        // first page and push that closure onto the second.
+        let edited: Vec<String> = (100..120)
+            .map(|number| closed_pull_json(number, "2026-01-01T08:00:00Z", "2026-01-01T11:00:00Z"))
+            .collect();
+        let _first = server
+            .mock("GET", format!("{CLOSED_RELEASE_PULLS}&page=1").as_str())
+            .expect(1)
+            .with_status(200)
+            .with_body(format!("[{}]", edited.join(",")))
+            .create();
+        let _second = server
+            .mock("GET", format!("{CLOSED_RELEASE_PULLS}&page=2").as_str())
+            .expect(1)
+            .with_status(200)
+            .with_body(format!(
+                "[{},{}]",
+                closed_pull_json(7, "2026-01-01T10:00:00Z", "2026-01-01T10:00:00Z"),
+                closed_pull_json(6, "2026-01-01T09:00:00Z", "2026-01-01T09:30:00Z")
+            ))
+            .create();
+
+        let client = GitHubClient::new(server.url(), Some(String::from("ghp_testtoken")))
+            .expect("github client");
+        let latest = client
+            .find_latest_closed_pull_request("acme", "demo", "automation/release", "main")
+            .expect("find closed pull request")
+            .expect("a closed pull request");
+
+        assert_eq!(latest.number, 7);
+        assert_eq!(latest.body, "pull 7");
+    }
+
+    #[test]
+    fn paging_stops_once_older_updates_cannot_hold_a_newer_closure() {
+        let mut server = Server::new();
+        let mut page: Vec<String> =
+            vec![closed_pull_json(42, "2026-01-01T12:00:00Z", "2026-01-01T12:00:00Z")];
+        page.extend((100..119).map(|number| {
+            closed_pull_json(number, "2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z")
+        }));
+        let _first = server
+            .mock("GET", format!("{CLOSED_RELEASE_PULLS}&page=1").as_str())
+            .expect(1)
+            .with_status(200)
+            .with_body(format!("[{}]", page.join(",")))
+            .create();
+        let second = server
+            .mock("GET", format!("{CLOSED_RELEASE_PULLS}&page=2").as_str())
+            .expect(0)
+            .with_status(200)
+            .with_body("[]")
+            .create();
+
+        let client = GitHubClient::new(server.url(), Some(String::from("ghp_testtoken")))
+            .expect("github client");
+        let latest = client
+            .find_latest_closed_pull_request("acme", "demo", "automation/release", "main")
+            .expect("find closed pull request")
+            .expect("a closed pull request");
+
+        assert_eq!(latest.number, 42);
+        second.assert();
+    }
+
+    #[test]
+    fn too_many_pages_of_edited_proposals_is_an_error() {
+        let mut server = Server::new();
+        let edited: Vec<String> = (100..120)
+            .map(|number| closed_pull_json(number, "2026-01-01T08:00:00Z", "2026-01-01T11:00:00Z"))
+            .collect();
+        let _pages = server
+            .mock("GET", Matcher::Regex(r"^/repos/acme/demo/pulls\?state=closed".into()))
+            .expect(10)
+            .with_status(200)
+            .with_body(format!("[{}]", edited.join(",")))
+            .create();
+
+        let client = GitHubClient::new(server.url(), Some(String::from("ghp_testtoken")))
+            .expect("github client");
+        let error = client
+            .find_latest_closed_pull_request("acme", "demo", "automation/release", "main")
+            .expect_err("too many pages");
+
+        assert!(error.to_string().contains("refusing to guess"), "{error}");
     }
 
     #[test]
