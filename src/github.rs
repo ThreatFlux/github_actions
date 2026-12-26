@@ -183,6 +183,11 @@ struct IssueActorResponse {
     login: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct IssueEventResponse {
+    event: String,
+}
+
 /// Who opened a pull request and who closed it last.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub struct PullRequestActors {
@@ -353,6 +358,12 @@ struct UpdatePullRequestRequest<'a> {
 #[derive(Debug, Serialize)]
 struct PullRequestStateWithBodyRequest<'a> {
     state: &'a str,
+    body: &'a str,
+}
+
+/// Changes only a pull request's body and leaves its state as it is.
+#[derive(Debug, Serialize)]
+struct PullRequestBodyRequest<'a> {
     body: &'a str,
 }
 
@@ -1176,6 +1187,58 @@ impl GitHubClient {
             closer: issue.closed_by.map(|actor| actor.login),
             closed_at: issue.closed_at,
         })
+    }
+
+    /// Replaces a pull request's body without touching its state, so a pull
+    /// request someone reopened meanwhile stays open.
+    pub fn update_pull_request_body(
+        &self,
+        owner: &str,
+        repository: &str,
+        number: u64,
+        body: &str,
+    ) -> Result<()> {
+        self.patch_json(
+            &format!("/repos/{owner}/{repository}/pulls/{number}"),
+            &PullRequestBodyRequest { body },
+            || format!("update the body of pull request {number} for {owner}/{repository}"),
+        )?;
+        Ok(())
+    }
+
+    /// Whether pull request `number` was ever reopened, from its issue
+    /// events. A pull request with more events than this reads is reported as
+    /// an error rather than guessed at.
+    pub fn pull_request_was_reopened(
+        &self,
+        owner: &str,
+        repository: &str,
+        number: u64,
+    ) -> Result<bool> {
+        const MAX_EVENT_PAGES: u32 = 10;
+        for page in 1..=MAX_EVENT_PAGES {
+            let response = self.get_with_retry(
+                &format!(
+                    "/repos/{owner}/{repository}/issues/{number}/events?per_page=100&page={page}"
+                ),
+                || format!("read the events of pull request {number} for {owner}/{repository}"),
+            )?;
+            let events = response.json::<Vec<IssueEventResponse>>().with_context(|| {
+                format!(
+                    "failed to decode the events of pull request {number} for {owner}/{repository}"
+                )
+            })?;
+            if events.iter().any(|event| event.event == "reopened") {
+                return Ok(true);
+            }
+            if events.len() < 100 {
+                return Ok(false);
+            }
+        }
+        anyhow::bail!(
+            "pull request {number} for {owner}/{repository} has more than {} events; cannot tell whether it was reopened",
+            MAX_EVENT_PAGES * 100
+        )
     }
 
     /// Reopens a pull request and replaces its body in the same request.

@@ -501,20 +501,32 @@ impl ReleasePublisher {
         // before any run rewrites its body. That closure discards the version
         // even though the marker is still there. The replacing run names the
         // account that closed the proposal and when, so any later closure,
-        // even by the same account, no longer matches. A marker without that
-        // stamp, from a run that stopped right after the close, falls back to
-        // the account that opened the pull request.
+        // even by the same account, no longer matches.
         let actors =
             self.github.pull_request_actors(&options.owner, &options.repo, closed.number)?;
         let Some(latest_closer) = actors.closer.as_deref() else {
             return Ok(false);
         };
-        let matches = match replacement.closure {
-            Some(closure) => {
-                closure.closer == latest_closer
-                    && actors.closed_at.as_deref() == Some(closure.closed_at)
+        let matches = if let Some(closure) = replacement.closure {
+            closure.closer == latest_closer
+                && actors.closed_at.as_deref() == Some(closure.closed_at)
+        } else {
+            // The run that wrote this marker stopped, or has not yet got,
+            // to stamping it. The marker went on in the same request as the
+            // close, so a proposal that was never reopened has had only that
+            // closure, whichever account made it. Once reopened, the latest
+            // closure may be a person's, so stop rather than guess.
+            if self.github.pull_request_was_reopened(
+                &options.owner,
+                &options.repo,
+                closed.number,
+            )? {
+                bail!(
+                    "release pull request #{} carries an unstamped replacement marker but was reopened since, so it is unclear whether its last closure was the replacement's; delete the marker line from its body to drop its version, or reopen it to keep its version",
+                    closed.number
+                );
             }
-            None => actors.author.as_deref() == Some(latest_closer),
+            true
         };
         if !matches {
             return Ok(false);
@@ -1000,7 +1012,8 @@ impl ReleasePublisher {
     /// Names the account that just closed a stale proposal, and when, in its
     /// marker, so a later run can tell that closure from any later one made
     /// by hand, even after the repository switches release tokens. This is best effort: if it
-    /// fails, the marker without a name still works for the same token.
+    /// fails, the unstamped marker still keeps the version while the proposal
+    /// has never been reopened.
     fn stamp_replacement_closer(
         &self,
         owner: &str,
@@ -1023,8 +1036,9 @@ impl ReleasePublisher {
         };
         let closure = ReplacementClosure { closer: &closer, closed_at: &closed_at };
         let stamped = format!("{unstamped}{}", replacement_marker_by(commit_sha, closure));
-        // The pull request stays closed whether or not the stamp lands.
-        self.github.close_pull_request_with_body(owner, repo, number, &stamped).ok();
+        // Only the body changes: someone may have reopened the proposal since
+        // the closure was read, and the stamp must not close it again.
+        self.github.update_pull_request_body(owner, repo, number, &stamped).ok();
     }
 
     fn build_commit(&self, options: &ReleaseOptions, prepared: &PreparedRelease) -> Result<String> {

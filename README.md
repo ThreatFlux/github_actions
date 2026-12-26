@@ -424,7 +424,10 @@ that is still pending, so a run that starts before the replacement opens, or
 after it failed to open, keeps the version proposed there. The marker also
 names the account that closed it and when, and counts only while that closure
 is still the latest. A release pull request closed by hand, including one reopened
-and closed again after a replacement marked it, has its version dropped.
+and closed again after a replacement marked it, has its version dropped. A marker
+that the replacing run has not named yet counts while the pull request has never
+been reopened; once it has been, the run stops and asks for the marker to be
+removed or the pull request reopened.
 
 After the proposal merges, the next run checks its manifest version against
 the commits since the latest release tag. If that version covers the range,
