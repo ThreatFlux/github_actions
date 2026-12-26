@@ -20,7 +20,8 @@ versions, so a repeated run finds the open pull request and leaves it (and its
 approvals) alone. When the targets change, or main has moved into a conflict,
 it opens a new pull request on current main and closes the one it replaces.
 When a person closes one, the versions it proposed are not proposed again; the
-next version of each crate is. It writes nothing when main moved or a chain pull
+next version of each crate is. An update that would bring a closed version back
+through its own dependencies is held as well. It writes nothing when main moved or a chain pull
 request was opened or closed after the plan was made: the next run decides afresh.
 """
 
@@ -41,7 +42,7 @@ import ssl
 import subprocess  # nosec B404
 import tomllib
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from operator import itemgetter
 from pathlib import Path
@@ -91,6 +92,8 @@ class Plan:
     reasons: tuple[str, ...]
     # The chain pull requests that were open when the plan was made.
     open_pulls: tuple[int, ...] = ()
+    # Each ``crate@version`` a person closed. It must not come back through Cargo's resolution.
+    refused: tuple[str, ...] = ()
 
 
 def stable(text: str) -> Version | None:
@@ -199,11 +202,22 @@ def hours_since(moment: str, now: datetime) -> float:
     return (now - datetime.fromisoformat(moment.replace("Z", "+00:00"))).total_seconds() / 3600
 
 
+def open_or_closed(repository: str, state: str, github: Fetch) -> list[dict]:
+    """Return every pull request into main in this state, most recently updated first."""
+    # Read every page: an old one counts as much as a new one.
+    found: list[dict] = []
+    for number in itertools.count(1):
+        page = github(f"/repos/{repository}/pulls?state={state}&base=main&sort=updated&direction=desc"
+                      f"&per_page={PAGE_SIZE}&page={number}")
+        found += page
+        if len(page) < PAGE_SIZE:
+            return found
+
+
 def release_in_progress(owner: str, repository: str, live: dict[str, Version], github: Fetch) -> str:
     """Say which release of an upstream is proposed or merged but not yet live."""
     where = f"/repos/{owner}/{repository}"
-    pulls = github(f"{where}/pulls?state=open&base=main&per_page=100")
-    for pull in pulls:
+    for pull in open_or_closed(f"{owner}/{repository}", "open", github):
         head = pull["head"]
         if head["ref"].startswith("automation/release") and (head["repo"] or {}).get("full_name") == f"{owner}/{repository}":
             return f"{repository} has release pull request #{pull['number']} open"
@@ -223,15 +237,7 @@ def release_in_progress(owner: str, repository: str, live: dict[str, Version], g
 
 def chain_pulls(repository: str, state: str, github: Fetch) -> list[dict]:
     """Return this repository's own chain pull requests, most recently updated first."""
-    # Read every page: a pull request someone closed long ago still counts.
-    found: list[dict] = []
-    for number in itertools.count(1):
-        page = github(f"/repos/{repository}/pulls?state={state}&base=main&sort=updated&direction=desc"
-                      f"&per_page={PAGE_SIZE}&page={number}")
-        found += page
-        if len(page) < PAGE_SIZE:
-            break
-    return [pull for pull in found if pull["head"]["ref"].startswith(BRANCH_PREFIX)
+    return [pull for pull in open_or_closed(repository, state, github) if pull["head"]["ref"].startswith(BRANCH_PREFIX)
             and (pull["head"]["repo"] or {}).get("full_name") == repository]
 
 
@@ -243,6 +249,12 @@ def refused_versions(repository: str, github: Fetch) -> set[str]:
         if not pull.get("merged_at") and REPLACED not in body and (match := TARGETS.search(body)):
             refused.update(match[1].split())
     return refused
+
+
+def registry_versions(root: Path) -> set[str]:
+    """Return each ``crate@version`` that Cargo.lock takes from a registry."""
+    packages = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]
+    return {f"{package['name']}@{package['version']}" for package in packages if "source" in package}
 
 
 def locked_version(root: Path, crate: str, manifest: dict) -> str:
@@ -300,7 +312,8 @@ def make_plan(
     waited = max(hours_since(update.published_at, now) for update in updates)
     if busy and waited < max_wait_hours:
         return Plan("wait", tuple(updates), (*busy, f"waited {waited:.0f} of at most {max_wait_hours:.0f} hours"), opened)
-    return Plan("propose", tuple(updates), (*skipped, *(f"not waiting any longer: {reason}" for reason in busy)), opened)
+    return Plan("propose", tuple(updates), (*skipped, *(f"not waiting any longer: {reason}" for reason in busy)), opened,
+                tuple(sorted(refused)))
 
 
 def apply(root: Path, plan: Plan) -> None:
@@ -329,6 +342,33 @@ def apply(root: Path, plan: Plan) -> None:
     missing = [update.crate for update in plan.updates if locked_version(root, update.crate, parsed) != update.target]
     if missing:
         raise ChainError(f"Cargo.lock did not move to the planned version of {', '.join(missing)}")
+
+
+def apply_accepted(root: Path, plan: Plan) -> Plan:
+    """Apply the plan without any update that brings back a version a person closed.
+
+    An update can require a closed version of another crate. Cargo then selects
+    it although it was never planned, so compare the whole resolved lockfile.
+    """
+    original = {name: (root / name).read_bytes() for name in FILES}
+    before = registry_versions(root)
+
+    def returned(updates: tuple[Update, ...]) -> list[str]:
+        for name, content in original.items():
+            (root / name).write_bytes(content)
+        apply(root, replace(plan, updates=updates))
+        return sorted((registry_versions(root) - before) & set(plan.refused))
+
+    if not returned(plan.updates):
+        return plan
+    # Hold only the updates that cause it; the others need not wait for them.
+    causes = {update: found for update in plan.updates if (found := returned((update,)))}
+    kept = tuple(update for update in plan.updates if update not in causes)
+    if found := returned(kept):
+        raise ChainError(f"these updates together bring back {', '.join(found)}, which was proposed and closed")
+    held = (f"{update.crate} {update.target} needs {', '.join(found)}, which was proposed and closed"
+            for update, found in causes.items())
+    return replace(plan, action="propose" if kept else "wait", updates=kept, reasons=(*plan.reasons, *held))
 
 
 def branch_for(plan: Plan) -> str:
@@ -458,7 +498,7 @@ def load_plan(path: Path) -> Plan:
     """Read the plan an earlier step wrote."""
     data = json.loads(path.read_text(encoding="utf-8"))
     return Plan(data["action"], tuple(Update(**update) for update in data["updates"]), tuple(data["reasons"]),
-                tuple(data["open_pulls"]))
+                tuple(data["open_pulls"]), tuple(data["refused"]))
 
 
 def main() -> int:
@@ -484,11 +524,11 @@ def main() -> int:
         index=Client("index.crates.io").json_lines, github=api.json, now=datetime.now(UTC),
         max_wait_hours=arguments.max_wait_hours,
     )
+    if plan.action == "propose":
+        plan = apply_accepted(arguments.root, plan)
     print(f"{plan.action}:")
     for line in (*(f"{update.crate} {update.current} -> {update.target}" for update in plan.updates), *plan.reasons):
         print(f"  {line}")
-    if plan.action == "propose":
-        apply(arguments.root, plan)
     arguments.plan_file.write_text(json.dumps(asdict(plan)), encoding="utf-8")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as handle:

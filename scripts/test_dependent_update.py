@@ -54,11 +54,10 @@ class PlanTests(unittest.TestCase):
 
     def github(self, route):
         repository = route.split("/")[3]
-        if repository == "app":
-            page = int(route.rsplit("&page=", 1)[1])
-            return self.own["open" if "state=open" in route else "closed"][(page - 1) * 100 : page * 100]
         if "/pulls?" in route:
-            return self.pulls[repository]
+            listed = self.own["open" if "state=open" in route else "closed"] if repository == "app" else self.pulls[repository]
+            page = int(route.partition("&page=")[2] or 1)
+            return listed[(page - 1) * 100 : page * 100]
         section = "workspace.package" if repository == "base-two" else "package"
         return {"content": base64.b64encode(f'[{section}]\nversion = "{self.main[repository]}"\n'.encode()).decode()}
 
@@ -90,6 +89,15 @@ class PlanTests(unittest.TestCase):
         for ref in ("automation/release", "automation/release/auto"):
             self.open_release("base-two", ref=ref)
             self.assertEqual(self.plan().action, "wait")
+
+    def test_a_release_older_than_the_first_page_still_holds_the_update(self):
+        self.index["base-one"].append(release("0.4.2"))
+        other = {"number": 1, "head": {"ref": "dependabot/x", "repo": {"full_name": "ThreatFlux/base-two"}}}
+        for newer in (99, 100, 250):
+            with self.subTest(newer=newer):
+                self.open_release("base-two")
+                self.pulls["base-two"] = [other] * newer + self.pulls["base-two"]
+                self.assertEqual(self.plan().action, "wait")
 
     def test_a_merged_release_that_is_not_published_yet_holds_the_update(self):
         self.index["base-one"].append(release("0.4.2"))
@@ -214,6 +222,44 @@ class PlanTests(unittest.TestCase):
 
         with mock.patch.object(chain.subprocess, "run", side_effect=cargo):
             chain.apply(self.root, plan)
+
+    def resolver(self, needs):
+        """Fake Cargo: an exact update also moves what the new version needs."""
+        def cargo(arguments, check):
+            lock = self.root / "Cargo.lock"
+            crate, target = arguments[5].split("@")[0], arguments[7]
+            for name, version in ((crate, target), *needs.get(crate, ())):
+                head, _, tail = lock.read_text().partition(f'name = "{name}"\nversion = "')
+                lock.write_text(f'{head}name = "{name}"\nversion = "{version}{tail[tail.index(chr(34)):]}')
+        return mock.patch.object(chain.subprocess, "run", side_effect=cargo)
+
+    def test_a_closed_version_cannot_return_through_another_update(self):
+        self.index["base-one"].append(release("0.4.2"))
+        self.index["base-two"].append(release("1.0.1"))
+        self.close_by_hand("base-one@0.4.2")
+        with self.resolver({"base-two": [("base-one", "0.4.2")]}):
+            plan = chain.apply_accepted(self.root, self.plan())
+        self.assertEqual((plan.action, plan.updates), ("wait", ()))
+        self.assertIn("base-two 1.0.1 needs base-one@0.4.2, which was proposed and closed", plan.reasons)
+        self.assertEqual(((self.root / "Cargo.toml").read_text(), (self.root / "Cargo.lock").read_text()), (MANIFEST, LOCK))
+
+    def test_an_update_that_needs_a_closed_version_does_not_hold_the_others(self):
+        self.index["base-one"].append(release("0.4.2"))
+        self.index["base-two"].append(release("1.0.1"))
+        self.close_by_hand("helper@0.1.1")
+        (self.root / "Cargo.lock").write_text(LOCK + LOCK.split("\n\n")[2].replace("base-two", "helper").replace("1.0.0", "0.1.0"))
+        with self.resolver({"base-two": [("helper", "0.1.1")]}):
+            plan = chain.apply_accepted(self.root, self.plan())
+        self.assertEqual((plan.action, [update.crate for update in plan.updates]), ("propose", ["base-one"]))
+        self.assertEqual(chain.registry_versions(self.root), {"base-one@0.4.2", "base-two@1.0.0", "helper@0.1.0"})
+
+    def test_a_closed_version_that_main_already_has_holds_nothing(self):
+        self.index["base-two"].append(release("1.0.1"))
+        self.close_by_hand("base-one@0.4.1")
+        with self.resolver({}):
+            plan = self.plan()
+            self.assertEqual(chain.apply_accepted(self.root, plan), plan)
+        self.assertEqual([update.crate for update in plan.updates], ["base-two"])
 
     def test_a_lockfile_that_did_not_move_is_an_error(self):
         self.index["base-one"].append(release("0.4.2"))

@@ -24,5 +24,6 @@ Security updates do not follow these days: Dependabot opens them when an advisor
 Crate Chain workflow by hand with a wait of 0.
 
 Closing a chain pull request without merging it skips the versions it proposed. The next version of each crate is proposed again.
+An update that needs a skipped version is held until a version you have not skipped can be used. The other updates go ahead without it.
 
 When a repository starts to use another ThreatFlux crate, add that crate to its `upstreams` list and to the table above.
