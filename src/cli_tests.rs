@@ -725,17 +725,7 @@ source = { type = "crates-io", crate = "left" }
     assert_eq!(std::fs::read_to_string(&manifest).expect("read"), before);
 }
 
-/// Run a named update pull request job for two pins at 1.0.0, with the given
-/// upstream releases. `open` lists the open pull requests of the branch, or is
-/// `None` when the branch does not exist. The job must not write anything.
-#[allow(clippy::significant_drop_tightening)]
-fn run_named_update(demo: &str, other: &str, open: Option<&str>) -> Result<(), String> {
-    let dir = tempfile::tempdir().expect("tempdir");
-    std::fs::write(dir.path().join("tools.env"), "DEMO_VERSION=1.0.0\nOTHER_VERSION=1.0.0\n")
-        .expect("tools");
-    std::fs::write(
-        dir.path().join("pins.toml"),
-        r#"schema = 1
+const TWO_PINS: &str = r#"schema = 1
 [[pin]]
 name = "demo"
 file = "tools.env"
@@ -746,9 +736,17 @@ name = "other"
 file = "tools.env"
 key = "OTHER_VERSION"
 source = { type = "github-releases", repository = "acme/other" }
-"#,
-    )
-    .expect("pins");
+"#;
+
+/// Run a named update pull request job for two pins at 1.0.0, with the given
+/// upstream releases. `open` lists the open pull requests of the branch, or is
+/// `None` when the branch does not exist. The job must not write anything.
+#[allow(clippy::significant_drop_tightening)]
+fn run_named_update(demo: &str, other: &str, open: Option<&str>) -> Result<(), String> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("tools.env"), "DEMO_VERSION=1.0.0\nOTHER_VERSION=1.0.0\n")
+        .expect("tools");
+    std::fs::write(dir.path().join("pins.toml"), TWO_PINS).expect("pins");
     let mut server = mockito::Server::new();
     let _mocks = [
         ("/repos/acme/tool/releases", demo),

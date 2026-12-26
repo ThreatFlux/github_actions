@@ -262,24 +262,14 @@ fn vanished_package_is_a_problem_even_when_the_version_is_latest() {
     );
 }
 
-#[test]
-fn a_pin_in_a_cargo_manifest_refreshes_the_lockfile() {
-    let fixture = Fixture::new(
-        r#"
-[[pin]]
-name = "dependency"
-file = "Cargo.toml"
-pattern = 'left = "=(?P<version>[^"]+)"'
-source = { type = "github-releases", repository = "acme/demo" }
-"#,
-    )
-    .releases(RELEASES);
+/// A crate that depends on `left` 1.2.0, and a local registry copy with a newer
+/// version, so that cargo needs no network.
+fn write_locked_crate(root: &std::path::Path) {
     let write = |path: &str, content: &str| {
-        let path = fixture.dir.path().join(path);
+        let path = root.join(path);
         fs::create_dir_all(path.parent().expect("directory")).expect("directory");
         fs::write(path, content).expect("file");
     };
-    // A local registry copy, so that cargo needs no network.
     write(
         ".cargo/config.toml",
         "[source.crates-io]\nreplace-with = \"local\"\n[source.local]\ndirectory = \"vendor\"\n",
@@ -303,6 +293,21 @@ source = { type = "github-releases", repository = "acme/demo" }
             "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"left\",\n]\n\n[[package]]\nname = \"left\"\nversion = \"1.2.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{checksum}\"\n"
         ),
     );
+}
+
+#[test]
+fn a_pin_in_a_cargo_manifest_refreshes_the_lockfile() {
+    let fixture = Fixture::new(
+        r#"
+[[pin]]
+name = "dependency"
+file = "Cargo.toml"
+pattern = 'left = "=(?P<version>[0-9.]+)"'
+source = { type = "github-releases", repository = "acme/demo" }
+"#,
+    )
+    .releases(RELEASES);
+    write_locked_crate(fixture.dir.path());
     let read = |path: &str| fs::read_to_string(fixture.dir.path().join(path)).expect("read");
 
     fixture.run(UpdateMode::DryRun);
