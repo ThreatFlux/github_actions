@@ -313,7 +313,7 @@ mod tests {
     use mockito::{Matcher, Server};
     use tempfile::tempdir;
 
-    use super::{PullRequestOptions, RemoteUpdatePublisher, relative_repository_path};
+    use super::{PullRequestOptions, RemoteUpdatePublisher};
     use crate::{
         github::GitHubClient,
         model::{FileUpdate, UpdateChange, UpdateChangeKind},
@@ -646,7 +646,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_backslash_in_a_file_name_is_not_a_separator() {
-        let path = |file: &str| relative_repository_path("/work".as_ref(), file.as_ref());
+        let path = |file: &str| super::relative_repository_path("/work".as_ref(), file.as_ref());
         assert_eq!(path("/work/tools/pins.env").expect("path"), "tools/pins.env");
         assert_eq!(path("/work/tools\\pins.env").expect("path"), "tools\\pins.env");
         path("/work").expect_err("the root is not a file");
