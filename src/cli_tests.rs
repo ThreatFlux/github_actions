@@ -22,10 +22,14 @@ mod draft_release;
 /// Runs the real startup pipeline: normalize the environment and command line,
 /// then parse.
 fn parse(args: &[&str]) -> Cli {
+    try_parse(args).unwrap_or_else(|error| error.exit())
+}
+
+fn try_parse(args: &[&str]) -> Result<Cli, clap::Error> {
     // SAFETY: callers run inside `with_env`, which holds the environment lock,
     // so no other test thread reads or writes the environment concurrently.
     let args = unsafe { input_env::normalize_inputs(args.iter().copied().map(OsString::from)) };
-    Cli::parse_from(args)
+    Cli::try_parse_from(args)
 }
 
 fn repo_args(cli: Cli) -> RepoArgs {
@@ -795,15 +799,11 @@ fn a_blank_expected_digest_is_refused_and_an_unset_one_is_not() {
     });
 }
 
-/// Start the program like `main` does. Every case fails while it reads its input.
+/// Parse and run like `main` does. Every case fails while it reads its input.
 fn refused(environment: &[(&str, &str)], args: &[&str], expected: &str) {
-    let error = with_env(environment, || {
-        // SAFETY: `with_env` holds the environment lock.
-        let args = unsafe { input_env::normalize_inputs(args.iter().map(OsString::from)) };
-        match Cli::try_parse_from(&args) {
-            Ok(_) => super::run(args).expect_err(expected).to_string(),
-            Err(error) => error.to_string(),
-        }
+    let error = with_env(environment, || match try_parse(args) {
+        Ok(cli) => super::execute(cli).expect_err(expected).to_string(),
+        Err(error) => error.to_string(),
     });
     assert!(error.contains(expected), "{environment:?} {args:?}: {error}");
 }

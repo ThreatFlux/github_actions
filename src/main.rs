@@ -283,8 +283,10 @@ fn refuse_unused_inputs(command: &Commands) -> Result<()> {
 }
 
 fn run(args: Vec<OsString>) -> Result<()> {
-    let cli = Cli::parse_from(args);
+    execute(Cli::parse_from(args))
+}
 
+fn execute(cli: Cli) -> Result<()> {
     refuse_unused_inputs(&cli.command)?;
 
     match cli.command {
