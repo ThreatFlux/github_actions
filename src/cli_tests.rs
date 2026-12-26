@@ -725,9 +725,10 @@ source = { type = "crates-io", crate = "left" }
     assert_eq!(std::fs::read_to_string(&manifest).expect("read"), before);
 }
 
-#[test]
+/// Run a named update pull request job for one pin at 1.0.0, with the given
+/// upstream releases and open pull requests. It must not write anything.
 #[allow(clippy::significant_drop_tightening)]
-fn a_proposal_left_open_after_its_update_was_withdrawn_is_flagged() {
+fn run_named_update(releases: &str, open: &str) -> Result<(), String> {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("tools.env"), "DEMO_VERSION=1.0.0\n").expect("tools");
     std::fs::write(
@@ -741,54 +742,42 @@ source = { type = "github-releases", repository = "acme/tool" }
 "#,
     )
     .expect("pins");
+    let mut server = mockito::Server::new();
+    let _mocks = [
+        ("/repos/acme/tool/releases", releases),
+        ("/repos/acme/demo", r#"{"default_branch":"main"}"#),
+        ("/repos/acme/demo/git/ref/heads/main", r#"{"object":{"sha":"base"}}"#),
+        ("/repos/acme/demo/pulls", open),
+    ]
+    .map(|(path, body)| {
+        server.mock("GET", path).match_query(mockito::Matcher::Any).with_body(body).create()
+    });
+    let writes = ["PATCH", "POST"]
+        .map(|method| server.mock(method, mockito::Matcher::Any).expect(0).create());
+    let root = dir.path().to_str().expect("path");
+    let command = format!(
+        "bin update --version-pins --version-pins-file pins.toml --create-pr --owner acme --repo-name demo --branch-name updates --token ghs_testtoken --repo {root}"
+    );
+    let result = with_env(&[], || {
+        let Commands::Update(args) = parse(&command.split(' ').collect::<Vec<_>>()).command else {
+            panic!("expected the update command");
+        };
+        super::run_update(args, Some(server.url()), None)
+    });
+    writes.iter().for_each(mockito::Mock::assert);
+    result.map_err(|error| format!("{error:#}"))
+}
+
+#[test]
+fn a_proposal_left_open_after_its_update_was_withdrawn_is_flagged() {
     let ours = r#"[{"number":7,"html_url":"https://example.test/7","body":"<!-- github-actions-maintainer-commits: a=b -->"}]"#;
     // 1.1.0 was proposed and then withdrawn, so 1.0.0 is the latest again.
     let current = r#"[{"tag_name":"v1.0.0","draft":false,"prerelease":false}]"#;
-    let run = |releases: &str, open: &str| {
-        let mut server = mockito::Server::new();
-        let _mocks = [
-            ("/repos/acme/tool/releases", releases),
-            ("/repos/acme/demo", r#"{"default_branch":"main"}"#),
-            ("/repos/acme/demo/git/ref/heads/main", r#"{"object":{"sha":"base"}}"#),
-            ("/repos/acme/demo/pulls", open),
-        ]
-        .map(|(path, body)| {
-            server.mock("GET", path).match_query(mockito::Matcher::Any).with_body(body).create()
-        });
-        let writes = server.mock("PATCH", mockito::Matcher::Any).expect(0).create();
-        let root = dir.path().to_str().expect("path");
-        let arguments = [
-            "bin",
-            "update",
-            "--version-pins",
-            "--version-pins-file",
-            "pins.toml",
-            "--repo",
-            root,
-            "--create-pr",
-            "--owner",
-            "acme",
-            "--repo-name",
-            "demo",
-            "--branch-name",
-            "updates",
-            "--token",
-            "ghs_testtoken",
-        ];
-        let result = with_env(&[], || {
-            let Commands::Update(args) = parse(&arguments).command else {
-                panic!("expected the update command");
-            };
-            super::run_update(args, Some(server.url()), None)
-        });
-        writes.assert();
-        result.map_err(|error| format!("{error:#}"))
-    };
 
-    let flagged = run(current, ours).expect_err("open proposal");
+    let flagged = run_named_update(current, ours).expect_err("open proposal");
     assert!(flagged.contains("https://example.test/7 is still open"), "{flagged}");
-    run(current, "[]").expect("no open proposal");
+    run_named_update(current, "[]").expect("no open proposal");
     // A failed lookup is reported as such and says nothing about the proposal.
-    let failed = run("[]", ours).expect_err("failed lookup");
+    let failed = run_named_update("[]", ours).expect_err("failed lookup");
     assert!(failed.contains("lookup failed") && !failed.contains("still open"), "{failed}");
 }
