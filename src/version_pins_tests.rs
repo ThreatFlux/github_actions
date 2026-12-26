@@ -263,6 +263,21 @@ fn vanished_package_is_a_problem_even_when_the_version_is_latest() {
 }
 
 #[test]
+fn a_package_that_no_index_lists_is_a_problem() {
+    let pins = demo_pin(APT).replace("package = \"demo\"", "package = \"absent\"");
+    let fixture = Fixture::new(&pins)
+        .releases(r#"[{"tag_name":"v1.2.0","draft":false,"prerelease":false}]"#)
+        .apt("amd64", "1:1.2.0-1")
+        .apt("arm64", "1:1.2.0-1");
+    let report = fixture.run(UpdateMode::Status);
+
+    assert_eq!(report.entries[0].status_label(), "package-missing");
+    let expected = ["demo: the apt repository no longer lists 1.2.0 for amd64, arm64"];
+    assert_eq!(report.status_problems(), expected);
+    assert_eq!(report.unresolved_problems(), expected);
+}
+
+#[test]
 fn unreadable_apt_index_is_a_failure_and_not_a_missing_package() {
     let mut missing = Fixture::new(&demo_pin(APT)).releases(RELEASES);
     missing
