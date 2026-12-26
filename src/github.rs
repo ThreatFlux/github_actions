@@ -184,6 +184,12 @@ struct IssueActorResponse {
 }
 
 #[derive(Debug, Deserialize)]
+struct ClosedAtResponse {
+    #[serde(default)]
+    closed_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct IssueEventResponse {
     event: String,
 }
@@ -1115,19 +1121,23 @@ impl GitHubClient {
 
     /// Closes a pull request and replaces its body in the same request, so a
     /// closed pull request never lacks the body that explains its closing.
+    ///
+    /// Returns the closing time GitHub reports for this close, if any.
     pub fn close_pull_request_with_body(
         &self,
         owner: &str,
         repository: &str,
         number: u64,
         body: &str,
-    ) -> Result<()> {
-        self.patch_json(
+    ) -> Result<Option<String>> {
+        let response = self.patch_json(
             &format!("/repos/{owner}/{repository}/pulls/{number}"),
             &PullRequestStateWithBodyRequest { state: "closed", body },
             || format!("close pull request {number} for {owner}/{repository}"),
         )?;
-        Ok(())
+        // The close has already happened, so a response that does not decode
+        // only means the closing time is unknown.
+        Ok(response.json::<ClosedAtResponse>().ok().and_then(|closed| closed.closed_at))
     }
 
     /// The most recently opened of the closed pull requests from `head` into

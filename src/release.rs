@@ -953,13 +953,20 @@ impl ReleasePublisher {
                 "{body}\n\nReplaced by a pull request opened from the current `{base}`.\n\n{}",
                 replacement_marker(commit_sha)
             );
-            self.github.close_pull_request_with_body(
+            let closed_at = self.github.close_pull_request_with_body(
                 owner,
                 repo,
                 existing.number,
                 &closing_body,
             )?;
-            self.stamp_replacement_closer(owner, repo, existing.number, &closing_body, commit_sha);
+            self.stamp_replacement_closer(
+                owner,
+                repo,
+                existing.number,
+                &closing_body,
+                commit_sha,
+                closed_at.as_deref(),
+            );
             let replacement_body = format!(
                 "{body}\n\nReplaces #{} because `{base}` moved past the base GitHub recorded for it.",
                 existing.number
@@ -1021,10 +1028,20 @@ impl ReleasePublisher {
         number: u64,
         closing_body: &str,
         commit_sha: &str,
+        closed_at: Option<&str>,
     ) {
+        // Only this run's own closure may be stamped. Someone may reopen and
+        // close the proposal again before the closer is read; that closure
+        // has another time, so it is left unstamped.
+        let Some(own_closure) = closed_at else {
+            return;
+        };
         let Ok(actors) = self.github.pull_request_actors(owner, repo, number) else {
             return;
         };
+        if actors.closed_at.as_deref() != Some(own_closure) {
+            return;
+        }
         let Some(closer) = actors.closer.filter(|login| is_marker_login(login)) else {
             return;
         };

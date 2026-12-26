@@ -779,7 +779,7 @@ fn refresh_replaces_a_release_pull_request_whose_base_main_moved_past() {
             .match_body(closes_with_replacement_marker())
             .with_status(200)
             .with_body(format!(
-                r#"{{"number":{open},"html_url":"https://github.com/acme/demo/pull/{open}"}}"#
+                r#"{{"number":{open},"html_url":"https://github.com/acme/demo/pull/{open}","closed_at":"{REPLACEMENT_CLOSED_AT}"}}"#
             ))
             .create();
         let stamp = mock_replacement_stamp(&mut server, open);
@@ -872,7 +872,7 @@ fn refresh_reopens_the_proposal_when_its_replacement_cannot_be_opened() {
         .match_body(closes_with_replacement_marker())
         .expect(1)
         .with_status(200)
-        .with_body(r#"{"number":88,"html_url":"https://github.com/acme/demo/pull/88"}"#)
+        .with_body(CLOSED_88_AT_REPLACEMENT)
         .create();
     let stamp = mock_replacement_stamp(&mut server, 88);
     let create = server
@@ -920,7 +920,7 @@ fn the_stamp_leaves_a_proposal_reopened_meanwhile_open() {
         .match_body(closes_with_replacement_marker())
         .expect(1)
         .with_status(200)
-        .with_body(r#"{"number":88,"html_url":"https://github.com/acme/demo/pull/88"}"#)
+        .with_body(CLOSED_88_AT_REPLACEMENT)
         .create();
     let stamp = mock_replacement_stamp(&mut server, 88);
     let state_changes = server
@@ -959,6 +959,54 @@ fn the_stamp_leaves_a_proposal_reopened_meanwhile_open() {
     reopened_proposal.assert();
 }
 
+/// A maintainer reopens the stale proposal and closes it again after the
+/// replacing run closed it and before the run reads who closed it. That later
+/// closure is the maintainer's, so the run does not stamp it as its own and
+/// the marker stays unstamped.
+#[test]
+fn a_closure_made_after_the_replacing_close_is_not_stamped() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let _range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
+    let _tag_missing = mock_tag_lookup(&mut server, "v0.2.4", 404, NOT_FOUND);
+    let _proposal = mock_open_proposal_with_base(&mut server, 88, "olderbasesha");
+    let _branch_recheck = mock_release_branch_recheck(&mut server, "newcommitsha");
+    let _build = mock_build_chain(&mut server);
+    let close = server
+        .mock("PATCH", "/repos/acme/demo/pulls/88")
+        .match_body(closes_with_replacement_marker())
+        .expect(1)
+        .with_status(200)
+        .with_body(CLOSED_88_AT_REPLACEMENT)
+        .create();
+    let later_closure =
+        mock_closed_by_at(&mut server, "another-maintainer", "2026-12-25T10:05:00Z");
+    let stamp = server
+        .mock("PATCH", "/repos/acme/demo/pulls/88")
+        .match_request(|request| {
+            String::from_utf8_lossy(request.body().unwrap_or(&Vec::new()))
+                .contains(" by another-maintainer at ")
+        })
+        .expect(0)
+        .create();
+    let create = server
+        .mock("POST", "/repos/acme/demo/pulls")
+        .expect(1)
+        .with_status(201)
+        .with_body(r#"{"number":89,"html_url":"https://github.com/acme/demo/pull/89"}"#)
+        .create();
+    let _no_tagging = mock_no_tagging(&mut server);
+
+    let report = run(&server, temp_dir.path(), false);
+
+    assert_eq!(report.outcome, ReleaseOutcome::PullRequestCreated);
+    assert_eq!(report.pull_request_number, Some(89));
+    close.assert();
+    later_closure.assert();
+    stamp.assert();
+    create.assert();
+}
+
 /// Matches the request that closes a stale proposal: it closes the pull
 /// request and names the proposal commit that is still pending.
 fn closes_with_replacement_marker() -> Matcher {
@@ -967,6 +1015,10 @@ fn closes_with_replacement_marker() -> Matcher {
         Matcher::Regex("<!-- automated-release-replacing: newcommitsha -->".into()),
     ])
 }
+
+/// The close of pull request 88 as GitHub answers it, at the replacing run's
+/// closure.
+const CLOSED_88_AT_REPLACEMENT: &str = r#"{"number":88,"html_url":"https://github.com/acme/demo/pull/88","closed_at":"2026-12-25T10:00:00Z"}"#;
 
 /// The release app that replaces stale proposals in these tests.
 const REPLACING_APP: &str = "release-app[bot]";
@@ -1471,7 +1523,7 @@ fn replacement_steps_back_when_an_overlapping_run_opened_it_first() {
         .match_body(closes_with_replacement_marker())
         .expect(1)
         .with_status(200)
-        .with_body(r#"{"number":88,"html_url":"https://github.com/acme/demo/pull/88"}"#)
+        .with_body(CLOSED_88_AT_REPLACEMENT)
         .create();
     let stamp = mock_replacement_stamp(&mut server, 88);
     let create = server
