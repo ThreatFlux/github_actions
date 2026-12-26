@@ -46,6 +46,15 @@ pub struct PullRequestResult {
     pub url: String,
 }
 
+/// An update branch that is already there, and the base it is compared with.
+#[derive(Clone, Copy)]
+struct ExistingBranch<'a> {
+    name: &'a str,
+    head: &'a str,
+    base: &'a str,
+    base_sha: &'a str,
+}
+
 #[derive(Debug, Clone)]
 pub struct RemoteUpdatePublisher {
     github: GitHubClient,
@@ -91,9 +100,12 @@ impl RemoteUpdatePublisher {
                     file_updates,
                     changes,
                     options,
-                    branch,
-                    (&base_branch, &base_commit_sha),
-                    &head,
+                    &ExistingBranch {
+                        name: branch,
+                        head: &head,
+                        base: &base_branch,
+                        base_sha: &base_commit_sha,
+                    },
                 )
                 .map(Some);
         }
@@ -113,6 +125,22 @@ impl RemoteUpdatePublisher {
             number: pull_request.number,
             url: pull_request.url,
         }))
+    }
+
+    /// The open pull request of an earlier run on the named branch.
+    ///
+    /// Call it when a run finds nothing to update: such a pull request then
+    /// proposes updates that no longer apply. It is only reported, because it
+    /// may hold work that someone added.
+    pub fn outdated_pull_request(&self, options: &PullRequestOptions) -> Result<Option<String>> {
+        let Some(branch) = options.branch_name.as_deref().filter(|name| !name.trim().is_empty())
+        else {
+            return Ok(None);
+        };
+        let (base, _) = self.base(options)?;
+        let open =
+            self.github.find_open_pull_request(&options.owner, &options.repo, branch, &base)?;
+        Ok(open.filter(|open| open.body.contains(COMMITS_MARKER)).map(|open| open.url))
     }
 
     /// The base branch and its current commit.
@@ -136,10 +164,9 @@ impl RemoteUpdatePublisher {
         file_updates: &[FileUpdate],
         changes: &[UpdateChange],
         options: &PullRequestOptions,
-        branch: &str,
-        (base, base_sha): (&str, &str),
-        head: &str,
+        existing: &ExistingBranch<'_>,
     ) -> Result<PullRequestResult> {
+        let ExistingBranch { name: branch, head, base, base_sha } = *existing;
         let (owner, repo) = (&options.owner, &options.repo);
         let Some(open) = self.github.find_open_pull_request(owner, repo, branch, base)? else {
             bail!(
@@ -277,12 +304,9 @@ impl RemoteUpdatePublisher {
     }
 }
 
-/// SHA-256 over the paths and new contents of `updates`, empty when there are
-/// none.
+/// SHA-256 over the paths and new contents of `updates`. No updates have a
+/// digest too, so a workflow can verify an empty result.
 pub fn update_digest(repo_root: &Path, updates: &[FileUpdate]) -> Result<String> {
-    if updates.is_empty() {
-        return Ok(String::new());
-    }
     let files = updates
         .iter()
         .map(|update| {
@@ -604,12 +628,12 @@ mod tests {
         assert_eq!(result.url, "https://example.test/pr/43");
     }
 
-    struct ExistingBranch {
+    struct MockedBranch {
         _mocks: Vec<mockito::Mock>,
         writes: Vec<mockito::Mock>,
     }
 
-    impl ExistingBranch {
+    impl MockedBranch {
         fn assert_writes(&self) {
             for write in &self.writes {
                 write.assert();
@@ -635,7 +659,7 @@ mod tests {
         server: &mut Server,
         open_pull_requests: &str,
         refreshes: usize,
-    ) -> ExistingBranch {
+    ) -> MockedBranch {
         let mut mocks = Vec::new();
         for (method, path, body) in EXISTING_BRANCH_RESPONSES {
             mocks.push(server.mock(method, path).with_body(body).create());
@@ -680,7 +704,7 @@ mod tests {
             server.mock("POST", "/repos/acme/demo/git/refs").expect(0).create(),
             server.mock("POST", "/repos/acme/demo/pulls").expect(0).create(),
         ];
-        ExistingBranch { _mocks: mocks, writes }
+        MockedBranch { _mocks: mocks, writes }
     }
 
     fn open_pull_request(body: &str) -> String {
@@ -877,7 +901,8 @@ mod tests {
         ] {
             assert_ne!(digest(&other), reference);
         }
-        assert_eq!(digest(&[]), "");
+        assert_eq!(digest(&[]).len(), 64);
+        assert_ne!(digest(&[]), reference);
     }
 
     const TWO_FILE_RESPONSES: [(&str, &str, &str); 8] = [

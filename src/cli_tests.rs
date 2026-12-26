@@ -724,3 +724,71 @@ source = { type = "crates-io", crate = "left" }
     assert!(error.to_string().contains("run them separately"), "{error:#}");
     assert_eq!(std::fs::read_to_string(&manifest).expect("read"), before);
 }
+
+#[test]
+#[allow(clippy::significant_drop_tightening)]
+fn a_proposal_left_open_after_its_update_was_withdrawn_is_flagged() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("tools.env"), "DEMO_VERSION=1.0.0\n").expect("tools");
+    std::fs::write(
+        dir.path().join("pins.toml"),
+        r#"schema = 1
+[[pin]]
+name = "demo"
+file = "tools.env"
+key = "DEMO_VERSION"
+source = { type = "github-releases", repository = "acme/tool" }
+"#,
+    )
+    .expect("pins");
+    let ours = r#"[{"number":7,"html_url":"https://example.test/7","body":"<!-- github-actions-maintainer-commits: a=b -->"}]"#;
+    // 1.1.0 was proposed and then withdrawn, so 1.0.0 is the latest again.
+    let current = r#"[{"tag_name":"v1.0.0","draft":false,"prerelease":false}]"#;
+    let run = |releases: &str, open: &str| {
+        let mut server = mockito::Server::new();
+        let _mocks = [
+            ("/repos/acme/tool/releases", releases),
+            ("/repos/acme/demo", r#"{"default_branch":"main"}"#),
+            ("/repos/acme/demo/git/ref/heads/main", r#"{"object":{"sha":"base"}}"#),
+            ("/repos/acme/demo/pulls", open),
+        ]
+        .map(|(path, body)| {
+            server.mock("GET", path).match_query(mockito::Matcher::Any).with_body(body).create()
+        });
+        let writes = server.mock("PATCH", mockito::Matcher::Any).expect(0).create();
+        let root = dir.path().to_str().expect("path");
+        let arguments = [
+            "bin",
+            "update",
+            "--version-pins",
+            "--version-pins-file",
+            "pins.toml",
+            "--repo",
+            root,
+            "--create-pr",
+            "--owner",
+            "acme",
+            "--repo-name",
+            "demo",
+            "--branch-name",
+            "updates",
+            "--token",
+            "ghs_testtoken",
+        ];
+        let result = with_env(&[], || {
+            let Commands::Update(args) = parse(&arguments).command else {
+                panic!("expected the update command");
+            };
+            super::run_update(args, Some(server.url()), None)
+        });
+        writes.assert();
+        result.map_err(|error| format!("{error:#}"))
+    };
+
+    let flagged = run(current, ours).expect_err("open proposal");
+    assert!(flagged.contains("https://example.test/7 is still open"), "{flagged}");
+    run(current, "[]").expect("no open proposal");
+    // A failed lookup is reported as such and says nothing about the proposal.
+    let failed = run("[]", ours).expect_err("failed lookup");
+    assert!(failed.contains("lookup failed") && !failed.contains("still open"), "{failed}");
+}

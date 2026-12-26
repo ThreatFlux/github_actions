@@ -451,6 +451,11 @@ fn run_update(
             cargo_report.as_ref(),
             pins_report.as_ref().filter(|_| unresolved_pins.is_empty()),
         );
+        // A failed lookup does not show that there is nothing to propose.
+        let verified = pins_report.as_ref().is_none_or(|report| report.failures.is_empty());
+        if remote_mode && !args.dry_run && verified {
+            ensure_no_outdated_pull_request(remote_client(github_api_base_url, token)?, repo_args)?;
+        }
         return ensure_no_pin_problems(&unresolved_pins);
     }
 
@@ -462,12 +467,8 @@ fn run_update(
                 count_changed_files(&combined_file_updates)
             );
         } else {
-            let github = GitHubClient::new(
-                github_api_base_url.unwrap_or_else(|| String::from("https://api.github.com")),
-                token,
-            )?;
             publish_update(
-                github,
+                remote_client(github_api_base_url, token)?,
                 repo_args,
                 &combined_file_updates,
                 &combined_changes,
@@ -537,6 +538,39 @@ fn combine_updates(
     Ok((changes, file_updates))
 }
 
+fn remote_client(base_url: Option<String>, token: Option<String>) -> Result<GitHubClient> {
+    GitHubClient::new(base_url.unwrap_or_else(|| String::from("https://api.github.com")), token)
+}
+
+fn pull_request_options(args: RepoArgs, require_checkout_base: bool) -> Result<PullRequestOptions> {
+    let (owner, repo) = resolve_remote_repository(&args)?;
+    Ok(PullRequestOptions {
+        repo_root: args.repo,
+        owner,
+        repo,
+        base_branch: args.base_branch,
+        branch_name: args.branch_name,
+        labels: parse_labels(&args.labels),
+        title: args.title,
+        commit_message: args.commit_message,
+        require_checkout_base,
+    })
+}
+
+/// Nothing is left to update, so an earlier proposal that is still open would
+/// bring in a version that no longer qualifies.
+fn ensure_no_outdated_pull_request(github: GitHubClient, args: RepoArgs) -> Result<()> {
+    // A generated branch name never matches an earlier run.
+    if args.branch_name.as_deref().is_none_or(|name| name.trim().is_empty()) {
+        return Ok(());
+    }
+    let options = pull_request_options(args, false)?;
+    if let Some(url) = RemoteUpdatePublisher::new(github).outdated_pull_request(&options)? {
+        anyhow::bail!("nothing is left to update, but {url} is still open; review and close it");
+    }
+    Ok(())
+}
+
 fn publish_update(
     github: GitHubClient,
     args: RepoArgs,
@@ -544,23 +578,9 @@ fn publish_update(
     changes: &[UpdateChange],
     require_checkout_base: bool,
 ) -> Result<()> {
-    let (owner, repo) = resolve_remote_repository(&args)?;
+    let options = pull_request_options(args, require_checkout_base)?;
     let result = RemoteUpdatePublisher::new(github)
-        .publish(
-            file_updates,
-            changes,
-            &PullRequestOptions {
-                repo_root: args.repo,
-                owner,
-                repo,
-                base_branch: args.base_branch,
-                branch_name: args.branch_name,
-                labels: parse_labels(&args.labels),
-                title: args.title,
-                commit_message: args.commit_message,
-                require_checkout_base,
-            },
-        )?
+        .publish(file_updates, changes, &options)?
         .expect("remote publish returns a pull request result when changes exist");
 
     println!(

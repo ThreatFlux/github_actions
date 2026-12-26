@@ -169,7 +169,9 @@ unchanged pull request alone, or adds a commit that brings it to the current
 updates. An update that is no longer proposed leaves the pull request. The
 pull request body records each commit a run wrote. If the branch tip is any
 other commit, or the branch has no open pull request, the run fails and changes
-nothing. Delete the branch after its pull request is merged or closed.
+nothing. Delete the branch after its pull request is merged or closed. When
+nothing is left to update but that pull request is still open, the run fails and
+names it, so that someone closes it.
 
 Two pins may not cover the same text in a file.
 
@@ -354,7 +356,7 @@ the other commands.
 | Output | Description |
 |---|---|
 | `version-pins-checked` | Set by `status` and `update` with `version-pins`: how many pins were looked up. Empty when the runtime image predates the feature. |
-| `update-digest` | Set by `update`: SHA-256 of the paths and new contents of the updates. Empty when there is nothing to update. |
+| `update-digest` | Set by `update`: SHA-256 of the paths and new contents of the updates. Set even when there is nothing to update. |
 | `released` | `true` when a release was created, otherwise `false`. |
 | `release-draft` | `true` only for a newly created unpublished draft; native asset completion and publication remain pending. |
 | `version` | Released version without the tag prefix (also set on dry runs and tag-exists skips). |
