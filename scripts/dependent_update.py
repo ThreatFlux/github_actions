@@ -50,6 +50,10 @@ from pathlib import Path
 
 BRANCH_PREFIX = "automation/crate-chain/"
 PAGE_SIZE = 100
+# The two ways Cargo.lock can spell crates.io.
+CRATES_IO = ("registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/")
+# Enough to try every combination of six updates.
+MAX_TRIALS = 64
 REPLACED = "<!-- crate-chain-replaced -->"
 TARGETS = re.compile(r"<!-- crate-chain: ([^>]*) -->")
 FILES = ("Cargo.toml", "Cargo.lock")
@@ -252,25 +256,27 @@ def refused_versions(repository: str, github: Fetch) -> set[str]:
     return refused
 
 
-def registry_packages(root: Path) -> list[tuple[str, str]]:
-    """Return the name and version of each package Cargo.lock takes from a registry, not from Git or a path."""
+def published_packages(root: Path) -> list[tuple[str, str]]:
+    """Return the name and version of each package Cargo.lock takes from crates.io.
+
+    The same version from Git, a path or another registry is a different package.
+    """
     packages = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]
-    return [(package["name"], package["version"]) for package in packages
-            if package.get("source", "").startswith(("registry+", "sparse+"))]
+    return [(package["name"], package["version"]) for package in packages if package.get("source") in CRATES_IO]
 
 
 def locked_version(root: Path, crate: str, manifest: dict) -> str:
-    """Return the stable registry version of a crate that this repository itself uses.
+    """Return the stable crates.io version of a crate that this repository itself uses.
 
     Cargo.lock also holds an incompatible version when another dependency
     still needs it. Only one of them can satisfy the root requirement.
     """
-    locked = [version for name, version in registry_packages(root) if name == crate]
+    locked = [version for name, version in published_packages(root) if name == crate]
     if len(locked) > 1:
         requirement = direct_requirement(manifest, crate)
         locked = [text for text in locked if (version := stable(text)) and accepts(requirement, version)]
     if len(locked) != 1 or stable(locked[0]) is None:
-        raise ChainError(f"expected one stable registry version of {crate} in Cargo.lock, found {locked}")
+        raise ChainError(f"expected one stable crates.io version of {crate} in Cargo.lock, found {locked}")
     return locked[0]
 
 
@@ -360,40 +366,33 @@ def apply_accepted(root: Path, plan: Plan) -> Plan:
     An update can require a closed version of another crate. Cargo then selects
     it although it was never planned, so compare the whole resolved lockfile.
     """
-    original, before = {name: (root / name).read_bytes() for name in FILES}, set(registry_packages(root))
+    original, before = {name: (root / name).read_bytes() for name in FILES}, set(published_packages(root))
 
-    def returned(updates: list[Update]) -> list[str]:
+    def returned(updates: tuple[Update, ...]) -> list[str]:
         """Apply these updates to the original files and list the closed versions they bring back."""
         for name, content in original.items():
             (root / name).write_bytes(content)
-        apply(root, replace(plan, updates=tuple(updates)))
-        return sorted({f"{name}@{version}" for name, version in set(registry_packages(root)) - before} & set(plan.refused))
+        apply(root, replace(plan, updates=updates))
+        return sorted({f"{name}@{version}" for name, version in set(published_packages(root)) - before} & set(plan.refused))
 
-    def problem(updates: list[Update]) -> str:
+    def problem(updates: tuple[Update, ...]) -> str:
         try:
             found = returned(updates)
         except (ChainError, subprocess.CalledProcessError):
             return "cannot move without an update that is held"
         return f"needs {', '.join(found)}, which was proposed and closed" if found else ""
 
-    if not returned(list(plan.updates)):
+    if not returned(plan.updates):
         return plan
-    # Add one update at a time and hold those that cause it. One update can need another
-    # first, so go through the held ones again for as long as that adds something.
-    kept: list[Update] = []
-    held = dict.fromkeys(plan.updates, "")
-    added = True
-    while added:
-        added = False
-        for update in list(held):
-            held[update] = problem([*kept, update])
-            if not held[update]:
-                kept.append(update)
-                del held[update]
-                added = True
+    # Keep the most updates that work without the others. They are tried together,
+    # because some can only move at the same time.
+    smaller = itertools.chain.from_iterable(
+        itertools.combinations(plan.updates, size) for size in range(len(plan.updates) - 1, 0, -1))
+    kept = next((updates for updates in itertools.islice(smaller, MAX_TRIALS) if not problem(updates)), ())
+    held = [f"{update.crate} {update.target} {problem((*kept, update)) or 'was not tried without the others'}"
+            for update in plan.updates if update not in kept]
     returned(kept)
-    reasons = (f"{update.crate} {update.target} {reason}" for update, reason in held.items())
-    return replace(plan, action="propose" if kept else "wait", updates=tuple(kept), reasons=(*plan.reasons, *reasons))
+    return replace(plan, action="propose" if kept else "wait", updates=kept, reasons=(*plan.reasons, *held))
 
 
 def branch_for(plan: Plan) -> str:

@@ -243,7 +243,7 @@ class PlanTests(unittest.TestCase):
         def cargo(arguments, check):
             lock = self.root / "Cargo.lock"
             crate, target = arguments[5].split("@")[0], arguments[7]
-            if first and crate in first and first[crate] not in chain.registry_packages(self.root):
+            if first and crate in first and first[crate] not in chain.published_packages(self.root):
                 return
             for name, version in ((crate, target), *needs.get(crate, ())):
                 head, _, tail = lock.read_text().partition(f'name = "{name}"\nversion = "')
@@ -268,7 +268,7 @@ class PlanTests(unittest.TestCase):
         with self.resolver({"base-two": [("helper", "0.1.1")]}):
             plan = chain.apply_accepted(self.root, self.plan())
         self.assertEqual((plan.action, [update.crate for update in plan.updates]), ("propose", ["base-one"]))
-        self.assertEqual(chain.registry_packages(self.root), [("base-one", "0.4.2"), ("base-two", "1.0.0"), ("helper", "0.1.0")])
+        self.assertEqual(chain.published_packages(self.root), [("base-one", "0.4.2"), ("base-two", "1.0.0"), ("helper", "0.1.0")])
 
     def test_updates_that_need_each_other_stay_together(self):
         third, helper = (LOCK.split("\n\n")[2].replace("base-two", name) for name in ("base-three", "helper"))
@@ -283,9 +283,9 @@ class PlanTests(unittest.TestCase):
                            first={"base-one": ("base-two", "1.0.1")}), \
                 mock.patch.dict(LISTED, {"base-two": ("base-two", "base-three")}):
             plan = chain.apply_accepted(self.root, self.plan())
-        self.assertEqual((plan.action, [update.crate for update in plan.updates]), ("propose", ["base-two", "base-one"]))
+        self.assertEqual((plan.action, [update.crate for update in plan.updates]), ("propose", ["base-one", "base-two"]))
         self.assertEqual(plan.reasons, ("base-three 1.0.1 needs helper@1.0.1, which was proposed and closed",))
-        self.assertEqual([version for _, version in chain.registry_packages(self.root)], ["0.4.2", "1.0.1", "1.0.0", "1.0.0"])
+        self.assertEqual([version for _, version in chain.published_packages(self.root)], ["0.4.2", "1.0.1", "1.0.0", "1.0.0"])
 
     def test_an_update_that_needs_a_held_one_is_held_too(self):
         self.index["base-one"].append(release("0.4.2"))
@@ -297,14 +297,44 @@ class PlanTests(unittest.TestCase):
         self.assertEqual((plan.action, plan.updates), ("wait", ()))
         self.assertIn("base-one 0.4.2 cannot move without an update that is held", plan.reasons)
 
-    def test_a_git_package_does_not_excuse_a_closed_registry_version(self):
-        git, registry = (LOCK.split("\n\n")[2].replace("base-two", "helper").replace("1.0.0", version) for version in ("0.1.1", "0.1.0"))
-        git = git.replace("registry+https://github.com/rust-lang/crates.io-index", "git+https://example.com/helper#0a")
-        (self.root / "Cargo.lock").write_text("\n".join((LOCK, registry, git)))
-        self.index["base-two"].append(release("1.0.1"))
-        self.close_by_hand("helper@0.1.1")
-        with self.resolver({"base-two": [("helper", "0.1.1")]}):
-            self.assertEqual(chain.apply_accepted(self.root, self.plan()).action, "wait")
+    def test_updates_that_only_move_together_are_kept_together(self):
+        (self.root / "Cargo.toml").write_text(MANIFEST + 'base-three = "1.0.0"\n')
+        third, helper = (LOCK.split("\n\n")[2].replace("base-two", name) for name in ("base-three", "helper"))
+        (self.root / "Cargo.lock").write_text("\n".join((LOCK, third, helper)))
+        for crate, version in (("base-one", "0.5.0"), ("base-two", "2.0.0"), ("base-three", "1.0.1")):
+            self.index.setdefault(crate, [release("1.0.0")]).append(release(version))
+        self.close_by_hand("helper@1.0.1")
+
+        def cargo(arguments, check):
+            """Accept the new requirements of base-one and base-two only when both changed."""
+            manifest, lock = (self.root / "Cargo.toml").read_text(), self.root / "Cargo.lock"
+            if "--workspace" not in arguments:
+                lock.write_text(lock.read_text().replace(third, third.replace("1.0.0", "1.0.1")).replace(
+                    helper, helper.replace("1.0.0", "1.0.1")))
+            elif ('"0.5.0"' in manifest) != ('"2.0.0"' in manifest):
+                raise chain.subprocess.CalledProcessError(101, arguments)
+            else:
+                old = LOCK.split("\n\n")[2]
+                lock.write_text(lock.read_text().replace('"0.4.1"', '"0.5.0"').replace(old, old.replace("1.0.0", "2.0.0")))
+
+        with mock.patch.object(chain.subprocess, "run", side_effect=cargo), \
+                mock.patch.dict(LISTED, {"base-two": ("base-two", "base-three")}):
+            plan = chain.apply_accepted(self.root, self.plan())
+        self.assertEqual((plan.action, [update.crate for update in plan.updates]), ("propose", ["base-one", "base-two"]))
+        self.assertEqual(plan.reasons, ("base-three 1.0.1 needs helper@1.0.1, which was proposed and closed",))
+        self.assertEqual([version for _, version in chain.published_packages(self.root)], ["0.5.0", "2.0.0", "1.0.0", "1.0.0"])
+
+    def test_the_same_version_from_elsewhere_does_not_excuse_a_closed_one(self):
+        locked, other = (LOCK.split("\n\n")[2].replace("base-two", "helper").replace("1.0.0", version) for version in ("0.1.0", "0.1.1"))
+        for source in ("git+https://example.com/helper#0a", "registry+https://example.com/index", "sparse+https://example.com/index/"):
+            with self.subTest(source=source):
+                self.setUp()
+                self.index["base-two"].append(release("1.0.1"))
+                self.close_by_hand("helper@0.1.1")
+                other_source = other.replace("registry+https://github.com/rust-lang/crates.io-index", source)
+                (self.root / "Cargo.lock").write_text("\n".join((LOCK, locked, other_source)))
+                with self.resolver({"base-two": [("helper", "0.1.1")]}):
+                    self.assertEqual(chain.apply_accepted(self.root, self.plan()).action, "wait")
 
     def test_a_closed_version_that_main_already_has_holds_nothing(self):
         self.index["base-two"].append(release("1.0.1"))
@@ -319,7 +349,7 @@ class PlanTests(unittest.TestCase):
         self.index["base-two"].append(release("1.0.1"))
         with self.resolver({}, first={"base-one": ("base-two", "1.0.1")}):
             chain.apply(self.root, self.plan())
-        self.assertEqual(chain.registry_packages(self.root), [("base-one", "0.4.2"), ("base-two", "1.0.1")])
+        self.assertEqual(chain.published_packages(self.root), [("base-one", "0.4.2"), ("base-two", "1.0.1")])
 
     def test_a_lockfile_that_did_not_move_is_an_error(self):
         self.index["base-one"].append(release("0.4.2"))
