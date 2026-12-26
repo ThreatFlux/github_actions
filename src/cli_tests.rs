@@ -839,6 +839,9 @@ fn version_pin_inputs_are_refused_where_they_do_nothing() {
         let digest = [("INPUT_EXPECTED-UPDATE-DIGEST", "abc"), ("INPUT_VERSION-PINS", "false")];
         refused(&digest, &["bin", command], "digest is only for `update`");
     }
+    // Only `version-pins` is a boolean. Elsewhere `false` is a value.
+    refused(&[("INPUT_VERSION-PINS-FILE", "false")], &["bin", "policy"], "file is only for");
+    refused(&[("INPUT_EXPECTED-UPDATE-DIGEST", "false")], &["bin", "status"], "digest is only for");
     // The action always sets the default of `version-pins`.
     with_env(&[("INPUT_VERSION-PINS", "false"), ("INPUT_VERSION-PINS-FILE", "")], || {
         super::refuse_unused_inputs(&parse(&["bin", "pin"]).command).expect("defaults");

@@ -270,13 +270,14 @@ fn refuse_unused_inputs(command: &Commands) -> Result<()> {
             "`pin` does not check version pins; use `status` or `update`"
         );
     }
-    // The action hands every input to every command. `false` is a default.
+    // The action hands every input to every command, `version-pins` as `false`.
     for (input, used, commands) in [
         ("VERSION-PINS", pins, "`status` and `update`"),
         ("VERSION-PINS-FILE", pins, "`status` and `update`"),
         ("EXPECTED-UPDATE-DIGEST", update, "`update`"),
     ] {
-        let set = std::env::var_os(format!("INPUT_{input}")).is_some_and(|value| value != "false");
+        let set = std::env::var_os(format!("INPUT_{input}"))
+            .is_some_and(|value| input != "VERSION-PINS" || value != "false");
         ensure!(used || !set, "the input {} is only for {commands}", input.to_ascii_lowercase());
     }
     Ok(())
