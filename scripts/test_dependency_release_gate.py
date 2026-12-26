@@ -127,6 +127,25 @@ class DependencyReleaseGateTests(unittest.TestCase):
                 self.write_manifests(files("1.0.201", workspace, **options))
                 self.assertEqual(self.bump(), expected, number)
 
+    def test_a_sibling_version_counts_where_the_release_tool_does_not_move_it(self):
+        def files(requirement, inherited, member):
+            shared = f"[workspace.dependencies]\ntwo = {{ path = 'two', version = '{requirement}' }}" if inherited else ""
+            two = "two.workspace = true" if inherited else f"two = {{ path = '../two', version = '{requirement}' }}"
+            package = "[package]\nname = '{0}'\nversion = '0.4.2'\n[dependencies]\n{1}\n"
+            return {
+                ".": f"[workspace]\nmembers = ['one', 'two'{member}]\n[workspace.package]\nversion = '0.4.2'\n{shared}\n",
+                "one": package.format("one", "helper = { path = '../helper', version = '0.4.2' }"),
+                "helper": package.format("helper", two),
+                "two": package.format("two", ""),
+            }
+
+        for inherited, member, expected in ((False, "", "patch"), (False, ", 'helper'", ""), (True, "", "")):
+            with self.subTest(inherited=inherited, member=member):
+                self.write_manifests(files("=0.4.2", inherited, member))
+                self.git("tag", "-f", "v0.4.2")
+                self.write_manifests(files("^0.4.2", inherited, member))
+                self.assertEqual(self.bump(), expected)
+
     def test_a_folder_outside_ascii_is_read(self):
         def files(zip_version):
             return {".": "[workspace]\nmembers = ['crates/*']\n[workspace.package]\nversion = '1.0.0'\n",

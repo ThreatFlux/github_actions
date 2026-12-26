@@ -175,17 +175,20 @@ def shipped_requirements(found: dict[str, dict]) -> dict[tuple[str, str, str], o
     top = found["Cargo.toml"]
     shared = top.get("workspace", {}).get("dependencies", {})
     # The release tool moves a requirement with every release when its key, not
-    # a renamed ``package``, is one of these names. A new version is no change then.
+    # a renamed ``package``, is one of these names and it stands in a manifest the
+    # tool visits. A new version is no change then.
     moved = {data["package"]["name"] for path, data in found.items() if "package" in data and is_listed(path, top)}
     shipped: dict[tuple[str, str, str], object] = {}
-    for data in found.values():
+    for path, data in found.items():
         package = data.get("package")
         if package is None or not published(package, top):
             continue
         for table, name, spec in requirements(data, SHIPPED_TABLES):
             local = resolved(name, spec, shared)
+            # An inherited version stands in the root manifest, which the tool always visits.
+            visited = is_listed(path, top) or (isinstance(spec, dict) and spec.get("workspace"))
             # Cargo publishes no path.
-            unshipped = {"path", "version"} if name in moved else {"path"}
+            unshipped = {"path", "version"} if name in moved and visited else {"path"}
             shipped[(package["name"], table, name)] = {key: value for key, value in local.items() if key not in unshipped}
     return shipped
 

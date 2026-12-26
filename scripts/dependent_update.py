@@ -21,8 +21,9 @@ approvals) alone. When the targets change, or main has moved into a conflict,
 it opens a new pull request on current main and closes the one it replaces.
 When a person closes one, the versions it proposed are not proposed again; the
 next version of each crate is. An update that would bring a closed version back
-through its own dependencies is held as well. It writes nothing when main moved or a chain pull
-request was opened or closed after the plan was made: the next run decides afresh.
+through its own dependencies is held as well. It writes nothing when main moved,
+or a chain pull request was opened, closed or declined, after the plan was made:
+the next run decides afresh.
 """
 
 from __future__ import annotations
@@ -251,10 +252,11 @@ def refused_versions(repository: str, github: Fetch) -> set[str]:
     return refused
 
 
-def registry_versions(root: Path) -> set[str]:
-    """Return each ``crate@version`` that Cargo.lock takes from a registry."""
+def registry_packages(root: Path) -> list[tuple[str, str]]:
+    """Return the name and version of each package Cargo.lock takes from a registry, not from Git or a path."""
     packages = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]
-    return {f"{package['name']}@{package['version']}" for package in packages if "source" in package}
+    return [(package["name"], package["version"]) for package in packages
+            if package.get("source", "").startswith(("registry+", "sparse+"))]
 
 
 def locked_version(root: Path, crate: str, manifest: dict) -> str:
@@ -263,8 +265,7 @@ def locked_version(root: Path, crate: str, manifest: dict) -> str:
     Cargo.lock also holds an incompatible version when another dependency
     still needs it. Only one of them can satisfy the root requirement.
     """
-    packages = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]
-    locked = [package["version"] for package in packages if package["name"] == crate and "source" in package]
+    locked = [version for name, version in registry_packages(root) if name == crate]
     if len(locked) > 1:
         requirement = direct_requirement(manifest, crate)
         locked = [text for text in locked if (version := stable(text)) and accepts(requirement, version)]
@@ -294,6 +295,7 @@ def make_plan(
     # Open before closed, so a pull request closed in between is seen as closed, now or by propose.
     opened = tuple(map(itemgetter("number"), chain_pulls(caller, "open", github)))
     owner, refused = caller.split("/")[0], refused_versions(caller, github)
+    known = {"open_pulls": opened, "refused": tuple(sorted(refused))}
     updates, busy, skipped = [], [], []
     for repository, crates in listed.items():
         live = {}
@@ -305,15 +307,15 @@ def make_plan(
                 skipped.append(f"{crate} {update.target} was proposed and closed; waiting for its next version")
             elif update is not None:
                 updates.append(update)
-        if reason := release_in_progress(owner, repository, live, github):
+        # Without a wait the answer changes nothing, and an unreachable upstream must not stop an urgent fix.
+        if max_wait_hours > 0 and (reason := release_in_progress(owner, repository, live, github)):
             busy.append(reason)
     if not updates:
-        return Plan("retire" if opened else "none", (), ("nothing new to move to", *skipped, *busy), opened)
+        return Plan("retire" if opened else "none", (), ("nothing new to move to", *skipped, *busy), **known)
     waited = max(hours_since(update.published_at, now) for update in updates)
     if busy and waited < max_wait_hours:
-        return Plan("wait", tuple(updates), (*busy, f"waited {waited:.0f} of at most {max_wait_hours:.0f} hours"), opened)
-    return Plan("propose", tuple(updates), (*skipped, *(f"not waiting any longer: {reason}" for reason in busy)), opened,
-                tuple(sorted(refused)))
+        return Plan("wait", tuple(updates), (*busy, f"waited {waited:.0f} of at most {max_wait_hours:.0f} hours"), **known)
+    return Plan("propose", tuple(updates), (*skipped, *(f"not waiting any longer: {reason}" for reason in busy)), **known)
 
 
 def apply(root: Path, plan: Plan) -> None:
@@ -326,22 +328,30 @@ def apply(root: Path, plan: Plan) -> None:
             text = rewrite_requirement(manifest.read_text(encoding="utf-8"), update.crate, old, update.new_requirement)
             manifest.write_text(text, encoding="utf-8")
 
-    def cargo_update(*arguments: str) -> None:
+    def cargo_update(*arguments: str, check: bool) -> None:
         subprocess.run(  # nosec B603 B607: resolution only; cargo update builds and runs nothing
-            ["cargo", "update", "--manifest-path", str(manifest), *arguments], check=True)
+            ["cargo", "update", "--manifest-path", str(manifest), *arguments], check=check)
 
     # Every manifest edit has to be in place before the first lockfile resolution.
     parsed = tomllib.loads(manifest.read_text(encoding="utf-8"))
     if any(update.new_requirement for update in plan.updates):
         # Resolve only the changed requirements. An exact update would also move
         # another dependency that still needs the old version, and fail.
-        cargo_update("--workspace")
-    for update in plan.updates:
-        if (held := locked_version(root, update.crate, parsed)) != update.target:
-            cargo_update("--package", f"{update.crate}@{held}", "--precise", update.target)
-    missing = [update.crate for update in plan.updates if locked_version(root, update.crate, parsed) != update.target]
-    if missing:
-        raise ChainError(f"Cargo.lock did not move to the planned version of {', '.join(missing)}")
+        cargo_update("--workspace", check=True)
+
+    def behind() -> list[Update]:
+        return [update for update in plan.updates if locked_version(root, update.crate, parsed) != update.target]
+
+    # Cargo refuses an exact update while another crate still needs the old
+    # version, so go round again for as long as that moves something.
+    waiting = behind()
+    while waiting:
+        for update in waiting:
+            if (held := locked_version(root, update.crate, parsed)) != update.target:
+                cargo_update("--package", f"{update.crate}@{held}", "--precise", update.target, check=False)
+        before, waiting = waiting, behind()
+        if len(waiting) >= len(before):
+            raise ChainError(f"Cargo.lock did not move to the planned version of {', '.join(update.crate for update in waiting)}")
 
 
 def apply_accepted(root: Path, plan: Plan) -> Plan:
@@ -350,25 +360,40 @@ def apply_accepted(root: Path, plan: Plan) -> Plan:
     An update can require a closed version of another crate. Cargo then selects
     it although it was never planned, so compare the whole resolved lockfile.
     """
-    original = {name: (root / name).read_bytes() for name in FILES}
-    before = registry_versions(root)
+    original, before = {name: (root / name).read_bytes() for name in FILES}, set(registry_packages(root))
 
-    def returned(updates: tuple[Update, ...]) -> list[str]:
+    def returned(updates: list[Update]) -> list[str]:
+        """Apply these updates to the original files and list the closed versions they bring back."""
         for name, content in original.items():
             (root / name).write_bytes(content)
-        apply(root, replace(plan, updates=updates))
-        return sorted((registry_versions(root) - before) & set(plan.refused))
+        apply(root, replace(plan, updates=tuple(updates)))
+        return sorted({f"{name}@{version}" for name, version in set(registry_packages(root)) - before} & set(plan.refused))
 
-    if not returned(plan.updates):
+    def problem(updates: list[Update]) -> str:
+        try:
+            found = returned(updates)
+        except (ChainError, subprocess.CalledProcessError):
+            return "cannot move without an update that is held"
+        return f"needs {', '.join(found)}, which was proposed and closed" if found else ""
+
+    if not returned(list(plan.updates)):
         return plan
-    # Hold only the updates that cause it; the others need not wait for them.
-    causes = {update: found for update in plan.updates if (found := returned((update,)))}
-    kept = tuple(update for update in plan.updates if update not in causes)
-    if found := returned(kept):
-        raise ChainError(f"these updates together bring back {', '.join(found)}, which was proposed and closed")
-    held = (f"{update.crate} {update.target} needs {', '.join(found)}, which was proposed and closed"
-            for update, found in causes.items())
-    return replace(plan, action="propose" if kept else "wait", updates=kept, reasons=(*plan.reasons, *held))
+    # Add one update at a time and hold those that cause it. One update can need another
+    # first, so go through the held ones again for as long as that adds something.
+    kept: list[Update] = []
+    held = dict.fromkeys(plan.updates, "")
+    added = True
+    while added:
+        added = False
+        for update in list(held):
+            held[update] = problem([*kept, update])
+            if not held[update]:
+                kept.append(update)
+                del held[update]
+                added = True
+    returned(kept)
+    reasons = (f"{update.crate} {update.target} {reason}" for update, reason in held.items())
+    return replace(plan, action="propose" if kept else "wait", updates=tuple(kept), reasons=(*plan.reasons, *reasons))
 
 
 def branch_for(plan: Plan) -> str:
@@ -450,8 +475,12 @@ def outdated(plan: Plan, repository: str, base: str, api: Client) -> str:
     if api.json(f"/repos/{repository}/git/ref/heads/main")["object"]["sha"] != base:
         return "main moved while this run was working"
     own = chain_pulls(repository, "open", api.json)
-    changed = sorted({pull["number"] for pull in own} ^ set(plan.open_pulls))
-    return f"#{', #'.join(map(str, changed))} opened or closed after this plan was made" if changed else ""
+    if changed := sorted({pull["number"] for pull in own} ^ set(plan.open_pulls)):
+        return f"#{', #'.join(map(str, changed))} opened or closed after this plan was made"
+    # A parallel run's pull request can open and be closed without this plan ever seeing it.
+    if refused_versions(repository, api.json) != set(plan.refused):
+        return "a proposal was declined after this plan was made"
+    return ""
 
 
 def propose(root: Path, repository: str, plan: Plan, base: str, api: Client) -> str:
@@ -480,12 +509,12 @@ def propose(root: Path, repository: str, plan: Plan, base: str, api: Client) -> 
     tree_sha = created("/git/trees", {"base_tree": parent["tree"]["sha"], "tree": tree})["sha"]
     # GitHub signs commits that an App makes through this API.
     commit = created("/git/commits", {"message": title_for(plan), "tree": tree_sha, "parents": [base]})["sha"]
-    branch = f"{same}-{base[:7]}"
+    # Named after its content, so an existing branch never has to move under a reviewer.
+    branch = f"{same}-{tree_sha[:12]}"
     status, _ = api.send("POST", f"{where}/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit}, allow=(422,))
-    if status == 422:  # an earlier run created the branch and stopped before the pull request
-        if reason := outdated(plan, repository, base, api):  # or a parallel run just used it
-            return f"{reason}; the next run decides afresh"
-        api.send("PATCH", f"{where}/git/refs/heads/{branch}", {"sha": commit, "force": True})
+    # An earlier run may have stopped between the branch and the pull request.
+    if status == 422 and api.json(f"{where}/commits/{branch}")["commit"]["tree"]["sha"] != tree_sha:
+        raise ChainError(f"branch {branch} exists with other content; delete it to let the chain continue")
     # Look once more: a close or a parallel run since the first check has to count.
     if reason := outdated(plan, repository, base, api):
         return f"{reason}; the next run decides afresh"

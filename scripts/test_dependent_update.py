@@ -51,15 +51,18 @@ class PlanTests(unittest.TestCase):
         self.pulls = {"base-one": [], "base-two": []}
         self.main = {"base-one": "0.4.1", "base-two": "1.0.0"}
         self.own = {"open": [], "closed": []}
+        self.virtual, self.unreachable = "base-two", False
 
     def github(self, route):
         repository = route.split("/")[3]
+        if self.unreachable and repository != "app":
+            raise chain.ChainError("HTTP 404")
         if "/pulls?" in route:
             listed = self.own["open" if "state=open" in route else "closed"] if repository == "app" else self.pulls[repository]
             page = int(route.partition("&page=")[2] or 1)
             return listed[(page - 1) * 100 : page * 100]
-        section = "workspace.package" if repository == "base-two" else "package"
-        return {"content": base64.b64encode(f'[{section}]\nversion = "{self.main[repository]}"\n'.encode()).decode()}
+        section = "[workspace.package]" if repository == self.virtual else f'[package]\nname = "{repository}"'
+        return {"content": base64.b64encode(f'{section}\nversion = "{self.main[repository]}"\n'.encode()).decode()}
 
     def close_by_hand(self, targets, **extra):
         self.own["closed"].append({
@@ -158,6 +161,10 @@ class PlanTests(unittest.TestCase):
         self.index["base-one"].append(release("0.4.2"))
         self.open_release("base-two")
         self.assertEqual(self.plan(wait=0).action, "propose")
+        self.unreachable = True
+        self.assertEqual(self.plan(wait=0).action, "propose", "the fix is already on crates.io")
+        with self.assertRaises(chain.ChainError):
+            self.plan()
 
     def test_a_fork_cannot_hold_the_chain(self):
         self.index["base-one"].append(release("0.4.2"))
@@ -166,13 +173,17 @@ class PlanTests(unittest.TestCase):
 
     def test_the_root_version_is_compared_with_its_own_crate(self):
         self.index["base-one"].append(release("0.4.2"))
-        self.index["base-extra"] = [release("0.2.0")]
-        (self.root / "Cargo.lock").write_text(LOCK + LOCK.split("\n\n")[2].replace("base-two", "base-extra").replace("1.0.0", "0.2.0"))
-        listed = LISTED | {"base-two": ("base-extra", "base-two")}
-        with mock.patch.dict(LISTED, listed):
-            self.assertEqual(self.plan().action, "propose", "1.0.0 is live, and 0.2.0 is another crate's version")
-            self.main["base-two"] = "1.0.1"
-            self.assertEqual(self.plan().action, "wait")
+        extra = LOCK.split("\n\n")[2].replace("base-two", "base-extra")
+        # A workspace without a root package shares the highest version.
+        for virtual, version in (("base-two", "0.2.0"), ("", "0.2.0"), ("", "2.0.0")):
+            with self.subTest(virtual=virtual, version=version), \
+                    mock.patch.dict(LISTED, {"base-two": ("base-extra", "base-two")}):
+                self.virtual, self.index["base-extra"] = virtual, [release(version)]
+                (self.root / "Cargo.lock").write_text(LOCK + "\n" + extra.replace("1.0.0", version))
+                self.main["base-two"] = "1.0.0"
+                self.assertEqual(self.plan().action, "propose", "1.0.0 is live")
+                self.main["base-two"] = "1.0.1"
+                self.assertEqual(self.plan().action, "wait")
 
     def test_build_metadata_stays_in_the_target(self):
         self.index["base-one"].append(release("0.5.0+build.7"))
@@ -181,8 +192,12 @@ class PlanTests(unittest.TestCase):
         with mock.patch.object(chain.subprocess, "run", side_effect=lambda *_, **__: (self.root / "Cargo.lock").write_text(
                 LOCK.replace('"0.4.1"', '"0.5.0+build.7"'))):
             chain.apply(self.root, plan)
+        (self.root / "Cargo.toml").write_text(MANIFEST)
+        (self.root / "Cargo.lock").write_text(LOCK)
         self.close_by_hand("base-one@0.5.0+build.7")
-        self.assertEqual(self.plan().action, "none")
+        plan = self.plan()
+        self.assertEqual(plan.action, "none")
+        self.assertIn("base-one 0.5.0+build.7 was proposed and closed; waiting for its next version", plan.reasons)
 
     def test_yanked_and_prerelease_versions_are_ignored(self):
         self.index["base-one"] += [release("0.4.2", yanked=True), release("0.5.0-rc.1")]
@@ -196,7 +211,7 @@ class PlanTests(unittest.TestCase):
         calls = []
 
         def cargo(arguments, check):
-            self.assertTrue(check)
+            self.assertIs(check, "--workspace" in arguments)
             calls.append(arguments[4:])
             version = "0.5.1" if len(calls) == 1 else "0.5.0"
             (self.root / "Cargo.lock").write_text(LOCK.replace('"0.4.1"', f'"{version}"'))
@@ -223,11 +238,13 @@ class PlanTests(unittest.TestCase):
         with mock.patch.object(chain.subprocess, "run", side_effect=cargo):
             chain.apply(self.root, plan)
 
-    def resolver(self, needs):
-        """Fake Cargo: an exact update also moves what the new version needs."""
+    def resolver(self, needs, first=None):
+        """Fake Cargo: an exact update also moves what it ``needs``, and moves nothing until what comes ``first`` did."""
         def cargo(arguments, check):
             lock = self.root / "Cargo.lock"
             crate, target = arguments[5].split("@")[0], arguments[7]
+            if first and crate in first and first[crate] not in chain.registry_packages(self.root):
+                return
             for name, version in ((crate, target), *needs.get(crate, ())):
                 head, _, tail = lock.read_text().partition(f'name = "{name}"\nversion = "')
                 lock.write_text(f'{head}name = "{name}"\nversion = "{version}{tail[tail.index(chr(34)):]}')
@@ -251,7 +268,43 @@ class PlanTests(unittest.TestCase):
         with self.resolver({"base-two": [("helper", "0.1.1")]}):
             plan = chain.apply_accepted(self.root, self.plan())
         self.assertEqual((plan.action, [update.crate for update in plan.updates]), ("propose", ["base-one"]))
-        self.assertEqual(chain.registry_versions(self.root), {"base-one@0.4.2", "base-two@1.0.0", "helper@0.1.0"})
+        self.assertEqual(chain.registry_packages(self.root), [("base-one", "0.4.2"), ("base-two", "1.0.0"), ("helper", "0.1.0")])
+
+    def test_updates_that_need_each_other_stay_together(self):
+        third, helper = (LOCK.split("\n\n")[2].replace("base-two", name) for name in ("base-three", "helper"))
+        (self.root / "Cargo.toml").write_text(MANIFEST + 'base-three = "1.0.0"\n')
+        (self.root / "Cargo.lock").write_text("\n".join((LOCK, third, helper)))
+        for crate, version in (("base-one", "0.4.2"), ("base-two", "1.0.1"), ("base-three", "1.0.1")):
+            self.index.setdefault(crate, [release("1.0.0")]).append(release(version))
+        self.close_by_hand("helper@1.0.1")
+
+        # base-one cannot move while the old base-two is locked, and base-three needs the closed helper.
+        with self.resolver({"base-three": [("helper", "1.0.1")]},
+                           first={"base-one": ("base-two", "1.0.1")}), \
+                mock.patch.dict(LISTED, {"base-two": ("base-two", "base-three")}):
+            plan = chain.apply_accepted(self.root, self.plan())
+        self.assertEqual((plan.action, [update.crate for update in plan.updates]), ("propose", ["base-two", "base-one"]))
+        self.assertEqual(plan.reasons, ("base-three 1.0.1 needs helper@1.0.1, which was proposed and closed",))
+        self.assertEqual([version for _, version in chain.registry_packages(self.root)], ["0.4.2", "1.0.1", "1.0.0", "1.0.0"])
+
+    def test_an_update_that_needs_a_held_one_is_held_too(self):
+        self.index["base-one"].append(release("0.4.2"))
+        self.index["base-two"].append(release("1.0.1"))
+        self.close_by_hand("helper@1.0.1")
+        (self.root / "Cargo.lock").write_text(LOCK + "\n" + LOCK.split("\n\n")[2].replace("base-two", "helper"))
+        with self.resolver({"base-two": [("helper", "1.0.1")]}, first={"base-one": ("base-two", "1.0.1")}):
+            plan = chain.apply_accepted(self.root, self.plan())
+        self.assertEqual((plan.action, plan.updates), ("wait", ()))
+        self.assertIn("base-one 0.4.2 cannot move without an update that is held", plan.reasons)
+
+    def test_a_git_package_does_not_excuse_a_closed_registry_version(self):
+        git, registry = (LOCK.split("\n\n")[2].replace("base-two", "helper").replace("1.0.0", version) for version in ("0.1.1", "0.1.0"))
+        git = git.replace("registry+https://github.com/rust-lang/crates.io-index", "git+https://example.com/helper#0a")
+        (self.root / "Cargo.lock").write_text("\n".join((LOCK, registry, git)))
+        self.index["base-two"].append(release("1.0.1"))
+        self.close_by_hand("helper@0.1.1")
+        with self.resolver({"base-two": [("helper", "0.1.1")]}):
+            self.assertEqual(chain.apply_accepted(self.root, self.plan()).action, "wait")
 
     def test_a_closed_version_that_main_already_has_holds_nothing(self):
         self.index["base-two"].append(release("1.0.1"))
@@ -260,6 +313,13 @@ class PlanTests(unittest.TestCase):
             plan = self.plan()
             self.assertEqual(chain.apply_accepted(self.root, plan), plan)
         self.assertEqual([update.crate for update in plan.updates], ["base-two"])
+
+    def test_an_update_can_need_another_one_first(self):
+        self.index["base-one"].append(release("0.4.2"))
+        self.index["base-two"].append(release("1.0.1"))
+        with self.resolver({}, first={"base-one": ("base-two", "1.0.1")}):
+            chain.apply(self.root, self.plan())
+        self.assertEqual(chain.registry_packages(self.root), [("base-one", "0.4.2"), ("base-two", "1.0.1")])
 
     def test_a_lockfile_that_did_not_move_is_an_error(self):
         self.index["base-one"].append(release("0.4.2"))
@@ -326,7 +386,7 @@ class FakeGitHub:
 
     def __init__(self, opened=(), closed=(), mergeable=True, main="b" * 40, on_write=lambda api, route: 201):
         self.opened, self.closed, self.mergeable, self.main = list(opened), list(closed), mergeable, main
-        self.on_write, self.writes = on_write, []
+        self.on_write, self.writes, self.leftover = on_write, [], "c" * 40
 
     def json(self, route):
         if "/pulls?state=open" in route:
@@ -339,6 +399,8 @@ class FakeGitHub:
             return {"mergeable": self.mergeable, "state": "open", **found[0]} if found else {"state": "closed"}
         if "/git/ref/" in route:
             return {"object": {"sha": self.main}}
+        if "/commits/automation/" in route:
+            return {"commit": {"tree": {"sha": self.leftover}}}
         return {"tree": {"sha": "t" * 40}}
 
     def send(self, method, route, payload=None, allow=()):
@@ -432,10 +494,21 @@ class ProposeTests(unittest.TestCase):
                 self.assertIn(result, self.run_propose(api))
                 self.assertEqual(api.writes[-1][1], last)
 
-    def test_a_branch_without_a_pull_request_is_reused(self):
+    def test_a_branch_without_a_pull_request_is_reused_but_never_moved(self):
         api = FakeGitHub(on_write=lambda _, route: 422 if route == "/git/refs" else 201)
         self.assertEqual(self.run_propose(api), "opened #99")
-        self.assertEqual([write[0] for write in api.writes[-3:]], ["POST", "PATCH", "POST"])
+        self.assertEqual([write[:2] for write in api.writes[-2:]], [("POST", "/git/refs"), ("POST", "/pulls")])
+        self.assertTrue(api.writes[-1][2]["head"].endswith("-" + "c" * 12), "named after the tree")
+        api.leftover, api.writes = "e" * 40, []
+        with self.assertRaisesRegex(chain.ChainError, "other content"):
+            self.run_propose(api)
+        self.assertEqual(api.writes[-1][1], "/git/refs")
+
+    def test_a_version_declined_after_the_plan_is_not_proposed(self):
+        declined = self.pull(8, "automation/crate-chain/x") | {"body": "<!-- crate-chain: base-one@0.4.2 -->"}
+        api = FakeGitHub(closed=[declined])
+        self.assertIn("declined after this plan", self.run_propose(api))
+        self.assertEqual(api.writes, [])
 
     def test_retire_closes_only_chain_pull_requests(self):
         api = FakeGitHub(opened=[self.pull(5, "automation/crate-chain/old"), self.pull(6, "dependabot/x")])
