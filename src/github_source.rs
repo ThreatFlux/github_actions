@@ -22,6 +22,13 @@ struct SourceEntry {
     sha: String,
 }
 
+/// A regular file in a commit.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct TrackedFile {
+    pub sha: String,
+    pub executable: bool,
+}
+
 impl GitHubClient {
     pub(crate) fn regular_files_at_commit(
         &self,
@@ -29,6 +36,16 @@ impl GitHubClient {
         repository: &str,
         commit_sha: &str,
     ) -> Result<BTreeMap<String, String>> {
+        let files = self.tracked_files_at_commit(owner, repository, commit_sha)?;
+        Ok(files.into_iter().map(|(path, file)| (path, file.sha)).collect())
+    }
+
+    pub(crate) fn tracked_files_at_commit(
+        &self,
+        owner: &str,
+        repository: &str,
+        commit_sha: &str,
+    ) -> Result<BTreeMap<String, TrackedFile>> {
         let response = self.get_with_retry(
             &format!("/repos/{owner}/{repository}/git/trees/{commit_sha}?recursive=1"),
             || format!("read tracked release source at {commit_sha}"),
@@ -44,7 +61,9 @@ impl GitHubClient {
             .filter(|entry| {
                 entry.kind == "blob" && matches!(entry.mode.as_str(), "100644" | "100755")
             })
-            .map(|entry| (entry.path, entry.sha))
+            .map(|entry| {
+                (entry.path, TrackedFile { sha: entry.sha, executable: entry.mode == "100755" })
+            })
             .collect())
     }
 

@@ -15,6 +15,7 @@ pub mod policy;
 pub mod release;
 pub mod remote;
 pub mod update;
+mod version_pin_config;
 pub mod version_pins;
 pub mod versioning;
 pub mod workflow;

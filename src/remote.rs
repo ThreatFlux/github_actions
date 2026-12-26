@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 
 use crate::{
-    github::{GitHubClient, PullRequestInfo, TreeEntry},
+    github::{GitHubClient, PullRequestInfo, TrackedFile, TreeEntry},
     model::{FileUpdate, UpdateChange},
 };
 
@@ -90,10 +90,13 @@ impl RemoteUpdatePublisher {
                 .map(Some);
         }
 
+        let tracked =
+            self.github.tracked_files_at_commit(&options.owner, &options.repo, &base_commit_sha)?;
         let branch_name = named_branch.unwrap_or_else(default_branch_name);
         self.github.create_branch(&options.owner, &options.repo, &branch_name, &base_commit_sha)?;
         let tree_entries = self.create_blobs(file_updates, options)?;
-        let commit_sha = self.create_update_commit(options, &base_commit_sha, &tree_entries)?;
+        let commit_sha =
+            self.create_update_commit(options, &base_commit_sha, &tree_entries, &tracked)?;
         self.github.update_branch(&options.owner, &options.repo, &branch_name, &commit_sha)?;
 
         let body = generate_pr_body(changes, &[&commit_sha]);
@@ -134,8 +137,11 @@ impl RemoteUpdatePublisher {
         };
 
         let tree_entries = self.create_blobs(file_updates, options)?;
-        let tracked = self.github.regular_files_at_commit(owner, repo, head)?;
-        if tree_entries.iter().all(|entry| tracked.get(&entry.path) == Some(&entry.sha)) {
+        let tracked = self.github.tracked_files_at_commit(owner, repo, head)?;
+        if tree_entries
+            .iter()
+            .all(|entry| tracked.get(&entry.path).is_some_and(|file| file.sha == entry.sha))
+        {
             return Ok(result(PullRequestAction::Unchanged));
         }
         if !recorded_commits(&open.body).any(|commit| commit == head) {
@@ -145,7 +151,7 @@ impl RemoteUpdatePublisher {
             );
         }
 
-        let commit_sha = self.create_update_commit(options, head, &tree_entries)?;
+        let commit_sha = self.create_update_commit(options, head, &tree_entries, &tracked)?;
         // Record the new commit first, and keep the old one, so a run that
         // stops between these two calls does not lock the next one out.
         let body = generate_pr_body(changes, &[head, &commit_sha]);
@@ -159,10 +165,26 @@ impl RemoteUpdatePublisher {
         options: &PullRequestOptions,
         parent: &str,
         entries: &[TreeEntry],
+        tracked: &BTreeMap<String, TrackedFile>,
     ) -> Result<String> {
+        let mut executables = BTreeSet::new();
+        for entry in entries {
+            let file = tracked.get(&entry.path).ok_or_else(|| {
+                anyhow!("'{}' is not a regular file in commit {parent}", entry.path)
+            })?;
+            if file.executable {
+                executables.insert(entry.path.clone());
+            }
+        }
         let (owner, repo) = (&options.owner, &options.repo);
         let base_tree_sha = self.github.commit_tree_sha(owner, repo, parent)?;
-        let tree_sha = self.github.create_tree(owner, repo, &base_tree_sha, entries)?;
+        let tree_sha = self.github.create_tree_with_executables(
+            owner,
+            repo,
+            &base_tree_sha,
+            entries,
+            &executables,
+        )?;
         self.github.create_commit_with_parents(
             owner,
             repo,
@@ -325,6 +347,10 @@ mod tests {
             .with_status(201)
             .with_body(r#"{"sha":"blobsha"}"#)
             .create();
+        let _base_files = server
+            .mock("GET", "/repos/acme/demo/git/trees/basecommitsha?recursive=1")
+            .with_body(r#"{"truncated":false,"tree":[{"path":".github/workflows/ci.yml","mode":"100644","type":"blob","sha":"old"}]}"#)
+            .create();
         let _tree = server
             .mock("POST", "/repos/acme/demo/git/trees")
             .with_status(201)
@@ -439,6 +465,10 @@ mod tests {
             .with_status(201)
             .with_body(r#"{"sha":"blobsha"}"#)
             .create();
+        let _base_files = server
+            .mock("GET", "/repos/acme/demo/git/trees/basecommitsha?recursive=1")
+            .with_body(r#"{"truncated":false,"tree":[{"path":"Cargo.toml","mode":"100644","type":"blob","sha":"old"}]}"#)
+            .create();
         let _tree = server
             .mock("POST", "/repos/acme/demo/git/trees")
             .with_status(201)
@@ -510,7 +540,7 @@ mod tests {
         }
     }
 
-    const EXISTING_BRANCH_RESPONSES: [(&str, &str, &str); 7] = [
+    const EXISTING_BRANCH_RESPONSES: [(&str, &str, &str); 6] = [
         ("GET", "/repos/acme/demo", r#"{"default_branch":"main"}"#),
         ("GET", "/repos/acme/demo/git/ref/heads/main", r#"{"object":{"sha":"basehead"}}"#),
         ("GET", "/repos/acme/demo/git/ref/heads/updates", r#"{"object":{"sha":"branchhead"}}"#),
@@ -519,9 +549,8 @@ mod tests {
         (
             "GET",
             "/repos/acme/demo/git/trees/branchhead?recursive=1",
-            r#"{"truncated":false,"tree":[{"path":"tools.env","mode":"100644","type":"blob","sha":"oldblob"}]}"#,
+            r#"{"truncated":false,"tree":[{"path":"tools.env","mode":"100755","type":"blob","sha":"oldblob"}]}"#,
         ),
-        ("POST", "/repos/acme/demo/git/trees", r#"{"sha":"newtree"}"#),
     ];
 
     /// A repository whose update branch already exists at `branchhead`.
@@ -543,6 +572,15 @@ mod tests {
                 .create(),
         );
         let writes = vec![
+            // `tools.env` is executable in the branch and has to stay so.
+            server
+                .mock("POST", "/repos/acme/demo/git/trees")
+                .match_body(Matcher::PartialJsonString(
+                    r#"{"base_tree":"branchtree","tree":[{"path":"tools.env","mode":"100755","type":"blob","sha":"newblob"}]}"#.into(),
+                ))
+                .with_body(r#"{"sha":"newtree"}"#)
+                .expect(refreshes)
+                .create(),
             server
                 .mock("POST", "/repos/acme/demo/git/commits")
                 .match_body(Matcher::PartialJsonString(r#"{"parents":["branchhead"]}"#.into()))

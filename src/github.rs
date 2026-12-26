@@ -1,4 +1,4 @@
-use std::{thread, time::Duration};
+use std::{collections::BTreeSet, thread, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::{
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 #[path = "github_source.rs"]
 mod source;
+pub(crate) use source::TrackedFile;
 
 #[derive(Debug, Clone)]
 pub struct GitHubClient {
@@ -671,13 +672,32 @@ impl GitHubClient {
         base_tree_sha: &str,
         entries: &[TreeEntry],
     ) -> Result<String> {
+        self.create_tree_with_executables(
+            owner,
+            repository,
+            base_tree_sha,
+            entries,
+            &BTreeSet::new(),
+        )
+    }
+
+    /// Like [`Self::create_tree`], but keeps the paths in `executables`
+    /// executable.
+    pub(crate) fn create_tree_with_executables(
+        &self,
+        owner: &str,
+        repository: &str,
+        base_tree_sha: &str,
+        entries: &[TreeEntry],
+        executables: &BTreeSet<String>,
+    ) -> Result<String> {
         let payload = CreateTreeRequest {
             base_tree: base_tree_sha,
             tree: entries
                 .iter()
                 .map(|entry| CreateTreeEntry {
                     path: &entry.path,
-                    mode: "100644",
+                    mode: if executables.contains(&entry.path) { "100755" } else { "100644" },
                     object_type: "blob",
                     sha: &entry.sha,
                 })

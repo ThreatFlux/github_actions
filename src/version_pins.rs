@@ -9,13 +9,12 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     ops::Range,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use regex::Regex;
 use semver::Version;
-use serde::Deserialize;
 
 use crate::{
     apt::AptClient,
@@ -23,110 +22,12 @@ use crate::{
     github::{GitHubClient, parse_version_tag},
     model::{FileUpdate, UpdateChange, UpdateChangeKind},
     update::UpdateMode,
+    version_pin_config::{AptPackage, Pin, Source, Track, VERSION_PLACEHOLDER, load_config},
 };
 
-const CONFIG_SCHEMA: u32 = 1;
-const VERSION_PLACEHOLDER: &str = "{version}";
 const MAX_TAG_PAGES: u32 = 10;
 /// GitHub lists at most 10,000 releases.
 const MAX_RELEASE_PAGES: u32 = 100;
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Config {
-    schema: u32,
-    #[serde(default, rename = "pin")]
-    pins: Vec<Pin>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-struct Pin {
-    name: String,
-    file: PathBuf,
-    /// Name in a `KEY=value` line, with an optional `export`, `ARG` or `ENV`.
-    key: Option<String>,
-    /// Regular expression with a `version` capture group.
-    pattern: Option<String>,
-    source: Source,
-    #[serde(default)]
-    track: Track,
-    /// Report the pin but never rewrite it.
-    #[serde(default)]
-    report_only: bool,
-    apt: Option<AptPackage>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
-enum Source {
-    #[serde(rename_all = "kebab-case")]
-    GithubReleases {
-        repository: String,
-        #[serde(default = "default_tag_prefix")]
-        tag_prefix: String,
-    },
-    #[serde(rename_all = "kebab-case")]
-    GithubTags {
-        repository: String,
-        #[serde(default = "default_tag_prefix")]
-        tag_prefix: String,
-    },
-    CratesIo {
-        #[serde(rename = "crate")]
-        name: String,
-    },
-}
-
-fn default_tag_prefix() -> String {
-    String::from("v")
-}
-
-/// How far a pin may move from the version it holds.
-#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum Track {
-    /// Stay on the pinned major version.
-    #[default]
-    Major,
-    /// Stay on the pinned major and minor version.
-    Minor,
-    /// Follow every stable version.
-    Any,
-}
-
-impl Track {
-    const fn allows(self, current: &Version, candidate: &Version) -> bool {
-        match self {
-            Self::Any => true,
-            Self::Major => candidate.major == current.major,
-            Self::Minor => candidate.major == current.major && candidate.minor == current.minor,
-        }
-    }
-}
-
-/// The apt package a pin installs.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-struct AptPackage {
-    repository: String,
-    suite: String,
-    #[serde(default = "default_component")]
-    component: String,
-    package: String,
-    /// Full package version, with `{version}` for the upstream version.
-    #[serde(default = "default_apt_version")]
-    version: String,
-    architectures: Vec<String>,
-}
-
-fn default_component() -> String {
-    String::from("main")
-}
-
-fn default_apt_version() -> String {
-    String::from(VERSION_PLACEHOLDER)
-}
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct VersionPinOptions {
@@ -285,16 +186,7 @@ impl VersionPinUpdater {
     /// in [`VersionPinReport::failures`], which callers must treat as an error.
     pub fn update(&self, options: &VersionPinOptions) -> Result<VersionPinReport> {
         let config = load_config(&options.repo_root.join(&options.pins_file))?;
-        let mut contents = BTreeMap::<PathBuf, String>::new();
-        // Find every pin in the unedited files before anything changes, so one
-        // pin's new version is never read as another pin's current version.
-        let located = config
-            .pins
-            .iter()
-            .map(|pin| locate(pin, read_once(&mut contents, &options.repo_root.join(&pin.file))?))
-            .collect::<Vec<Result<PinnedText>>>();
-        ensure_no_overlap(&config.pins, &located)?;
-
+        let (contents, located) = locate_all(&config.pins, &options.repo_root)?;
         let mut indexes = AptIndexes::new();
         let mut report = VersionPinReport {
             pins_declared: config.pins.len(),
@@ -476,43 +368,6 @@ fn choose(track: Track, pinned: &str, stable: &[StableVersion]) -> Result<Choice
     Ok(Choice { latest, newer_line, update_needed })
 }
 
-fn load_config(path: &Path) -> Result<Config> {
-    let text =
-        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
-    let config: Config = toml_edit::de::from_str(&text)
-        .with_context(|| format!("failed to parse {}", path.display()))?;
-    ensure!(
-        config.schema == CONFIG_SCHEMA,
-        "{} uses schema {}, expected {CONFIG_SCHEMA}",
-        path.display(),
-        config.schema
-    );
-    ensure!(!config.pins.is_empty(), "{} declares no pins", path.display());
-
-    let mut names = BTreeSet::new();
-    for pin in &config.pins {
-        ensure!(names.insert(&pin.name), "version pin '{}' is declared twice", pin.name);
-        ensure!(
-            pin.file.components().all(|part| matches!(part, Component::Normal(_))),
-            "version pin '{}' must name a file inside the repository",
-            pin.name
-        );
-        if let Some(package) = &pin.apt {
-            ensure!(
-                !package.architectures.is_empty(),
-                "version pin '{}' lists no apt architectures",
-                pin.name
-            );
-            ensure!(
-                package.version.contains(VERSION_PLACEHOLDER),
-                "version pin '{}' needs {VERSION_PLACEHOLDER} in its apt version",
-                pin.name
-            );
-        }
-    }
-    Ok(config)
-}
-
 fn split_repository(repository: &str) -> Result<(&str, &str)> {
     repository
         .split_once('/')
@@ -570,6 +425,20 @@ fn locate(pin: &Pin, text: &str) -> Result<PinnedText> {
         }
     }
     found.with_context(|| format!("no match in {}", pin.file.display()))
+}
+
+type LocatedPins = (BTreeMap<PathBuf, String>, Vec<Result<PinnedText>>);
+
+/// Find every pin in the unedited files before anything changes, so one pin's
+/// new version is never read as another pin's current version.
+fn locate_all(pins: &[Pin], repo_root: &Path) -> Result<LocatedPins> {
+    let mut contents = BTreeMap::new();
+    let located = pins
+        .iter()
+        .map(|pin| locate(pin, read_once(&mut contents, &repo_root.join(&pin.file))?))
+        .collect::<Vec<_>>();
+    ensure_no_overlap(pins, &located)?;
+    Ok((contents, located))
 }
 
 /// Two pins that cover the same text would overwrite each other's version.
