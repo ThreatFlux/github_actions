@@ -8,6 +8,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    ops::Range,
     path::{Component, Path, PathBuf},
 };
 
@@ -27,7 +28,8 @@ use crate::{
 const CONFIG_SCHEMA: u32 = 1;
 const VERSION_PLACEHOLDER: &str = "{version}";
 const MAX_TAG_PAGES: u32 = 10;
-const MAX_RELEASE_PAGES: u32 = 10;
+/// GitHub lists at most 10,000 releases.
+const MAX_RELEASE_PAGES: u32 = 100;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -257,9 +259,10 @@ type StableVersion = (Version, String);
 type AptIndexes = BTreeMap<[String; 4], BTreeMap<String, BTreeSet<String>>>;
 
 struct PinnedText {
-    matcher: Regex,
     version: String,
     line_number: usize,
+    /// Every place that holds the version, as byte ranges of the unedited file.
+    ranges: Vec<Range<usize>>,
 }
 
 #[derive(Debug, Clone)]
@@ -283,6 +286,15 @@ impl VersionPinUpdater {
     pub fn update(&self, options: &VersionPinOptions) -> Result<VersionPinReport> {
         let config = load_config(&options.repo_root.join(&options.pins_file))?;
         let mut contents = BTreeMap::<PathBuf, String>::new();
+        // Find every pin in the unedited files before anything changes, so one
+        // pin's new version is never read as another pin's current version.
+        let located = config
+            .pins
+            .iter()
+            .map(|pin| locate(pin, read_once(&mut contents, &options.repo_root.join(&pin.file))?))
+            .collect::<Vec<Result<PinnedText>>>();
+        ensure_no_overlap(&config.pins, &located)?;
+
         let mut indexes = AptIndexes::new();
         let mut report = VersionPinReport {
             pins_declared: config.pins.len(),
@@ -291,16 +303,23 @@ impl VersionPinUpdater {
             changes: Vec::new(),
             file_updates: Vec::new(),
         };
-        let mut changed = BTreeSet::new();
+        let mut edits = BTreeMap::<PathBuf, Vec<(Range<usize>, String)>>::new();
 
-        for pin in &config.pins {
+        for (pin, located) in config.pins.iter().zip(located) {
             let file = options.repo_root.join(&pin.file);
-            match self.check_file(pin, &file, &mut contents, &mut indexes) {
+            let checked = located.and_then(|pinned| {
+                let entry = self.check(pin, &file, &pinned, &mut indexes)?;
+                Ok((pinned, entry))
+            });
+            match checked {
                 Ok((pinned, entry)) => {
                     if entry.can_update() {
-                        let text = contents.get_mut(&file).expect("the pin was read from here");
-                        *text = rewrite(&pinned.matcher, text, &entry.latest_version);
-                        changed.insert(file);
+                        edits.entry(file).or_default().extend(
+                            pinned
+                                .ranges
+                                .into_iter()
+                                .map(|range| (range, entry.latest_version.clone())),
+                        );
                         report.changes.push(entry.change());
                     }
                     report.entries.push(entry);
@@ -312,8 +331,8 @@ impl VersionPinUpdater {
             }
         }
 
-        for file in changed {
-            let updated_content = contents.remove(&file).expect("a changed file was read");
+        for (file, edits) in edits {
+            let updated_content = apply_edits(&contents[&file], edits);
             if options.mode == UpdateMode::Apply {
                 fs::write(&file, &updated_content)
                     .with_context(|| format!("failed to write {}", file.display()))?;
@@ -323,15 +342,14 @@ impl VersionPinUpdater {
         Ok(report)
     }
 
-    fn check_file(
+    fn check(
         &self,
         pin: &Pin,
         file: &Path,
-        contents: &mut BTreeMap<PathBuf, String>,
+        pinned: &PinnedText,
         indexes: &mut AptIndexes,
-    ) -> Result<(PinnedText, VersionPinEntry)> {
-        let pinned = locate(pin, read_once(contents, file)?)?;
-        let stable = self.stable_versions(&pin.source, &pinned.version)?;
+    ) -> Result<VersionPinEntry> {
+        let stable = self.stable_versions(&pin.source)?;
         let choice = choose(pin.track, &pinned.version, &stable)?;
         let mut entry = VersionPinEntry {
             name: pin.name.clone(),
@@ -353,22 +371,17 @@ impl VersionPinUpdater {
                     self.missing_architectures(package, &entry.latest_version, indexes)?;
             }
         }
-        Ok((pinned, entry))
+        Ok(entry)
     }
 
-    fn stable_versions(&self, source: &Source, pinned: &str) -> Result<Vec<StableVersion>> {
+    fn stable_versions(&self, source: &Source) -> Result<Vec<StableVersion>> {
         let (names, prefix, origin) = match source {
             Source::CratesIo { name } => {
                 (self.crates_io.published_versions(name)?, "", format!("crate {name}"))
             }
             Source::GithubReleases { repository, tag_prefix } => {
                 let (owner, name) = split_repository(repository)?;
-                // The list is newest first, so it is complete enough once it
-                // reaches the pinned release.
-                let tags =
-                    self.github.published_release_tags(owner, name, MAX_RELEASE_PAGES, |tag| {
-                        tag.strip_prefix(tag_prefix.as_str()) == Some(pinned)
-                    })?;
+                let tags = self.github.published_release_tags(owner, name, MAX_RELEASE_PAGES)?;
                 (tags, tag_prefix.as_str(), format!("releases of {repository}"))
             }
             Source::GithubTags { repository, tag_prefix } => {
@@ -536,36 +549,58 @@ fn pin_matcher(pin: &Pin) -> Result<Regex> {
 /// Find the pinned version. Every place the pin matches must hold the same one.
 fn locate(pin: &Pin, text: &str) -> Result<PinnedText> {
     let matcher = pin_matcher(pin)?;
-    let mut found: Option<(String, usize)> = None;
+    let mut found: Option<PinnedText> = None;
     for captures in matcher.captures_iter(text) {
         let version = captures.name("version").context("the 'version' group did not match")?;
-        if let Some((first, _)) = &found {
+        if let Some(pinned) = &mut found {
             ensure!(
-                first == version.as_str(),
-                "{} holds both {first} and {}",
+                pinned.version == version.as_str(),
+                "{} holds both {} and {}",
                 pin.file.display(),
+                pinned.version,
                 version.as_str()
             );
+            pinned.ranges.push(version.range());
         } else {
-            let line_number = text[..version.start()].matches('\n').count() + 1;
-            found = Some((version.as_str().to_owned(), line_number));
+            found = Some(PinnedText {
+                version: version.as_str().to_owned(),
+                line_number: text[..version.start()].matches('\n').count() + 1,
+                ranges: vec![version.range()],
+            });
         }
     }
-    let (version, line_number) =
-        found.with_context(|| format!("no match in {}", pin.file.display()))?;
-    Ok(PinnedText { matcher, version, line_number })
+    found.with_context(|| format!("no match in {}", pin.file.display()))
 }
 
-fn rewrite(matcher: &Regex, text: &str, version: &str) -> String {
-    let mut updated = String::with_capacity(text.len());
-    let mut copied = 0;
-    for captures in matcher.captures_iter(text) {
-        let old = captures.name("version").expect("locate checked every match");
-        updated.push_str(&text[copied..old.start()]);
-        updated.push_str(version);
-        copied = old.end();
+/// Two pins that cover the same text would overwrite each other's version.
+fn ensure_no_overlap(pins: &[Pin], located: &[Result<PinnedText>]) -> Result<()> {
+    let mut ranges = pins
+        .iter()
+        .zip(located)
+        .filter_map(|(pin, located)| Some((pin, located.as_ref().ok()?)))
+        .flat_map(|(pin, pinned)| {
+            pinned.ranges.iter().map(move |range| (&pin.file, range.start, range.end, &pin.name))
+        })
+        .collect::<Vec<_>>();
+    ranges.sort();
+    for pair in ranges.windows(2) {
+        let ((file, _, end, first), (next_file, start, _, second)) = (pair[0], pair[1]);
+        ensure!(
+            file != next_file || end <= start,
+            "version pins '{first}' and '{second}' cover the same text in {}",
+            file.display()
+        );
     }
-    updated.push_str(&text[copied..]);
+    Ok(())
+}
+
+/// Replace ranges of `text`. They must not overlap.
+fn apply_edits(text: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
+    edits.sort_by_key(|(range, _)| range.start);
+    let mut updated = text.to_owned();
+    for (range, version) in edits.into_iter().rev() {
+        updated.replace_range(range, &version);
+    }
     updated
 }
 

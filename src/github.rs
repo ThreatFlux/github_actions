@@ -84,6 +84,7 @@ pub struct TreeEntry {
 pub struct PullRequestInfo {
     pub number: u64,
     pub url: String,
+    pub body: String,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -154,6 +155,18 @@ struct CreatedCommitResponse {
 struct PullRequestResponse {
     number: u64,
     html_url: String,
+    #[serde(default)]
+    body: Option<String>,
+}
+
+impl From<PullRequestResponse> for PullRequestInfo {
+    fn from(response: PullRequestResponse) -> Self {
+        Self {
+            number: response.number,
+            url: response.html_url,
+            body: response.body.unwrap_or_default(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -788,15 +801,14 @@ impl GitHubClient {
 
     /// Tags of published releases, newest first, without drafts and prereleases.
     ///
-    /// Reads pages until the list ends or a page holds a release for which
-    /// `reached` is true. Running into `max_pages` first is an error, because a
-    /// cut-off list could hide a newer release.
+    /// The whole list is read, because publication order is not version order: a
+    /// patch for an old line can come after a newer minor version. Running into
+    /// `max_pages` is an error, because a cut-off list could hide a release.
     pub fn published_release_tags(
         &self,
         owner: &str,
         repository: &str,
         max_pages: u32,
-        reached: impl Fn(&str) -> bool,
     ) -> Result<Vec<String>> {
         let mut tags = Vec::new();
         for page in 1..=max_pages {
@@ -809,8 +821,7 @@ impl GitHubClient {
                 .with_context(|| {
                     format!("failed to decode releases response for {owner}/{repository}")
                 })?;
-            let complete =
-                releases.len() < 100 || releases.iter().any(|release| reached(&release.tag_name));
+            let complete = releases.len() < 100;
             tags.extend(
                 releases
                     .into_iter()
@@ -1005,7 +1016,7 @@ impl GitHubClient {
         let pull_request = response.json::<PullRequestResponse>().with_context(|| {
             format!("failed to decode pull request response for {owner}/{repository}")
         })?;
-        Ok(PullRequestInfo { number: pull_request.number, url: pull_request.html_url })
+        Ok(pull_request.into())
     }
 
     pub fn find_open_pull_request(
@@ -1026,10 +1037,7 @@ impl GitHubClient {
         let pull_requests = response.json::<Vec<PullRequestResponse>>().with_context(|| {
             format!("failed to decode pull request list for {owner}/{repository}")
         })?;
-        Ok(pull_requests.into_iter().next().map(|pull_request| PullRequestInfo {
-            number: pull_request.number,
-            url: pull_request.html_url,
-        }))
+        Ok(pull_requests.into_iter().next().map(PullRequestInfo::from))
     }
 
     pub fn update_pull_request(
@@ -1049,7 +1057,7 @@ impl GitHubClient {
         let pull_request = response.json::<PullRequestResponse>().with_context(|| {
             format!("failed to decode updated pull request response for {owner}/{repository}")
         })?;
-        Ok(PullRequestInfo { number: pull_request.number, url: pull_request.html_url })
+        Ok(pull_request.into())
     }
 
     pub fn add_labels(

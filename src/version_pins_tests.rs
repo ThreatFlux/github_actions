@@ -347,35 +347,74 @@ fn invalid_declarations_stop_the_run() {
     }
 }
 
-#[test]
-fn release_list_is_read_until_the_pinned_version() {
-    let page = |first: u32| {
-        let releases = (0..100)
-            .map(|index| {
-                format!(
-                    r#"{{"tag_name":"v1.{}.0","draft":false,"prerelease":false}}"#,
-                    first - index
-                )
-            })
-            .collect::<Vec<_>>();
-        format!("[{}]", releases.join(","))
-    };
-    let run = |pinned: &str| {
-        let mut fixture = Fixture::new(&demo_pin(""));
-        fs::write(fixture.dir.path().join("tools.env"), format!("DEMO_VERSION={pinned}\n"))
-            .expect("tools.env");
-        for (number, first) in (1..=10).zip((0..10).map(|index| 5000 - index * 100)) {
-            fixture
-                .server
-                .mock("GET", "/repos/acme/demo/releases")
-                .match_query(Matcher::UrlEncoded("page".into(), number.to_string()))
-                .with_body(page(first))
-                .create();
-        }
-        fixture.run(UpdateMode::Status)
-    };
+fn release_page(tags: impl Iterator<Item = String>) -> String {
+    let releases = tags
+        .map(|tag| format!(r#"{{"tag_name":"{tag}","draft":false,"prerelease":false}}"#))
+        .collect::<Vec<_>>();
+    format!("[{}]", releases.join(","))
+}
 
-    assert_eq!(run("1.4850.0").entries[0].latest_version, "1.5000.0");
-    let beyond_the_cap = run("1.1.0");
-    assert!(beyond_the_cap.failures[0].error.contains("more releases than"));
+#[test]
+fn a_recent_backport_does_not_hide_a_newer_version_on_a_later_page() {
+    let mut fixture = Fixture::new(&demo_pin(""));
+    // The pin is on page one, below a backport published after 1.3.0.
+    let first = ["v1.2.1", "v1.2.0"].map(String::from).into_iter();
+    let first = first.chain((0..98).map(|patch| format!("v0.9.{patch}")));
+    for (number, body) in
+        [("1", release_page(first)), ("2", release_page([String::from("v1.3.0")].into_iter()))]
+    {
+        fixture
+            .server
+            .mock("GET", "/repos/acme/demo/releases")
+            .match_query(Matcher::UrlEncoded("page".into(), number.into()))
+            .with_body(body)
+            .create();
+    }
+    assert_eq!(fixture.run(UpdateMode::Status).status_problems(), ["demo: 1.2.0 is behind 1.3.0"]);
+}
+
+#[test]
+fn a_release_list_that_never_ends_is_a_failure() {
+    let page = release_page((0..100).map(|patch| format!("v1.2.{patch}")));
+    let report = Fixture::new(&demo_pin("")).releases(&page).run(UpdateMode::Status);
+    assert_eq!(report.entries, []);
+    assert!(report.failures[0].error.contains("more releases than"), "{:?}", report.failures);
+}
+
+#[test]
+fn pins_that_cover_the_same_text_stop_the_run_before_any_edit() {
+    let second = demo_pin("").replace("name = \"demo\"", "name = \"again\"");
+    let fixture = Fixture::new(&(demo_pin("") + &second)).releases(RELEASES);
+    let error = fixture.try_run(UpdateMode::Apply).expect_err("overlap");
+
+    assert!(format!("{error:#}").contains("'again' and 'demo' cover the same text"), "{error:#}");
+    assert_eq!(fixture.read("tools.env"), ENV_FILE);
+}
+
+#[test]
+fn every_pin_is_read_from_the_unedited_file() {
+    // Once `demo` moves to 1.3.0, this pattern would no longer match.
+    let second = r#"
+[[pin]]
+name = "other"
+file = "tools.env"
+pattern = 'DEMO_VERSION=1\.2\.0 # keep\nOTHER_VERSION=(?P<version>\S+)'
+track = "any"
+source = { type = "crates-io", crate = "other" }
+"#;
+    let mut fixture = Fixture::new(&(demo_pin("") + second)).releases(RELEASES);
+    fixture
+        .server
+        .mock("GET", "/crates/other")
+        .match_query(Matcher::Any)
+        .with_body(r#"{"crate":{"max_version":"10.0.0","max_stable_version":"10.0.0"},"versions":[{"num":"10.0.0","yanked":false}]}"#)
+        .create();
+    let report = fixture.run(UpdateMode::Apply);
+
+    assert_eq!(report.failures, []);
+    assert_eq!(report.entries[1].current_version, "9.0.0");
+    assert_eq!(
+        fixture.read("tools.env"),
+        ENV_FILE.replace("1.2.0", "1.3.0").replace("9.0.0", "10.0.0")
+    );
 }
