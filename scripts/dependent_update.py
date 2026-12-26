@@ -361,61 +361,77 @@ def apply(root: Path, plan: Plan) -> None:
             raise ChainError(f"Cargo.lock did not move to the planned version of {', '.join(update.crate for update in waiting)}")
 
 
+class Trial:
+    """Apply sets of planned updates to the original files, and keep the files of the last set that worked."""
+
+    def __init__(self, root: Path, plan: Plan) -> None:
+        self.root, self.plan = root, plan
+        self.original = self.accepted = {name: (root / name).read_bytes() for name in FILES}
+        self.before = set(published_packages(root))
+
+    def write(self, files: dict[str, bytes]) -> None:
+        """Put these files in place."""
+        for name, content in files.items():
+            (self.root / name).write_bytes(content)
+
+    def problem(self, updates: tuple[Update, ...]) -> str:
+        """Say why these updates cannot be proposed together, or nothing."""
+        self.write(self.original)
+        try:
+            apply(self.root, replace(self.plan, updates=updates))
+        except ChainError as error:
+            return f"is held: {error}"
+        except subprocess.CalledProcessError:
+            return "is held: Cargo cannot resolve it with the other versions"
+        added = {f"{name}@{version}" for name, version in set(published_packages(self.root)) - self.before}
+        if found := sorted(added & set(self.plan.refused)):
+            return f"needs {', '.join(found)}, {CLOSED}"
+        self.accepted = {name: (self.root / name).read_bytes() for name in FILES}
+        return ""
+
+    def largest(self) -> tuple[tuple[Update, ...], bool]:
+        """Return the most updates that work without the others, and whether the search was complete."""
+        # Some updates can only move together, so try sets of them, largest first.
+        every = self.plan.updates
+        smaller = itertools.chain.from_iterable(itertools.combinations(every, size) for size in range(len(every) - 1, 0, -1))
+        kept = next((updates for updates in itertools.islice(smaller, MAX_TRIALS) if not self.problem(updates)), ())
+        return kept, bool(kept) or next(smaller, None) is None
+
+    def extend(self, kept: tuple[Update, ...]) -> tuple[tuple[Update, ...], dict[Update, str]]:
+        """Add each other update that works beside these, and return the rest with their reasons."""
+        while True:
+            held = {}
+            for update in self.plan.updates:
+                if update in kept:
+                    continue
+                if reason := self.problem((*kept, update)):
+                    held[update] = reason
+                else:
+                    kept = (*kept, update)
+                    break
+            else:
+                return kept, held
+
+
 def apply_accepted(root: Path, plan: Plan) -> Plan:
     """Apply the plan without the updates that Cargo cannot resolve or that bring back a closed version.
 
     An update can require a closed version of another crate. Cargo then selects
     it although it was never planned, so compare the whole resolved lockfile.
     """
-    def files() -> dict[str, bytes]:
-        return {name: (root / name).read_bytes() for name in FILES}
-
-    def write(contents: dict[str, bytes]) -> None:
-        for name, content in contents.items():
-            (root / name).write_bytes(content)
-
-    original, before = files(), set(published_packages(root))
-    accepted = original
-
-    def problem(updates: tuple[Update, ...]) -> str:
-        """Apply these updates to the original files, and say why they cannot be proposed together."""
-        nonlocal accepted
-        write(original)
-        try:
-            apply(root, replace(plan, updates=updates))
-        except ChainError as error:
-            return f"is held: {error}"
-        except subprocess.CalledProcessError:
-            return "is held: Cargo cannot resolve it with the other versions"
-        added = {f"{name}@{version}" for name, version in set(published_packages(root)) - before}
-        if found := sorted(added & set(plan.refused)):
-            return f"needs {', '.join(found)}, {CLOSED}"
-        accepted = files()
-        return ""
-
-    if not problem(plan.updates):
+    trial = Trial(root, plan)
+    if not trial.problem(plan.updates):
         return plan
-    # Keep the most updates that work without the others. Some can only move
-    # together, so try sets of them, largest first.
-    smaller = itertools.chain.from_iterable(
-        itertools.combinations(plan.updates, size) for size in range(len(plan.updates) - 1, 0, -1))
-    kept = next((updates for updates in itertools.islice(smaller, MAX_TRIALS) if not problem(updates)), ())
-    reasons = [] if kept or next(smaller, None) is None else [
-        f"stopped after {MAX_TRIALS} combinations, so an update that only moves together with another can be missing"]
-    # After a search that ended early, add what still works one at a time. After a complete one this only finds the reasons.
-    held, added = dict.fromkeys(plan.updates, ""), True
-    while added:
-        added = False
-        for update in [update for update in held if update not in kept]:
-            held[update] = problem((*kept, update))
-            if not held[update]:
-                kept, added = (*kept, update), True
-    held = {update: reason for update, reason in held.items() if update not in kept}
-    if not kept and not any(CLOSED in reason for reason in held.values()):
-        raise ChainError("; ".join(f"{update.crate} {update.target} {reason}" for update, reason in held.items()))
+    kept, complete = trial.largest()
+    # After a complete search this only finds the reasons.
+    kept, held = trial.extend(kept)
+    reasons = [f"{update.crate} {update.target} {reason}" for update, reason in held.items()]
+    if not kept and not any(CLOSED in reason for reason in reasons):
+        raise ChainError("; ".join(reasons))
+    if not complete:
+        reasons.insert(0, f"stopped after {MAX_TRIALS} combinations, so updates that only move together can be missing")
     # Write the files that were checked. Resolving again could select something newer.
-    write(accepted)
-    reasons += [f"{update.crate} {update.target} {reason}" for update, reason in held.items()]
+    trial.write(trial.accepted)
     return replace(plan, action="propose" if kept else "wait", updates=kept, reasons=(*plan.reasons, *reasons))
 
 
