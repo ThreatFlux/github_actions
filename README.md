@@ -165,6 +165,9 @@ failed lookup is always reported as `lookup-failed`, never as current, and with
 check only reads the package index to see whether a version exists. It does not
 verify the repository signature; the build that installs the package must.
 
+Do not run this on untrusted changes from a runner that can reach internal
+networks, because the pin file chooses which servers are contacted.
+
 `--version-pins` runs alone. It cannot be combined with `--github-actions`,
 `--cargo` or `--all`.
 
@@ -179,6 +182,11 @@ update was built from, or is a link or an executable file there.
 
 A pin in a `Cargo.toml` must be `report-only`, because an edit would leave the
 lockfile behind. Update dependencies with `--cargo`.
+
+A value of only spaces for `version-pins`, `version-pins-file` or
+`expected-update-digest` is refused, and so is setting one of them where it has
+no effect. An exactly empty action input counts as unset, because GitHub passes
+an unset input that way. On the command line an empty value is refused too.
 
 Two pins may not cover the same text in a file.
 
@@ -336,7 +344,7 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `cargo` | `update`, `status` | `false` | Include cargo package dependency updates. |
 | `all` | `update`, `status` | `false` | Include both GitHub Actions and cargo updates. |
 | `version-pins` | `update`, `status` | `false` | Check [declared version pins](#declared-version-pins), and nothing else. |
-| `expected-update-digest` | `update` | empty | The `update-digest` of an earlier step. Needs `version-pins`. The run fails before writing anything if the updates differ, or if the value is only spaces. An exactly empty input counts as unset, because GitHub passes an unset input that way. On the command line an empty value is refused too. |
+| `expected-update-digest` | `update` | empty | The `update-digest` of an earlier step. Needs `version-pins`. The run fails before writing anything if the updates differ. |
 | `version-pins-file` | `update`, `status` | `.github/version-pins.toml` | Pin declarations, relative to the repository root. |
 | `branch-name` | `update` | generated | Branch name for the dependency-update pull request. |
 | `labels` | `update` | `dependencies` | Comma-separated labels for the dependency-update pull request. |

@@ -1,6 +1,10 @@
 //! `status` and `update` for declared version pins.
 
-use std::{fs::OpenOptions, io::Write as _, path::Path};
+use std::{
+    fs::OpenOptions,
+    io::Write as _,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use github_actions_maintainer::{
@@ -69,7 +73,10 @@ fn check(
     let updater = VersionPinUpdater::new(github, crates_io, AptClient::new()?);
     let report = updater.check(&VersionPinOptions {
         repo_root: repo.repo.clone(),
-        pins_file: targets.version_pins_file.clone(),
+        pins_file: targets
+            .version_pins_file
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(".github/version-pins.toml")),
     })?;
     print_report(&report);
     // An older runtime image ignores the `version-pins` input and leaves this

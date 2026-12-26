@@ -191,13 +191,10 @@ struct TargetArgs {
     #[arg(long = "version-pins", env = "INPUT_VERSION-PINS", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
     version_pins: bool,
 
-    /// Version pin declarations, relative to the repository root.
-    #[arg(
-        long = "version-pins-file",
-        env = "INPUT_VERSION-PINS-FILE",
-        default_value = ".github/version-pins.toml"
-    )]
-    version_pins_file: PathBuf,
+    /// Version pin declarations, relative to the repository root. The default is
+    /// `.github/version-pins.toml`.
+    #[arg(long = "version-pins-file", env = "INPUT_VERSION-PINS-FILE")]
+    version_pins_file: Option<PathBuf>,
 
     #[arg(long, env = "GITHUB_OUTPUT", hide = true)]
     github_output: Option<PathBuf>,
@@ -230,6 +227,10 @@ impl TargetArgs {
             !self.version_pins || !(self.github_actions || self.cargo || self.all),
             "--version-pins cannot be combined with another target; run them separately"
         );
+        if let Some(file) = &self.version_pins_file {
+            ensure!(self.version_pins, "--version-pins-file needs --version-pins");
+            ensure!(!file.to_string_lossy().trim().is_empty(), "the version pins file is blank");
+        }
         Ok(self.version_pins)
     }
 
@@ -258,8 +259,33 @@ fn main() {
     }
 }
 
+/// Refuse the version pin inputs for a command that would ignore them, so that
+/// nobody takes its success for a check of the pins.
+fn refuse_unused_inputs(command: &Commands) -> Result<()> {
+    let update = matches!(command, Commands::Update(_));
+    let pins = update || matches!(command, Commands::Status(_));
+    if let Commands::Pin(args) = command {
+        ensure!(
+            !args.targets.version_pins && args.targets.version_pins_file.is_none(),
+            "`pin` does not check version pins; use `status` or `update`"
+        );
+    }
+    // The action hands every input to every command. `false` is a default.
+    for (input, used, commands) in [
+        ("VERSION-PINS", pins, "`status` and `update`"),
+        ("VERSION-PINS-FILE", pins, "`status` and `update`"),
+        ("EXPECTED-UPDATE-DIGEST", update, "`update`"),
+    ] {
+        let set = std::env::var_os(format!("INPUT_{input}")).is_some_and(|value| value != "false");
+        ensure!(used || !set, "the input {} is only for {commands}", input.to_ascii_lowercase());
+    }
+    Ok(())
+}
+
 fn run(args: Vec<OsString>) -> Result<()> {
     let cli = Cli::parse_from(args);
+
+    refuse_unused_inputs(&cli.command)?;
 
     match cli.command {
         Commands::Pin(args) => run_pin(args, cli.github_api_base_url),

@@ -132,6 +132,9 @@ pub struct VersionPinReport {
 impl VersionPinReport {
     /// Write the updated files. If one of them changed since it was read, fail
     /// before the first write.
+    ///
+    /// An edit made between that comparison and the write is not noticed and is
+    /// lost. Do not let anything else edit the checkout meanwhile.
     pub fn apply(&self) -> Result<()> {
         for update in &self.file_updates {
             let current = fs::read(&update.file)

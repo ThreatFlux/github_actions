@@ -591,7 +591,7 @@ fn version_pins_run_alone_and_never_with_all() {
     with_env(&[], || {
         let selected = targets(&["bin", "status", "--version-pins"]);
         assert!(selected.only_version_pins().expect("alone"));
-        assert_eq!(selected.version_pins_file, PathBuf::from(".github/version-pins.toml"));
+        assert_eq!(selected.version_pins_file, None);
         assert!(!targets(&["bin", "status", "--all"]).only_version_pins().expect("others"));
         for other in ["--all", "--cargo", "--github-actions"] {
             targets(&["bin", "update", "--version-pins", other])
@@ -792,6 +792,56 @@ fn a_blank_expected_digest_is_refused_and_an_unset_one_is_not() {
             assert!(error.to_string().contains("digest is blank"), "{error:#}");
         }
         assert!(selected(&["--expected-update-digest", "abc"]).expect("digest"));
+    });
+}
+
+/// Start the program like `main` does. Every case fails while it reads its input.
+fn refused(environment: &[(&str, &str)], args: &[&str], expected: &str) {
+    let error = with_env(environment, || {
+        // SAFETY: `with_env` holds the environment lock.
+        let args = unsafe { input_env::normalize_inputs(args.iter().map(OsString::from)) };
+        match Cli::try_parse_from(&args) {
+            Ok(_) => super::run(args).expect_err(expected).to_string(),
+            Err(error) => error.to_string(),
+        }
+    });
+    assert!(error.contains(expected), "{environment:?} {args:?}: {error}");
+}
+
+#[test]
+fn blank_version_pin_inputs_are_refused() {
+    let invalid = "for '--version-pins";
+    refused(&[("INPUT_VERSION-PINS", " ")], &["bin", "update"], invalid);
+    refused(&[("INPUT_VERSION-PINS", "\t")], &["bin", "status"], invalid);
+    for blank in [&["--version-pins="][..], &["--version-pins= "], &["--version-pins", ""]] {
+        refused(&[], &[&["bin", "update"], blank].concat(), invalid);
+    }
+    let file = "version pins file is blank";
+    refused(&[("INPUT_VERSION-PINS-FILE", " ")], &["bin", "status", "--version-pins"], file);
+    refused(&[], &["bin", "status", "--version-pins", "--version-pins-file", " "], file);
+
+    // GitHub passes an unset input as an empty variable.
+    with_env(&[("INPUT_VERSION-PINS", ""), ("INPUT_VERSION-PINS-FILE", "")], || {
+        assert!(!target_args(parse(&["bin", "status"])).only_version_pins().expect("unset"));
+    });
+}
+
+#[test]
+fn version_pin_inputs_are_refused_where_they_do_nothing() {
+    refused(&[], &["bin", "pin", "--version-pins"], "`pin` does not check version pins");
+    refused(&[], &["bin", "pin", "--version-pins-file", "x"], "`pin` does not check");
+    refused(&[], &["bin", "status", "--version-pins-file", "x"], "needs --version-pins");
+    for command in ["policy", "release"] {
+        refused(&[("INPUT_VERSION-PINS", "true")], &["bin", command], "version-pins is only for");
+        refused(&[("INPUT_VERSION-PINS-FILE", "x")], &["bin", command], "file is only for");
+    }
+    for command in ["pin", "status", "policy", "release"] {
+        let digest = [("INPUT_EXPECTED-UPDATE-DIGEST", "abc"), ("INPUT_VERSION-PINS", "false")];
+        refused(&digest, &["bin", command], "digest is only for `update`");
+    }
+    // The action always sets the default of `version-pins`.
+    with_env(&[("INPUT_VERSION-PINS", "false"), ("INPUT_VERSION-PINS-FILE", "")], || {
+        super::refuse_unused_inputs(&parse(&["bin", "pin"]).command).expect("defaults");
     });
 }
 
