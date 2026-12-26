@@ -519,6 +519,27 @@ mod tests {
         commit: mockito::Mock,
     }
 
+    const EXISTING_BRANCH_RESPONSES: [(&str, &str, &str); 10] = [
+        ("GET", "/repos/acme/demo", r#"{"default_branch":"main"}"#),
+        ("GET", "/repos/acme/demo/git/ref/heads/main", r#"{"object":{"sha":"basehead"}}"#),
+        ("GET", "/repos/acme/demo/git/ref/heads/updates", r#"{"object":{"sha":"branchhead"}}"#),
+        ("GET", "/repos/acme/demo/git/commits/basehead", r#"{"tree":{"sha":"basetree"}}"#),
+        ("GET", "/repos/acme/demo/git/commits/branchhead", r#"{"tree":{"sha":"branchtree"}}"#),
+        (
+            "GET",
+            "/repos/acme/demo/git/trees/branchhead?recursive=1",
+            r#"{"truncated":false,"tree":[{"path":"tools.env","mode":"100644","type":"blob","sha":"oldblob"}]}"#,
+        ),
+        ("POST", "/repos/acme/demo/git/trees", r#"{"sha":"newtree"}"#),
+        ("PATCH", "/repos/acme/demo/git/refs/heads/updates", r#"{"object":{"sha":"newhead"}}"#),
+        (
+            "PATCH",
+            "/repos/acme/demo/pulls/7",
+            r#"{"number":7,"html_url":"https://example.test/7"}"#,
+        ),
+        ("POST", "/repos/acme/demo/pulls", r#"{"number":8,"html_url":"https://example.test/8"}"#),
+    ];
+
     /// A repository whose update branch already exists at `branchhead`.
     fn mock_existing_branch(
         server: &mut Server,
@@ -528,30 +549,7 @@ mod tests {
         commits: usize,
     ) -> ExistingBranch {
         let mut mocks = Vec::new();
-        for (method, path, body) in [
-            ("GET", "/repos/acme/demo", r#"{"default_branch":"main"}"#),
-            ("GET", "/repos/acme/demo/git/ref/heads/main", r#"{"object":{"sha":"basehead"}}"#),
-            ("GET", "/repos/acme/demo/git/ref/heads/updates", r#"{"object":{"sha":"branchhead"}}"#),
-            ("GET", "/repos/acme/demo/git/commits/basehead", r#"{"tree":{"sha":"basetree"}}"#),
-            ("GET", "/repos/acme/demo/git/commits/branchhead", r#"{"tree":{"sha":"branchtree"}}"#),
-            (
-                "GET",
-                "/repos/acme/demo/git/trees/branchhead?recursive=1",
-                r#"{"truncated":false,"tree":[{"path":"tools.env","mode":"100644","type":"blob","sha":"oldblob"}]}"#,
-            ),
-            ("POST", "/repos/acme/demo/git/trees", r#"{"sha":"newtree"}"#),
-            ("PATCH", "/repos/acme/demo/git/refs/heads/updates", r#"{"object":{"sha":"newhead"}}"#),
-            (
-                "PATCH",
-                "/repos/acme/demo/pulls/7",
-                r#"{"number":7,"html_url":"https://example.test/7"}"#,
-            ),
-            (
-                "POST",
-                "/repos/acme/demo/pulls",
-                r#"{"number":8,"html_url":"https://example.test/8"}"#,
-            ),
-        ] {
+        for (method, path, body) in EXISTING_BRANCH_RESPONSES {
             mocks.push(server.mock(method, path).with_body(body).create());
         }
         mocks.push(

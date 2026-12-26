@@ -9,10 +9,11 @@ mod cli_tests;
 
 use std::{
     ffi::OsString,
+    io::Write as _,
     path::{Path, PathBuf},
 };
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use clap::{Args, Parser, Subcommand};
 use github_actions_maintainer::{
     AptClient, CargoUpdateOptions, CargoUpdater, CratesIoClient, FileUpdate, GitHubClient, PinMode,
@@ -192,6 +193,9 @@ struct TargetArgs {
         default_value = ".github/version-pins.toml"
     )]
     version_pins_file: PathBuf,
+
+    #[arg(long, env = "GITHUB_OUTPUT", hide = true)]
+    github_output: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -432,6 +436,7 @@ fn run_update(
         combined_file_updates.extend(report.file_updates.clone());
     }
     if let Some(report) = &pins_report {
+        write_pins_output(args.targets.github_output.as_deref(), report)?;
         ensure_no_shared_files(&report.file_updates, &combined_file_updates)?;
         combined_changes.extend(report.changes.clone());
         combined_file_updates.extend(report.file_updates.clone());
@@ -548,6 +553,20 @@ fn check_version_pins(
         pins_file: pins_file.to_path_buf(),
         mode,
     })
+}
+
+/// Tell a workflow that this binary really checked the pins. An older runtime
+/// image ignores the `version-pins` input and leaves the output empty.
+fn write_pins_output(path: Option<&Path>, report: &VersionPinReport) -> Result<()> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| writeln!(file, "version-pins-checked={}", report.entries.len()))
+        .with_context(|| format!("failed to write {}", path.display()))
 }
 
 fn ensure_no_pin_problems(problems: &[String]) -> Result<()> {
@@ -712,6 +731,7 @@ fn run_status(
             github_api_base_url,
             crates_api_base_url,
         )?;
+        write_pins_output(args.targets.github_output.as_deref(), &report)?;
         print_version_pins(&report);
         ensure_no_pin_problems(&report.status_problems())?;
     }

@@ -604,3 +604,20 @@ fn version_pins_are_selected_alone_and_never_by_all() {
         assert_eq!(file, PathBuf::from("pins.toml"));
     });
 }
+
+#[test]
+fn version_pins_output_reports_only_completed_lookups() {
+    let output = tempfile::NamedTempFile::new().expect("output file");
+    let report = github_actions_maintainer::VersionPinReport {
+        pins_declared: 3,
+        entries: Vec::new(),
+        failures: Vec::new(),
+        changes: Vec::new(),
+        file_updates: Vec::new(),
+    };
+    super::write_pins_output(Some(output.path()), &report).expect("write output");
+    assert_eq!(
+        std::fs::read_to_string(output.path()).expect("read output"),
+        "version-pins-checked=0\n"
+    );
+}

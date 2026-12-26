@@ -167,6 +167,20 @@ Give scheduled runs a fixed `--branch-name`. A later run then leaves an
 unchanged pull request alone, or adds a commit when a newer version is out. It refuses to
 touch a branch that also holds commits made by someone else.
 
+An older runtime image ignores the `version-pins` input and would report
+success without checking anything. Assert the output in a workflow:
+
+```yaml
+      - id: pins
+        uses: ThreatFlux/github_actions@v0 # pin to a SHA in production
+        with:
+          command: status
+          version-pins: "true"
+      - run: test "${CHECKED:-0}" -gt 0
+        env:
+          CHECKED: ${{ steps.pins.outputs.version-pins-checked }}
+```
+
 Remote update mode:
 
 ```bash
@@ -327,10 +341,12 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 
 ### Outputs
 
-Every output is set by `release` and is empty for the other commands.
+Every output except `version-pins-checked` is set by `release` and is empty for
+the other commands.
 
 | Output | Description |
 |---|---|
+| `version-pins-checked` | Set by `status` and `update` with `version-pins`: how many pins were looked up. Empty when the runtime image predates the feature. |
 | `released` | `true` when a release was created, otherwise `false`. |
 | `release-draft` | `true` only for a newly created unpublished draft; native asset completion and publication remain pending. |
 | `version` | Released version without the tag prefix (also set on dry runs and tag-exists skips). |
