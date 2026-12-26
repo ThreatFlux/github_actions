@@ -959,7 +959,7 @@ impl ReleasePublisher {
                 existing.number,
                 &closing_body,
             )?;
-            self.stamp_replacement_closer(
+            let closure = self.stamp_replacement_closer(
                 owner,
                 repo,
                 existing.number,
@@ -967,6 +967,11 @@ impl ReleasePublisher {
                 commit_sha,
                 closed_at.as_deref(),
             );
+            // Someone acted on the proposal after this run closed it. Leave
+            // their action in place and open nothing; the next run starts over.
+            if closure == ReplacementClosureCheck::Superseded {
+                return Ok(None);
+            }
             let replacement_body = format!(
                 "{body}\n\nReplaces #{} because `{base}` moved past the base GitHub recorded for it.",
                 existing.number
@@ -1029,33 +1034,37 @@ impl ReleasePublisher {
         closing_body: &str,
         commit_sha: &str,
         closed_at: Option<&str>,
-    ) {
-        // Only this run's own closure may be stamped. Someone may reopen and
-        // close the proposal again before the closer is read; that closure
-        // has another time, so it is left unstamped.
+    ) -> ReplacementClosureCheck {
+        // Only this run's own closure may be stamped. Someone may reopen, or
+        // reopen and close, the proposal before the closer is read. GitHub
+        // then reports no closing time or another one.
         let Some(own_closure) = closed_at else {
-            return;
+            return ReplacementClosureCheck::Unconfirmed;
         };
         let Ok(actors) = self.github.pull_request_actors(owner, repo, number) else {
-            return;
+            return ReplacementClosureCheck::Unconfirmed;
         };
         if actors.closed_at.as_deref() != Some(own_closure) {
-            return;
+            return ReplacementClosureCheck::Superseded;
         }
         let Some(closer) = actors.closer.filter(|login| is_marker_login(login)) else {
-            return;
+            return ReplacementClosureCheck::Unconfirmed;
         };
         let Some(closed_at) = actors.closed_at.filter(|time| is_marker_time(time)) else {
-            return;
+            return ReplacementClosureCheck::Unconfirmed;
         };
         let Some(unstamped) = closing_body.strip_suffix(&replacement_marker(commit_sha)) else {
-            return;
+            return ReplacementClosureCheck::Unconfirmed;
         };
         let closure = ReplacementClosure { closer: &closer, closed_at: &closed_at };
         let stamped = format!("{unstamped}{}", replacement_marker_by(commit_sha, closure));
         // Only the body changes: someone may have reopened the proposal since
         // the closure was read, and the stamp must not close it again.
-        self.github.update_pull_request_body(owner, repo, number, &stamped).ok();
+        if self.github.update_pull_request_body(owner, repo, number, &stamped).is_ok() {
+            ReplacementClosureCheck::Stamped
+        } else {
+            ReplacementClosureCheck::Unconfirmed
+        }
     }
 
     fn build_commit(&self, options: &ReleaseOptions, prepared: &PreparedRelease) -> Result<String> {
@@ -1265,6 +1274,18 @@ fn replacement_marker(commit_sha: &str) -> String {
 pub(crate) struct ReplacementMarker<'a> {
     pub(crate) commit: &'a str,
     pub(crate) closure: Option<ReplacementClosure<'a>>,
+}
+
+/// What the replacing run learned about its own closure of a stale proposal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplacementClosureCheck {
+    /// The marker now names the account and time of this run's closure.
+    Stamped,
+    /// The closure could not be read or stamped. The marker stays unstamped.
+    Unconfirmed,
+    /// GitHub shows the proposal reopened, or closed at another time, since
+    /// this run closed it.
+    Superseded,
 }
 
 /// The account that closed a stale proposal and the time GitHub recorded.

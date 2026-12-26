@@ -961,10 +961,10 @@ fn the_stamp_leaves_a_proposal_reopened_meanwhile_open() {
 
 /// A maintainer reopens the stale proposal and closes it again after the
 /// replacing run closed it and before the run reads who closed it. That later
-/// closure is the maintainer's, so the run does not stamp it as its own and
-/// the marker stays unstamped.
+/// closure is the maintainer's, so the run does not stamp it as its own, and
+/// it stops before replacing the proposal the maintainer closed.
 #[test]
-fn a_closure_made_after_the_replacing_close_is_not_stamped() {
+fn a_closure_made_after_the_replacing_close_stops_the_run() {
     let temp_dir = write_fixture_repo();
     let mut server = Server::new();
     let _range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
@@ -989,6 +989,98 @@ fn a_closure_made_after_the_replacing_close_is_not_stamped() {
         })
         .expect(0)
         .create();
+    let create = server.mock("POST", "/repos/acme/demo/pulls").expect(0).create();
+    let reopen = server
+        .mock("PATCH", "/repos/acme/demo/pulls/88")
+        .match_body(Matcher::PartialJsonString(r#"{"state":"open"}"#.into()))
+        .expect(0)
+        .create();
+    let _no_tagging = mock_no_tagging(&mut server);
+
+    let report = run(&server, temp_dir.path(), false);
+
+    // The later closure is someone else's decision: the run stops without
+    // stamping, replacing or reopening the proposal.
+    assert_eq!(report.outcome, ReleaseOutcome::SkippedRace);
+    assert_eq!(report.pull_request_number, None);
+    close.assert();
+    later_closure.assert();
+    stamp.assert();
+    create.assert();
+    reopen.assert();
+}
+
+/// A maintainer reopens the stale proposal after the replacing run closed it
+/// and before the run reads who closed it. GitHub then shows no closure, so the
+/// run leaves the reopened proposal as it is and opens no replacement.
+#[test]
+fn a_reopen_after_the_replacing_close_stops_the_run() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let _range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
+    let _tag_missing = mock_tag_lookup(&mut server, "v0.2.4", 404, NOT_FOUND);
+    let _proposal = mock_open_proposal_with_base(&mut server, 88, "olderbasesha");
+    let _branch_recheck = mock_release_branch_recheck(&mut server, "newcommitsha");
+    let _build = mock_build_chain(&mut server);
+    let close = server
+        .mock("PATCH", "/repos/acme/demo/pulls/88")
+        .match_body(closes_with_replacement_marker())
+        .expect(1)
+        .with_status(200)
+        .with_body(CLOSED_88_AT_REPLACEMENT)
+        .create();
+    let reopened = server
+        .mock("GET", "/repos/acme/demo/issues/88")
+        .expect(1)
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"user":{{"login":"{RELEASE_ACCOUNT}","type":"User"}},"closed_by":null,"closed_at":null}}"#
+        ))
+        .create();
+    let writes = server
+        .mock("PATCH", "/repos/acme/demo/pulls/88")
+        .match_request(|request| {
+            !String::from_utf8_lossy(request.body().unwrap_or(&Vec::new()))
+                .contains("Replaced by a pull request opened from the current")
+        })
+        .expect(0)
+        .create();
+    let create = server.mock("POST", "/repos/acme/demo/pulls").expect(0).create();
+    let _no_tagging = mock_no_tagging(&mut server);
+
+    let report = run(&server, temp_dir.path(), false);
+
+    assert_eq!(report.outcome, ReleaseOutcome::SkippedRace);
+    close.assert();
+    reopened.assert();
+    writes.assert();
+    create.assert();
+}
+
+/// When the closure can't be read, nothing shows that anyone else acted, so
+/// the run still opens the replacement and leaves the marker unstamped.
+#[test]
+fn an_unreadable_closure_still_opens_the_replacement() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let _range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
+    let _tag_missing = mock_tag_lookup(&mut server, "v0.2.4", 404, NOT_FOUND);
+    let _proposal = mock_open_proposal_with_base(&mut server, 88, "olderbasesha");
+    let _branch_recheck = mock_release_branch_recheck(&mut server, "newcommitsha");
+    let _build = mock_build_chain(&mut server);
+    let close = server
+        .mock("PATCH", "/repos/acme/demo/pulls/88")
+        .match_body(closes_with_replacement_marker())
+        .expect(1)
+        .with_status(200)
+        .with_body(CLOSED_88_AT_REPLACEMENT)
+        .create();
+    let unreadable = server
+        .mock("GET", "/repos/acme/demo/issues/88")
+        .expect_at_least(1)
+        .with_status(500)
+        .with_body(r#"{"message":"Server Error"}"#)
+        .create();
     let create = server
         .mock("POST", "/repos/acme/demo/pulls")
         .expect(1)
@@ -1002,8 +1094,7 @@ fn a_closure_made_after_the_replacing_close_is_not_stamped() {
     assert_eq!(report.outcome, ReleaseOutcome::PullRequestCreated);
     assert_eq!(report.pull_request_number, Some(89));
     close.assert();
-    later_closure.assert();
-    stamp.assert();
+    unreadable.assert();
     create.assert();
 }
 
