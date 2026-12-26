@@ -77,7 +77,7 @@ inputs:
     required: false
     default: ""
   expected-update-digest:
-    description: The update-digest output of an earlier update step. The run fails before writing anything if the updates differ from it, or if an updated file changed on the base branch since the checkout. Leave empty to skip the check. (update only)
+    description: The update-digest output of an earlier update step. The run fails before writing anything if the updates differ from it. With create-pr it also fails if an updated file changed on the base branch since the checkout. Leave empty to skip the check. (update only)
     required: false
     default: ""
   branch-name:

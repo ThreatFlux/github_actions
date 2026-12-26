@@ -173,6 +173,10 @@ nothing. Delete the branch after its pull request is merged or closed. When
 nothing is left to update but that pull request is still open, the run fails and
 names it, so that someone closes it.
 
+Put such a job in a `concurrency` group. If two runs refresh the same pull
+request at once, one can overwrite the commit record of the other. Later runs
+then leave the branch alone until someone deletes it.
+
 Two pins may not cover the same text in a file.
 
 An older runtime image ignores the `version-pins` input and would report
@@ -328,7 +332,7 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `cargo` | `update`, `status` | `false` | Include cargo package dependency updates. |
 | `all` | `update`, `status` | `false` | Include both GitHub Actions and cargo updates. |
 | `version-pins` | `update`, `status` | `false` | Include [declared version pins](#declared-version-pins). |
-| `expected-update-digest` | `update` | empty | The `update-digest` of an earlier step. The run fails before writing anything if the updates differ, or if an updated file changed on the base branch since the checkout. |
+| `expected-update-digest` | `update` | empty | The `update-digest` of an earlier step. The run fails before writing anything if the updates differ. With `create-pr` it also fails if an updated file changed on the base branch since the checkout. |
 | `version-pins-file` | `update`, `status` | `.github/version-pins.toml` | Pin declarations, relative to the repository root. |
 | `branch-name` | `update` | generated | Branch name for the dependency-update pull request. A later run with the same name updates the open pull request. |
 | `labels` | `update` | `dependencies` | Comma-separated labels for the dependency-update pull request. |

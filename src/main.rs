@@ -434,6 +434,7 @@ fn run_update(
         pins_report.as_ref().map(VersionPinReport::unresolved_problems).unwrap_or_default();
 
     if let Some(report) = &pins_report {
+        print_version_pins(report);
         write_pins_output(args.targets.github_output.as_deref(), report)?;
     }
     let (combined_changes, combined_file_updates) =
@@ -645,10 +646,8 @@ fn ensure_expected_updates(
     expected: &str,
     output: Option<&Path>,
 ) -> Result<()> {
-    if expected.is_empty() && output.is_none() {
-        return Ok(());
-    }
     let digest = update_digest(repo_root, updates)?;
+    println!("Update digest: {digest}");
     write_output(output, "update-digest", &digest)?;
     if !expected.is_empty() && expected != digest {
         anyhow::bail!("the updates differ from the expected digest {expected}; verify them again");
