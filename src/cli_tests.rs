@@ -726,9 +726,10 @@ source = { type = "crates-io", crate = "left" }
 }
 
 /// Run a named update pull request job for two pins at 1.0.0, with the given
-/// upstream releases and open pull requests. It must not write anything.
+/// upstream releases. `open` lists the open pull requests of the branch, or is
+/// `None` when the branch does not exist. The job must not write anything.
 #[allow(clippy::significant_drop_tightening)]
-fn run_named_update(demo: &str, other: &str, open: &str) -> Result<(), String> {
+fn run_named_update(demo: &str, other: &str, open: Option<&str>) -> Result<(), String> {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("tools.env"), "DEMO_VERSION=1.0.0\nOTHER_VERSION=1.0.0\n")
         .expect("tools");
@@ -754,11 +755,16 @@ source = { type = "github-releases", repository = "acme/other" }
         ("/repos/acme/other/releases", other),
         ("/repos/acme/demo", r#"{"default_branch":"main"}"#),
         ("/repos/acme/demo/git/ref/heads/main", r#"{"object":{"sha":"base"}}"#),
-        ("/repos/acme/demo/pulls", open),
+        ("/repos/acme/demo/pulls", open.unwrap_or("[]")),
     ]
     .map(|(path, body)| {
         server.mock("GET", path).match_query(mockito::Matcher::Any).with_body(body).create()
     });
+    let _branch = server
+        .mock("GET", "/repos/acme/demo/git/ref/heads/updates")
+        .with_status(if open.is_some() { 200 } else { 404 })
+        .with_body(r#"{"object":{"sha":"tip"}}"#)
+        .create();
     let writes = ["PATCH", "POST"]
         .map(|method| server.mock(method, mockito::Matcher::Any).expect(0).create());
     let root = dir.path().to_str().expect("path");
@@ -782,18 +788,28 @@ const OPEN_PROPOSAL: &str = r#"[{"number":7,"html_url":"https://example.test/7"}
 #[test]
 fn a_proposal_left_open_after_its_update_was_withdrawn_is_flagged() {
     // 1.1.0 was proposed and then withdrawn, so 1.0.0 is the latest again.
-    let flagged = run_named_update(CURRENT_RELEASE, CURRENT_RELEASE, OPEN_PROPOSAL)
+    let flagged = run_named_update(CURRENT_RELEASE, CURRENT_RELEASE, Some(OPEN_PROPOSAL))
         .expect_err("open proposal");
     assert!(flagged.contains("https://example.test/7 is still open"), "{flagged}");
-    run_named_update(CURRENT_RELEASE, CURRENT_RELEASE, "[]").expect("no open proposal");
+    run_named_update(CURRENT_RELEASE, CURRENT_RELEASE, None).expect("no branch");
+}
+
+#[test]
+fn a_leftover_branch_is_flagged_when_nothing_is_left_to_update() {
+    // Its pull request was merged or closed, but it would block the next update.
+    let flagged =
+        run_named_update(CURRENT_RELEASE, CURRENT_RELEASE, Some("[]")).expect_err("branch");
+    assert!(flagged.contains("branch updates already exists"), "{flagged}");
 }
 
 #[test]
 fn a_failed_lookup_publishes_nothing() {
     // `other` could be updated, but nobody knows whether `demo` could be too.
-    for (other, open) in
-        [(NEWER_RELEASE, "[]"), (NEWER_RELEASE, OPEN_PROPOSAL), (CURRENT_RELEASE, OPEN_PROPOSAL)]
-    {
+    for (other, open) in [
+        (NEWER_RELEASE, None),
+        (NEWER_RELEASE, Some(OPEN_PROPOSAL)),
+        (CURRENT_RELEASE, Some(OPEN_PROPOSAL)),
+    ] {
         let failed = run_named_update("[]", other, open).expect_err("failed lookup");
         assert!(failed.contains("lookup failed") && !failed.contains("still open"), "{failed}");
     }
@@ -801,10 +817,29 @@ fn a_failed_lookup_publishes_nothing() {
 
 #[test]
 fn guarded_update_is_another_name_for_update() {
-    let Commands::Update(args) =
-        parse(&["bin", "guarded-update", "--expected-update-digest", "abc"]).command
-    else {
-        panic!("expected the update command");
+    with_env(&[], || {
+        let Commands::Update(args) =
+            parse(&["bin", "guarded-update", "--expected-update-digest", "abc"]).command
+        else {
+            panic!("expected the update command");
+        };
+        assert_eq!(args.expected_update_digest, "abc");
+    });
+}
+
+#[test]
+fn one_file_named_by_two_paths_is_still_shared() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(dir.path().join("ci")).expect("directory");
+    std::fs::write(dir.path().join("ci/a.yml"), "").expect("file");
+    std::fs::write(dir.path().join("ci/b.yml"), "").expect("file");
+    let update = |path: &str| {
+        [github_actions_maintainer::FileUpdate {
+            file: dir.path().join(path),
+            updated_content: String::new(),
+        }]
     };
-    assert_eq!(args.expected_update_digest, "abc");
+    super::ensure_no_shared_files(&update("ci/a.yml"), &update("ci/../ci/a.yml"))
+        .expect_err("same file");
+    super::ensure_no_shared_files(&update("ci/a.yml"), &update("ci/b.yml")).expect("two files");
 }

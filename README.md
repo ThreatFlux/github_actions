@@ -146,7 +146,7 @@ architectures = ["amd64", "arm64"]
 | Field | Meaning |
 |---|---|
 | `key` or `pattern` | Where the version is. A `pattern` needs a `version` group. Every match must hold the same version, and `update` rewrites them all. |
-| `source` | `github-releases` or `github-tags` with `repository` and an optional `tag-prefix` (default `v`), or `crates-io` with `crate`. Drafts, prereleases and yanked versions never count. |
+| `source` | `github-releases` or `github-tags` with `repository` and an optional `tag-prefix` (default `v`), or `crates-io` with `crate`. Drafts, prereleases and yanked versions never count. A tag does not say whether its release is a prerelease, so `github-tags` only skips names with a suffix such as `-rc.1`. |
 | `track` | `major` (default) stays on the pinned major version, `minor` on the pinned minor version, `any` follows every stable version. A newer version outside the track is shown as `newer-line` and does not fail the run. |
 | `report-only` | `true` reports an outdated pin but never rewrites it. Use it when a version cannot change alone, for example next to a checksum. |
 | `apt` | The package the pin installs. `update` proposes a version only when the repository lists it for every architecture. |
@@ -167,8 +167,13 @@ verify the repository signature; the build that installs the package must.
 
 Give scheduled runs a fixed `--branch-name`, so that one proposal is open at a
 time. A run never writes to a branch that exists: it fails and names the open
-pull request, also when nothing is left to update. Merge or close that pull
-request and delete its branch, and the next run proposes the current updates.
+pull request, if there is one, also when nothing is left to update. Merge or
+close that pull request and delete its branch, and the next run proposes the
+current updates.
+
+A local `update` that changes a `Cargo.toml` also refreshes the lockfiles. With
+`--create-pr` the pull request changes only the manifest, so update `Cargo.lock`
+on its branch.
 
 Two pins may not cover the same text in a file.
 

@@ -84,19 +84,19 @@ impl RemoteUpdatePublisher {
         }))
     }
 
-    /// The open pull request on the named branch, if there is one.
+    /// Fail if the named branch exists.
     ///
-    /// Call it when a run finds nothing to update: a pull request that an
-    /// earlier run left open then proposes updates that no longer apply.
-    pub fn open_proposal(&self, options: &PullRequestOptions) -> Result<Option<String>> {
+    /// Call it when a run finds nothing to update: an open pull request from an
+    /// earlier run then proposes updates that no longer apply, and any other
+    /// leftover branch would block the next update.
+    pub fn ensure_no_leftover_branch(&self, options: &PullRequestOptions) -> Result<()> {
+        // A generated branch name never matches an earlier run.
         let Some(branch) = options.branch_name.as_deref().filter(|name| !name.trim().is_empty())
         else {
-            return Ok(None);
+            return Ok(());
         };
         let (base, _) = self.base(options)?;
-        let open =
-            self.github.find_open_pull_request(&options.owner, &options.repo, branch, &base)?;
-        Ok(open.map(|open| open.url))
+        self.ensure_unused_branch(options, branch, &base)
     }
 
     /// An existing branch is never written to, whoever made it: someone may

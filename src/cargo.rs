@@ -101,8 +101,7 @@ impl CargoUpdater {
         }
 
         if options.mode == UpdateMode::Apply && !file_updates.is_empty() {
-            write_file_updates(&file_updates)?;
-            refresh_lockfiles(&repo_root)?;
+            apply_updates(&file_updates, &repo_root)?;
         }
 
         Ok(CargoUpdateReport {
@@ -529,11 +528,14 @@ pub(crate) fn get_item_mut<'a>(item: &'a mut Item, path: &[String]) -> Option<&'
     get_item_mut(next, &path[1..])
 }
 
-/// Write updates that were computed in [`UpdateMode::DryRun`], and refresh the
-/// Cargo lockfiles below `lockfile_root` when it is given.
-pub fn apply_updates(file_updates: &[FileUpdate], lockfile_root: Option<&Path>) -> Result<()> {
+/// Write updates that were computed in [`UpdateMode::DryRun`]. When one of them
+/// is a Cargo manifest, also refresh the lockfiles below `repo_root`.
+pub fn apply_updates(file_updates: &[FileUpdate], repo_root: &Path) -> Result<()> {
     write_file_updates(file_updates)?;
-    lockfile_root.map_or(Ok(()), refresh_lockfiles)
+    if file_updates.iter().any(|update| update.file.ends_with("Cargo.toml")) {
+        refresh_lockfiles(repo_root)?;
+    }
+    Ok(())
 }
 
 fn refresh_lockfiles(repo_root: &Path) -> Result<()> {

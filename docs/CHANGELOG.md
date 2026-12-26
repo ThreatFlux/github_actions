@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A local `update` writes nothing until every selected target has been checked, so with `--all` a failed Cargo lookup no longer leaves the workflow updates applied. Run the targets separately to apply them on their own
 - `update --create-pr` checks first whether the `--branch-name` branch exists. If it does, the run writes nothing and names the open pull request
 - `auto-release.yml` and `reusable-auto-release.yml` call the root action with `command: release` instead of the `release/` sub-action
 

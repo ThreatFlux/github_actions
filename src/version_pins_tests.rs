@@ -263,6 +263,58 @@ fn vanished_package_is_a_problem_even_when_the_version_is_latest() {
 }
 
 #[test]
+fn a_pin_in_a_cargo_manifest_refreshes_the_lockfile() {
+    let fixture = Fixture::new(
+        r#"
+[[pin]]
+name = "dependency"
+file = "Cargo.toml"
+pattern = 'left = "=(?P<version>[^"]+)"'
+source = { type = "github-releases", repository = "acme/demo" }
+"#,
+    )
+    .releases(RELEASES);
+    let write = |path: &str, content: &str| {
+        let path = fixture.dir.path().join(path);
+        fs::create_dir_all(path.parent().expect("directory")).expect("directory");
+        fs::write(path, content).expect("file");
+    };
+    // A local registry copy, so that cargo needs no network.
+    write(
+        ".cargo/config.toml",
+        "[source.crates-io]\nreplace-with = \"local\"\n[source.local]\ndirectory = \"vendor\"\n",
+    );
+    let checksum = "0".repeat(64);
+    for version in ["1.2.0", "1.3.0"] {
+        let package = format!("[package]\nname = \"left\"\nversion = \"{version}\"\n");
+        write(&format!("vendor/left-{version}/Cargo.toml"), &package);
+        write(&format!("vendor/left-{version}/src/lib.rs"), "");
+        let sums = format!(r#"{{"files":{{}},"package":"{checksum}"}}"#);
+        write(&format!("vendor/left-{version}/.cargo-checksum.json"), &sums);
+    }
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = \"=1.2.0\"\n",
+    );
+    write("src/lib.rs", "");
+    write(
+        "Cargo.lock",
+        &format!(
+            "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"left\",\n]\n\n[[package]]\nname = \"left\"\nversion = \"1.2.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{checksum}\"\n"
+        ),
+    );
+    let read = |path: &str| fs::read_to_string(fixture.dir.path().join(path)).expect("read");
+
+    fixture.run(UpdateMode::DryRun);
+    assert!(read("Cargo.lock").contains("version = \"1.2.0\""));
+    fixture.run(UpdateMode::Apply);
+
+    assert!(read("Cargo.toml").contains("left = \"=1.3.0\""));
+    let lockfile = read("Cargo.lock");
+    assert!(lockfile.contains("name = \"left\"\nversion = \"1.3.0\""), "{lockfile}");
+}
+
+#[test]
 fn a_package_that_no_index_lists_is_a_problem() {
     let pins = demo_pin(APT).replace("package = \"demo\"", "package = \"absent\"");
     let fixture = Fixture::new(&pins)

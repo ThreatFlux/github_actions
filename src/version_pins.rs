@@ -18,6 +18,7 @@ use semver::Version;
 
 use crate::{
     apt::AptClient,
+    cargo::apply_updates,
     crates_io::CratesIoClient,
     github::{GitHubClient, parse_version_tag},
     model::{FileUpdate, UpdateChange, UpdateChangeKind},
@@ -225,11 +226,10 @@ impl VersionPinUpdater {
 
         for (file, edits) in edits {
             let updated_content = apply_edits(&contents[&file], edits);
-            if options.mode == UpdateMode::Apply {
-                fs::write(&file, &updated_content)
-                    .with_context(|| format!("failed to write {}", file.display()))?;
-            }
             report.file_updates.push(FileUpdate { file, updated_content });
+        }
+        if options.mode == UpdateMode::Apply {
+            apply_updates(&report.file_updates, &options.repo_root)?;
         }
         Ok(report)
     }

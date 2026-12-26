@@ -462,7 +462,8 @@ fn run_update(
             pins_report.as_ref().filter(|_| unresolved_pins.is_empty()),
         );
         if remote_mode && !args.dry_run {
-            ensure_no_open_proposal(remote_client(github_api_base_url, token)?, repo_args)?;
+            RemoteUpdatePublisher::new(remote_client(github_api_base_url, token)?)
+                .ensure_no_leftover_branch(&pull_request_options(repo_args, false)?)?;
         }
         return ensure_no_pin_problems(&unresolved_pins);
     }
@@ -481,13 +482,7 @@ fn run_update(
         return ensure_no_pin_problems(&unresolved_pins);
     }
 
-    let refresh = cargo_report.as_ref().is_some_and(|report| !report.file_updates.is_empty());
-    update_checkout(
-        &combined_file_updates,
-        combined_changes.len(),
-        refresh.then_some(repo_root.as_path()),
-        args.dry_run,
-    )?;
+    update_checkout(&combined_file_updates, combined_changes.len(), &repo_root, args.dry_run)?;
     print_update_changes(&combined_changes);
 
     ensure_no_pin_problems(&unresolved_pins)
@@ -501,11 +496,11 @@ fn resolve_repo_root(path: &Path) -> Result<PathBuf> {
 fn update_checkout(
     file_updates: &[FileUpdate],
     changes: usize,
-    lockfile_root: Option<&Path>,
+    repo_root: &Path,
     dry_run: bool,
 ) -> Result<()> {
     if !dry_run {
-        apply_updates(file_updates, lockfile_root)?;
+        apply_updates(file_updates, repo_root)?;
     }
     println!(
         "{} {changes} dependency updates across {} files.",
@@ -557,20 +552,6 @@ fn pull_request_options(args: RepoArgs, require_checkout_base: bool) -> Result<P
     })
 }
 
-/// Nothing is left to update, so an earlier proposal that is still open would
-/// bring in a version that no longer qualifies.
-fn ensure_no_open_proposal(github: GitHubClient, args: RepoArgs) -> Result<()> {
-    // A generated branch name never matches an earlier run.
-    if args.branch_name.as_deref().is_none_or(|name| name.trim().is_empty()) {
-        return Ok(());
-    }
-    let options = pull_request_options(args, false)?;
-    if let Some(url) = RemoteUpdatePublisher::new(github).open_proposal(&options)? {
-        anyhow::bail!("nothing is left to update, but {url} is still open; review and close it");
-    }
-    Ok(())
-}
-
 fn publish_update(
     github: GitHubClient,
     args: RepoArgs,
@@ -600,13 +581,22 @@ fn publish_update(
 }
 
 /// Each updater rewrites a whole file from the checkout, so two rewrites of one
-/// file would drop one of them.
+/// file would drop one of them. `..` and links can give one file two paths.
 fn ensure_no_shared_files(pins: &[FileUpdate], others: &[FileUpdate]) -> Result<()> {
-    if let Some(clash) = pins.iter().find(|pin| others.iter().any(|other| other.file == pin.file)) {
-        anyhow::bail!(
-            "{} is updated both as a version pin and by another target; run them separately",
-            clash.file.display()
-        );
+    let resolve = |update: &FileUpdate| {
+        update
+            .file
+            .canonicalize()
+            .with_context(|| format!("failed to resolve {}", update.file.display()))
+    };
+    let others = others.iter().map(resolve).collect::<Result<Vec<_>>>()?;
+    for pin in pins {
+        if others.contains(&resolve(pin)?) {
+            anyhow::bail!(
+                "{} is updated both as a version pin and by another target; run them separately",
+                pin.file.display()
+            );
+        }
     }
     Ok(())
 }
