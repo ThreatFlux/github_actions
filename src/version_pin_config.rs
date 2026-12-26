@@ -73,14 +73,11 @@ pub enum Track {
     Major,
     /// Stay on the pinned major and minor version.
     Minor,
-    /// Follow every stable version.
-    Any,
 }
 
 impl Track {
     pub const fn allows(self, current: &Version, candidate: &Version) -> bool {
         match self {
-            Self::Any => true,
             Self::Major => candidate.major == current.major,
             Self::Minor => candidate.major == current.major && candidate.minor == current.minor,
         }
@@ -129,6 +126,11 @@ pub fn load_config(path: &Path) -> Result<Config> {
         ensure!(
             pin.file.components().all(|part| matches!(part, Component::Normal(_))),
             "version pin '{}' must name a file inside the repository",
+            pin.name
+        );
+        ensure!(
+            pin.report_only || !pin.file.ends_with("Cargo.toml"),
+            "version pin '{}' would edit a Cargo.toml without its lockfile; update dependencies with --cargo, or set report-only",
             pin.name
         );
         if let Some(package) = &pin.apt {

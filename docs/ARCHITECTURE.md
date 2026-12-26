@@ -27,7 +27,7 @@ That keeps the original intent visible while making the executed dependency immu
 - `src/update.rs`: version-aware update and status orchestration
 - `src/cargo.rs`: Cargo manifest scanning and registry-backed dependency updates
 - `src/crates_io.rs`: blocking crates.io API client with retry handling
-- `src/version_pins.rs`: declared version pins: configuration, lookup, comparison and rewrites
+- `src/version_pins.rs`, `src/version_pins_cli.rs`: declared version pins: configuration, lookup, comparison and rewrites
 - `src/apt.rs`: read-only apt package index lookup
 - `src/conventional.rs`: conventional-commit classification and semver bump computation
 - `src/versioning.rs`: release version rewriting across workspace manifests and `Cargo.lock`

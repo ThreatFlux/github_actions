@@ -586,61 +586,45 @@ fn empty_action_expected_head_allows_read_only_release_analysis_without_startup_
 }
 
 #[test]
-fn version_pins_are_selected_alone_and_never_by_all() {
-    let targets = |args: &[&str]| match parse(args).command {
-        Commands::Status(args) => (args.targets.resolve(), args.targets.version_pins_file),
-        _ => panic!("expected the status subcommand"),
-    };
+fn version_pins_run_alone_and_never_with_all() {
+    let targets = |args: &[&str]| target_args(parse(args));
     with_env(&[], || {
-        let (selected, file) = targets(&["bin", "status", "--version-pins"]);
-        assert!(selected.version_pins && !selected.github_actions && !selected.cargo);
-        assert_eq!(file, PathBuf::from(".github/version-pins.toml"));
-        assert!(!targets(&["bin", "status", "--all"]).0.version_pins);
-        assert!(targets(&["bin", "status"]).0.github_actions);
+        let selected = targets(&["bin", "status", "--version-pins"]);
+        assert!(selected.only_version_pins().expect("alone"));
+        assert_eq!(selected.version_pins_file, PathBuf::from(".github/version-pins.toml"));
+        assert!(!targets(&["bin", "status", "--all"]).only_version_pins().expect("others"));
+        for other in ["--all", "--cargo", "--github-actions"] {
+            targets(&["bin", "update", "--version-pins", other])
+                .only_version_pins()
+                .expect_err(other);
+        }
     });
-    with_env(&[("INPUT_VERSION-PINS", "true"), ("INPUT_VERSION-PINS-FILE", "pins.toml")], || {
-        let (selected, file) = targets(&["bin", "status"]);
-        assert!(selected.version_pins);
-        assert_eq!(file, PathBuf::from("pins.toml"));
+    with_env(&[("INPUT_VERSION-PINS", "true"), ("INPUT_ALL", "false")], || {
+        assert!(targets(&["bin", "status"]).only_version_pins().expect("alone"));
     });
-}
-
-#[test]
-fn version_pins_output_reports_only_completed_lookups() {
-    let output = tempfile::NamedTempFile::new().expect("output file");
-    let report = github_actions_maintainer::VersionPinReport {
-        pins_declared: 3,
-        entries: Vec::new(),
-        failures: Vec::new(),
-        changes: Vec::new(),
-        file_updates: Vec::new(),
-    };
-    super::write_pins_output(Some(output.path()), &report).expect("write output");
-    assert_eq!(
-        std::fs::read_to_string(output.path()).expect("read output"),
-        "version-pins-checked=0\n"
-    );
 }
 
 #[test]
 fn updates_must_match_the_expected_digest() {
     let output = tempfile::NamedTempFile::new().expect("output file");
-    let updates = [github_actions_maintainer::FileUpdate {
-        file: "/work/tools.env".into(),
-        updated_content: String::from("DEMO_VERSION=1.1.0\n"),
-    }];
-    let check = |updates: &[github_actions_maintainer::FileUpdate], expected: &str| {
-        super::ensure_expected_updates("/work".as_ref(), updates, expected, Some(output.path()))
+    let check = |digest: &str, expected: &str| {
+        super::version_pins_cli::ensure_expected_updates(digest, expected, Some(output.path()))
     };
-    check(&updates, "").expect("no expectation");
-    let written = std::fs::read_to_string(output.path()).expect("read output");
-    let digest = written.trim().strip_prefix("update-digest=").expect("digest output");
+    check("abc", "").expect("no expectation");
+    assert_eq!(std::fs::read_to_string(output.path()).expect("read"), "update-digest=abc\n");
+    check("abc", "abc").expect("same updates");
+    check("abc", "abd").expect_err("other updates");
 
-    check(&updates, digest).expect("same updates");
-    let mut newer = updates;
-    newer[0].updated_content = String::from("DEMO_VERSION=1.1.1\n");
-    check(&newer, digest).expect_err("another version came out in between");
-    check(&[], digest).expect_err("nothing to update any more");
+    // The other targets do not support the check, so they must not ignore it.
+    let error = with_env(&[], || {
+        let Commands::Update(args) =
+            parse(&["bin", "update", "--expected-update-digest", "abc"]).command
+        else {
+            panic!("expected the update command");
+        };
+        args.only_version_pins().expect_err("unsupported")
+    });
+    assert!(error.to_string().contains("needs --version-pins"), "{error:#}");
 }
 
 #[allow(clippy::significant_drop_tightening)]
@@ -675,7 +659,7 @@ source = { type = "github-releases", repository = "acme/demo" }
             let Commands::Update(args) = parse(&arguments).command else {
                 panic!("expected the update command");
             };
-            super::run_update(args, Some(server.url()), None)
+            super::version_pins_cli::update(args, Some(server.url()), None)
         })
     };
 
@@ -683,46 +667,6 @@ source = { type = "github-releases", repository = "acme/demo" }
     assert_eq!(std::fs::read_to_string(&workflow).expect("read"), before);
     update(&[]).expect("update");
     assert_eq!(std::fs::read_to_string(&workflow).expect("read"), before.replace("1.0.0", "1.1.0"));
-}
-
-#[test]
-#[allow(clippy::significant_drop_tightening)]
-fn a_file_shared_by_two_targets_is_found_with_an_unresolved_root() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    std::fs::create_dir_all(dir.path().join(".github")).expect("directory");
-    let manifest = dir.path().join("Cargo.toml");
-    let before = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = \"1.0.0\"\n\n[package.metadata]\ntool = \"1.0.0\"\n";
-    std::fs::write(&manifest, before).expect("manifest");
-    std::fs::write(
-        dir.path().join(".github/version-pins.toml"),
-        r#"schema = 1
-[[pin]]
-name = "tool"
-file = "Cargo.toml"
-key = "tool"
-source = { type = "crates-io", crate = "left" }
-"#,
-    )
-    .expect("pins");
-    let mut server = mockito::Server::new();
-    let _crate = server
-        .mock("GET", "/crates/left")
-        .with_body(
-            r#"{"crate":{"max_version":"1.1.0","max_stable_version":"1.1.0"},"versions":[{"num":"1.1.0","yanked":false}]}"#,
-        )
-        .create();
-    let root = dir.path().join(".github/..");
-    let arguments =
-        ["bin", "update", "--cargo", "--version-pins", "--repo", root.to_str().expect("path")];
-    let error = with_env(&[], || {
-        let Commands::Update(args) = parse(&arguments).command else {
-            panic!("expected the update command");
-        };
-        super::run_update(args, None, Some(server.url())).expect_err("shared file")
-    });
-
-    assert!(error.to_string().contains("run them separately"), "{error:#}");
-    assert_eq!(std::fs::read_to_string(&manifest).expect("read"), before);
 }
 
 const TWO_PINS: &str = r#"schema = 1
@@ -738,11 +682,15 @@ key = "OTHER_VERSION"
 source = { type = "github-releases", repository = "acme/other" }
 "#;
 
-/// Run a named update pull request job for two pins at 1.0.0, with the given
+/// Run an update pull request job for two pins at 1.0.0, with the given
 /// upstream releases. `open` lists the open pull requests of the branch, or is
 /// `None` when the branch does not exist. The job must not write anything.
-#[allow(clippy::significant_drop_tightening)]
 fn run_named_update(demo: &str, other: &str, open: Option<&str>) -> Result<(), String> {
+    run_proposal(demo, other, open, " --owner acme --repo-name demo --branch-name updates")
+}
+
+#[allow(clippy::significant_drop_tightening)]
+fn run_proposal(demo: &str, other: &str, open: Option<&str>, target: &str) -> Result<(), String> {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("tools.env"), "DEMO_VERSION=1.0.0\nOTHER_VERSION=1.0.0\n")
         .expect("tools");
@@ -767,13 +715,13 @@ fn run_named_update(demo: &str, other: &str, open: Option<&str>) -> Result<(), S
         .map(|method| server.mock(method, mockito::Matcher::Any).expect(0).create());
     let root = dir.path().to_str().expect("path");
     let command = format!(
-        "bin update --version-pins --version-pins-file pins.toml --create-pr --owner acme --repo-name demo --branch-name updates --token ghs_testtoken --repo {root}"
+        "bin update --version-pins --version-pins-file pins.toml --create-pr --token ghs_testtoken --repo {root}{target}"
     );
     let result = with_env(&[], || {
         let Commands::Update(args) = parse(&command.split(' ').collect::<Vec<_>>()).command else {
             panic!("expected the update command");
         };
-        super::run_update(args, Some(server.url()), None)
+        super::version_pins_cli::update(args, Some(server.url()), None)
     });
     writes.iter().for_each(mockito::Mock::assert);
     result.map_err(|error| format!("{error:#}"))
@@ -801,6 +749,11 @@ fn a_leftover_branch_is_flagged_when_nothing_is_left_to_update() {
 }
 
 #[test]
+fn a_run_without_updates_or_a_branch_name_needs_no_repository() {
+    run_proposal(CURRENT_RELEASE, CURRENT_RELEASE, None, "").expect("nothing to do");
+}
+
+#[test]
 fn a_failed_lookup_publishes_nothing() {
     // `other` could be updated, but nobody knows whether `demo` could be too.
     for (other, open) in [
@@ -823,21 +776,4 @@ fn guarded_update_is_another_name_for_update() {
         };
         assert_eq!(args.expected_update_digest, "abc");
     });
-}
-
-#[test]
-fn one_file_named_by_two_paths_is_still_shared() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    std::fs::create_dir(dir.path().join("ci")).expect("directory");
-    std::fs::write(dir.path().join("ci/a.yml"), "").expect("file");
-    std::fs::write(dir.path().join("ci/b.yml"), "").expect("file");
-    let update = |path: &str| {
-        [github_actions_maintainer::FileUpdate {
-            file: dir.path().join(path),
-            updated_content: String::new(),
-        }]
-    };
-    super::ensure_no_shared_files(&update("ci/a.yml"), &update("ci/../ci/a.yml"))
-        .expect_err("same file");
-    super::ensure_no_shared_files(&update("ci/a.yml"), &update("ci/b.yml")).expect("two files");
 }

@@ -22,13 +22,6 @@ struct SourceEntry {
     sha: String,
 }
 
-/// A regular file in a commit.
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub struct TrackedFile {
-    pub sha: String,
-    pub executable: bool,
-}
-
 impl GitHubClient {
     pub(crate) fn regular_files_at_commit(
         &self,
@@ -36,16 +29,6 @@ impl GitHubClient {
         repository: &str,
         commit_sha: &str,
     ) -> Result<BTreeMap<String, String>> {
-        let files = self.tracked_files_at_commit(owner, repository, commit_sha)?;
-        Ok(files.into_iter().map(|(path, file)| (path, file.sha)).collect())
-    }
-
-    pub(crate) fn tracked_files_at_commit(
-        &self,
-        owner: &str,
-        repository: &str,
-        commit_sha: &str,
-    ) -> Result<BTreeMap<String, TrackedFile>> {
         let response = self.get_with_retry(
             &format!("/repos/{owner}/{repository}/git/trees/{commit_sha}?recursive=1"),
             || format!("read tracked release source at {commit_sha}"),
@@ -61,10 +44,42 @@ impl GitHubClient {
             .filter(|entry| {
                 entry.kind == "blob" && matches!(entry.mode.as_str(), "100644" | "100755")
             })
-            .map(|entry| {
-                (entry.path, TrackedFile { sha: entry.sha, executable: entry.mode == "100755" })
-            })
+            .map(|entry| (entry.path, entry.sha))
             .collect())
+    }
+
+    /// The blob of one file below `tree`. Only the directories on its path are
+    /// read, so the size of the repository does not matter. Links and executable
+    /// files are refused, because an update would turn them into plain files.
+    pub(crate) fn regular_file_sha(
+        &self,
+        owner: &str,
+        repository: &str,
+        tree: &str,
+        path: &str,
+    ) -> Result<String> {
+        let mut found = None;
+        let mut directory = tree.to_owned();
+        for part in path.split('/') {
+            let response = self.get_with_retry(
+                &format!("/repos/{owner}/{repository}/git/trees/{directory}"),
+                || format!("read the directory of '{path}'"),
+            )?;
+            let source = response.json::<SourceTree>().context("decode a source directory")?;
+            let entry = source
+                .tree
+                .into_iter()
+                .find(|entry| entry.path == part)
+                .with_context(|| format!("'{path}' is not on the base branch"))?;
+            directory.clone_from(&entry.sha);
+            found = Some(entry);
+        }
+        let file = found.context("empty path")?;
+        ensure!(
+            file.kind == "blob" && file.mode == "100644",
+            "'{path}' is a link or an executable file on the base branch; update it by hand"
+        );
+        Ok(file.sha)
     }
 
     pub(crate) fn validate_release_sources(

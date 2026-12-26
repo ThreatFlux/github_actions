@@ -11,7 +11,7 @@ use crate::{
     apt::AptClient,
     crates_io::{CratesIoClient, CratesIoClientOptions},
     github::{GitHubClient, GitHubClientOptions},
-    update::UpdateMode,
+    model::FileUpdate,
 };
 
 const ENV_FILE: &str = "# tools\nDEMO_VERSION=1.2.0 # keep\nOTHER_VERSION=9.0.0\n";
@@ -60,7 +60,7 @@ impl Fixture {
         self
     }
 
-    fn try_run(&self, mode: UpdateMode) -> anyhow::Result<VersionPinReport> {
+    fn try_run(&self) -> anyhow::Result<VersionPinReport> {
         let github = GitHubClient::with_options(GitHubClientOptions {
             base_url: self.server.url(),
             max_retries: 0,
@@ -72,15 +72,20 @@ impl Fixture {
             ..CratesIoClientOptions::default()
         })?;
         let apt = AptClient::with_retries(0, Duration::ZERO)?;
-        VersionPinUpdater::new(github, crates_io, apt).update(&VersionPinOptions {
+        VersionPinUpdater::new(github, crates_io, apt).check(&VersionPinOptions {
             repo_root: self.dir.path().to_path_buf(),
             pins_file: "pins.toml".into(),
-            mode,
         })
     }
 
-    fn run(&self, mode: UpdateMode) -> VersionPinReport {
-        self.try_run(mode).expect("version pin report")
+    fn run(&self) -> VersionPinReport {
+        self.try_run().expect("version pin report")
+    }
+
+    fn apply(&self) -> VersionPinReport {
+        let report = self.run();
+        report.apply().expect("apply");
+        report
     }
 
     fn read(&self, file: &str) -> String {
@@ -113,7 +118,7 @@ architectures = ["amd64", "arm64"]
 #[test]
 fn outdated_pin_is_reported_without_writing() {
     let fixture = Fixture::new(&demo_pin("")).releases(RELEASES);
-    let report = fixture.run(UpdateMode::Status);
+    let report = fixture.run();
 
     let entry = &report.entries[0];
     assert_eq!((entry.current_version.as_str(), entry.latest_version.as_str()), ("1.2.0", "1.3.0"));
@@ -128,25 +133,23 @@ fn outdated_pin_is_reported_without_writing() {
 fn apply_rewrites_only_the_pinned_version() {
     let fixture = Fixture::new(&demo_pin("")).releases(RELEASES);
 
-    let dry_run = fixture.run(UpdateMode::DryRun);
+    let dry_run = fixture.run();
     assert_eq!(dry_run.changes.len(), 1);
     assert_eq!(fixture.read("tools.env"), ENV_FILE);
 
-    let report = fixture.run(UpdateMode::Apply);
+    let report = fixture.apply();
     assert_eq!(report.unresolved_problems(), Vec::<String>::new());
     assert_eq!(fixture.read("tools.env"), ENV_FILE.replace("1.2.0", "1.3.0"));
-    assert_eq!(fixture.run(UpdateMode::Status).status_problems(), Vec::<String>::new());
+    assert_eq!(fixture.run().status_problems(), Vec::<String>::new());
 }
 
 #[test]
 fn track_limits_how_far_a_pin_moves() {
-    for (track, latest, newer) in [
-        ("minor", "1.2.5", Some("2.0.0")),
-        ("major", "1.3.0", Some("2.0.0")),
-        ("any", "2.0.0", None),
-    ] {
+    for (track, latest, newer) in
+        [("minor", "1.2.5", Some("2.0.0")), ("major", "1.3.0", Some("2.0.0"))]
+    {
         let fixture = Fixture::new(&demo_pin(&format!("track = \"{track}\""))).releases(RELEASES);
-        let report = fixture.run(UpdateMode::Status);
+        let report = fixture.run();
         assert_eq!(report.entries[0].latest_version, latest, "{track}");
         assert_eq!(report.entries[0].newer_line.as_deref(), newer, "{track}");
     }
@@ -155,7 +158,7 @@ fn track_limits_how_far_a_pin_moves() {
 #[test]
 fn report_only_pin_is_never_rewritten() {
     let fixture = Fixture::new(&demo_pin("report-only = true")).releases(RELEASES);
-    let report = fixture.run(UpdateMode::Apply);
+    let report = fixture.apply();
 
     assert_eq!(report.changes.len(), 0);
     assert_eq!(fixture.read("tools.env"), ENV_FILE);
@@ -182,7 +185,7 @@ source = { type = "github-releases", repository = "acme/unavailable" }
         .match_query(Matcher::Any)
         .with_status(500)
         .create();
-    let report = fixture.run(UpdateMode::DryRun);
+    let report = fixture.run();
 
     assert_eq!(report.entries.len(), 1);
     assert_eq!(report.changes.len(), 1);
@@ -207,7 +210,7 @@ fn unusable_upstream_lists_are_failures() {
         ),
         ("<html>", "failed to decode releases"),
     ] {
-        let report = Fixture::new(&demo_pin("")).releases(releases).run(UpdateMode::Status);
+        let report = Fixture::new(&demo_pin("")).releases(releases).run();
         assert_eq!(report.entries.len(), 0, "{releases}");
         assert!(report.failures[0].error.contains(expected), "{}", report.failures[0].error);
     }
@@ -222,7 +225,7 @@ fn unmatched_and_conflicting_pins_are_failures() {
     ] {
         let pins =
             demo_pin("").replace("key = \"DEMO_VERSION\"", &format!("pattern = '{pattern}'"));
-        let report = Fixture::new(&pins).releases(RELEASES).run(UpdateMode::Status);
+        let report = Fixture::new(&pins).releases(RELEASES).run();
         assert!(report.failures[0].error.contains(expected), "{}", report.failures[0].error);
     }
 }
@@ -232,7 +235,7 @@ fn update_waits_until_every_architecture_has_the_package() {
     let pins = demo_pin(APT);
     let partial =
         Fixture::new(&pins).releases(RELEASES).apt("amd64", "1:1.3.0-1").apt("arm64", "1:1.2.0-1");
-    let report = partial.run(UpdateMode::Apply);
+    let report = partial.apply();
 
     assert_eq!(report.changes.len(), 0);
     assert_eq!(report.entries[0].latest_missing_for, ["arm64"]);
@@ -241,7 +244,7 @@ fn update_waits_until_every_architecture_has_the_package() {
 
     let complete =
         Fixture::new(&pins).releases(RELEASES).apt("amd64", "1:1.3.0-1").apt("arm64", "1:1.3.0-1");
-    let report = complete.run(UpdateMode::Apply);
+    let report = complete.apply();
     assert_eq!(report.changes[0].to_version, "1.3.0");
     assert_eq!(report.unresolved_problems().len(), 0);
 }
@@ -252,7 +255,7 @@ fn vanished_package_is_a_problem_even_when_the_version_is_latest() {
         .releases(r#"[{"tag_name":"v1.2.0","draft":false,"prerelease":false}]"#)
         .apt("amd64", "1:1.2.0-2")
         .apt("arm64", "1:1.2.0-1");
-    let report = fixture.run(UpdateMode::Status);
+    let report = fixture.run();
 
     assert!(!report.entries[0].update_needed);
     assert_eq!(report.entries[0].status_label(), "package-missing");
@@ -262,63 +265,6 @@ fn vanished_package_is_a_problem_even_when_the_version_is_latest() {
     );
 }
 
-/// A crate that depends on `left` 1.2.0, and a local registry copy with a newer
-/// version, so that cargo needs no network.
-fn write_locked_crate(root: &std::path::Path) {
-    let write = |path: &str, content: &str| {
-        let path = root.join(path);
-        fs::create_dir_all(path.parent().expect("directory")).expect("directory");
-        fs::write(path, content).expect("file");
-    };
-    write(
-        ".cargo/config.toml",
-        "[source.crates-io]\nreplace-with = \"local\"\n[source.local]\ndirectory = \"vendor\"\n",
-    );
-    let checksum = "0".repeat(64);
-    for version in ["1.2.0", "1.3.0"] {
-        let package = format!("[package]\nname = \"left\"\nversion = \"{version}\"\n");
-        write(&format!("vendor/left-{version}/Cargo.toml"), &package);
-        write(&format!("vendor/left-{version}/src/lib.rs"), "");
-        let sums = format!(r#"{{"files":{{}},"package":"{checksum}"}}"#);
-        write(&format!("vendor/left-{version}/.cargo-checksum.json"), &sums);
-    }
-    write(
-        "Cargo.toml",
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = \"=1.2.0\"\n",
-    );
-    write("src/lib.rs", "");
-    write(
-        "Cargo.lock",
-        &format!(
-            "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"left\",\n]\n\n[[package]]\nname = \"left\"\nversion = \"1.2.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{checksum}\"\n"
-        ),
-    );
-}
-
-#[test]
-fn a_pin_in_a_cargo_manifest_refreshes_the_lockfile() {
-    let fixture = Fixture::new(
-        r#"
-[[pin]]
-name = "dependency"
-file = "Cargo.toml"
-pattern = 'left = "=(?P<version>[0-9.]+)"'
-source = { type = "github-releases", repository = "acme/demo" }
-"#,
-    )
-    .releases(RELEASES);
-    write_locked_crate(fixture.dir.path());
-    let read = |path: &str| fs::read_to_string(fixture.dir.path().join(path)).expect("read");
-
-    fixture.run(UpdateMode::DryRun);
-    assert!(read("Cargo.lock").contains("version = \"1.2.0\""));
-    fixture.run(UpdateMode::Apply);
-
-    assert!(read("Cargo.toml").contains("left = \"=1.3.0\""));
-    let lockfile = read("Cargo.lock");
-    assert!(lockfile.contains("name = \"left\"\nversion = \"1.3.0\""), "{lockfile}");
-}
-
 #[test]
 fn a_package_that_no_index_lists_is_a_problem() {
     let pins = demo_pin(APT).replace("package = \"demo\"", "package = \"absent\"");
@@ -326,7 +272,7 @@ fn a_package_that_no_index_lists_is_a_problem() {
         .releases(r#"[{"tag_name":"v1.2.0","draft":false,"prerelease":false}]"#)
         .apt("amd64", "1:1.2.0-1")
         .apt("arm64", "1:1.2.0-1");
-    let report = fixture.run(UpdateMode::Status);
+    let report = fixture.run();
 
     assert_eq!(report.entries[0].status_label(), "package-missing");
     let expected = ["demo: the apt repository no longer lists 1.2.0 for amd64, arm64"];
@@ -342,7 +288,7 @@ fn unreadable_apt_index_is_a_failure_and_not_a_missing_package() {
         .mock("GET", "/dists/stable/main/binary-amd64/Packages.gz")
         .with_status(404)
         .create();
-    let report = missing.run(UpdateMode::Status);
+    let report = missing.run();
     assert_eq!(report.entries.len(), 0);
     assert!(report.failures[0].error.contains("404"), "{}", report.failures[0].error);
 
@@ -352,7 +298,7 @@ fn unreadable_apt_index_is_a_failure_and_not_a_missing_package() {
         .mock("GET", "/dists/stable/main/binary-amd64/Packages.gz")
         .with_body("not gzip")
         .create();
-    let report = corrupt.run(UpdateMode::Status);
+    let report = corrupt.run();
     assert!(report.failures[0].error.contains("failed to decode"), "{}", report.failures[0].error);
 }
 
@@ -394,7 +340,7 @@ source = { type = "crates-io", crate = "demo" }
         )
         .create();
 
-    let report = fixture.run(UpdateMode::Apply);
+    let report = fixture.apply();
     assert!(report.failures.is_empty(), "{:?}", report.failures);
     assert_eq!(report.file_updates.len(), 1);
     assert_eq!(
@@ -414,8 +360,53 @@ fn invalid_declarations_stop_the_run() {
         (demo_pin(APT).replace("1:{version}-1", "1:1.2.0-1"), "needs {version}"),
         (demo_pin(APT).replace(r#"["amd64", "arm64"]"#, "[]"), "no apt architectures"),
     ] {
-        let error = Fixture::new(&pins).try_run(UpdateMode::Status).expect_err(expected);
+        let error = Fixture::new(&pins).try_run().expect_err(expected);
         assert!(format!("{error:#}").contains(expected), "{error:#}");
+    }
+}
+
+#[test]
+fn a_pin_that_would_edit_a_cargo_manifest_is_refused() {
+    let manifest = "[package]\nname = \"app\"\n\n[dependencies]\nleft = \"1.2.0\"\n";
+    let pins = demo_pin("").replace("tools.env", "app/Cargo.toml").replace("DEMO_VERSION", "left");
+    let fixture = Fixture::new(&(demo_pin("").replace("\"demo\"", "\"other\"") + &pins));
+    fs::create_dir(fixture.dir.path().join("app")).expect("directory");
+    fs::write(fixture.dir.path().join("app/Cargo.toml"), manifest).expect("manifest");
+    let error = fixture.try_run().expect_err("refusal");
+
+    assert!(error.to_string().contains("update dependencies with --cargo"), "{error:#}");
+    // The other pin does not move either.
+    assert_eq!(fixture.read("tools.env"), ENV_FILE);
+
+    // A pin that is only reported edits nothing.
+    let pins = pins.replace("key =", "report-only = true\nkey =");
+    fs::write(fixture.dir.path().join("pins.toml"), format!("schema = 1\n{pins}")).expect("pins");
+    let report = fixture.releases(RELEASES).run();
+    assert_eq!(report.status_problems().len(), 1);
+    assert_eq!(report.file_updates, []);
+}
+
+#[test]
+fn update_digest_covers_every_path_and_content() {
+    let digest = |files: &[(&str, &str)]| {
+        let report = VersionPinReport {
+            file_updates: files
+                .iter()
+                .map(|(file, content)| FileUpdate {
+                    file: format!("/work/{file}").into(),
+                    updated_content: (*content).to_owned(),
+                })
+                .collect(),
+            ..VersionPinReport::default()
+        };
+        report.update_digest("/work".as_ref()).expect("digest")
+    };
+    let reference = digest(&[("a", "1"), ("b", "2")]);
+
+    assert_eq!(reference.len(), 64);
+    assert_eq!(digest(&[]).len(), 64);
+    for other in [&[][..], &[("a", "1")], &[("a", "1"), ("b", "3")], &[("a", "1"), ("c", "2")]] {
+        assert_ne!(digest(other), reference);
     }
 }
 
@@ -442,13 +433,13 @@ fn a_recent_backport_does_not_hide_a_newer_version_on_a_later_page() {
             .with_body(body)
             .create();
     }
-    assert_eq!(fixture.run(UpdateMode::Status).status_problems(), ["demo: 1.2.0 is behind 1.3.0"]);
+    assert_eq!(fixture.run().status_problems(), ["demo: 1.2.0 is behind 1.3.0"]);
 }
 
 #[test]
 fn a_release_list_that_never_ends_is_a_failure() {
     let page = release_page((0..100).map(|patch| format!("v1.2.{patch}")));
-    let report = Fixture::new(&demo_pin("")).releases(&page).run(UpdateMode::Status);
+    let report = Fixture::new(&demo_pin("")).releases(&page).run();
     assert_eq!(report.entries, []);
     assert!(report.failures[0].error.contains("more releases than"), "{:?}", report.failures);
 }
@@ -457,7 +448,7 @@ fn a_release_list_that_never_ends_is_a_failure() {
 fn pins_that_cover_the_same_text_stop_the_run_before_any_edit() {
     let second = demo_pin("").replace("name = \"demo\"", "name = \"again\"");
     let fixture = Fixture::new(&(demo_pin("") + &second)).releases(RELEASES);
-    let error = fixture.try_run(UpdateMode::Apply).expect_err("overlap");
+    let error = fixture.try_run().expect_err("overlap");
 
     assert!(format!("{error:#}").contains("'again' and 'demo' cover the same text"), "{error:#}");
     assert_eq!(fixture.read("tools.env"), ENV_FILE);
@@ -471,7 +462,6 @@ fn every_pin_is_read_from_the_unedited_file() {
 name = "other"
 file = "tools.env"
 pattern = 'DEMO_VERSION=1\.2\.0 # keep\nOTHER_VERSION=(?P<version>\S+)'
-track = "any"
 source = { type = "crates-io", crate = "other" }
 "#;
     let mut fixture = Fixture::new(&(demo_pin("") + second)).releases(RELEASES);
@@ -479,15 +469,15 @@ source = { type = "crates-io", crate = "other" }
         .server
         .mock("GET", "/crates/other")
         .match_query(Matcher::Any)
-        .with_body(r#"{"crate":{"max_version":"10.0.0","max_stable_version":"10.0.0"},"versions":[{"num":"10.0.0","yanked":false}]}"#)
+        .with_body(r#"{"crate":{"max_version":"9.1.0","max_stable_version":"9.1.0"},"versions":[{"num":"9.1.0","yanked":false}]}"#)
         .create();
-    let report = fixture.run(UpdateMode::Apply);
+    let report = fixture.apply();
 
     assert_eq!(report.failures, []);
     assert_eq!(report.entries[1].current_version, "9.0.0");
     assert_eq!(
         fixture.read("tools.env"),
-        ENV_FILE.replace("1.2.0", "1.3.0").replace("9.0.0", "10.0.0")
+        ENV_FILE.replace("1.2.0", "1.3.0").replace("9.0.0", "9.1.0")
     );
 }
 
@@ -500,7 +490,7 @@ fn a_second_name_for_a_pinned_file_is_refused() {
         .replace("DEMO_VERSION", "OTHER_VERSION");
     let fixture = Fixture::new(&(demo_pin("") + &linked)).releases(RELEASES);
     std::os::unix::fs::symlink("tools.env", fixture.dir.path().join("linked.env")).expect("link");
-    let report = fixture.run(UpdateMode::Apply);
+    let report = fixture.apply();
 
     assert_eq!(report.failures.len(), 1);
     assert!(report.failures[0].error.contains("is a link"), "{:?}", report.failures);

@@ -147,7 +147,7 @@ architectures = ["amd64", "arm64"]
 |---|---|
 | `key` or `pattern` | Where the version is. A `pattern` needs a `version` group. Every match must hold the same version, and `update` rewrites them all. |
 | `source` | `github-releases` or `github-tags` with `repository` and an optional `tag-prefix` (default `v`), or `crates-io` with `crate`. Drafts, prereleases and yanked versions never count. A tag does not say whether its release is a prerelease, so `github-tags` only skips names with a suffix such as `-rc.1`. |
-| `track` | `major` (default) stays on the pinned major version, `minor` on the pinned minor version, `any` follows every stable version. A newer version outside the track is shown as `newer-line` and does not fail the run. |
+| `track` | `major` (default) stays on the pinned major version, `minor` on the pinned minor version. A newer version outside the track is shown as `newer-line` and does not fail the run. |
 | `report-only` | `true` reports an outdated pin but never rewrites it. Use it when a version cannot change alone, for example next to a checksum. |
 | `apt` | The package the pin installs. `update` proposes a version only when the repository lists it for every architecture. |
 
@@ -165,15 +165,20 @@ failed lookup is always reported as `lookup-failed`, never as current, and with
 check only reads the package index to see whether a version exists. It does not
 verify the repository signature; the build that installs the package must.
 
+`--version-pins` runs alone. It cannot be combined with `--github-actions`,
+`--cargo` or `--all`.
+
 Give scheduled runs a fixed `--branch-name`, so that one proposal is open at a
 time. A run never writes to a branch that exists: it fails and names the open
 pull request, if there is one, also when nothing is left to update. Merge or
 close that pull request and delete its branch, and the next run proposes the
 current updates.
 
-A local `update` that changes a `Cargo.toml` also refreshes the lockfiles. With
-`--create-pr` the pull request changes only the manifest, so update `Cargo.lock`
-on its branch.
+The pull request is refused if a file on the base branch differs from the one the
+update was built from, or is a link or an executable file there.
+
+A pin in a `Cargo.toml` must be `report-only`, because an edit would leave the
+lockfile behind. Update dependencies with `--cargo`.
 
 Two pins may not cover the same text in a file.
 
@@ -330,10 +335,10 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `github-actions` | `update`, `status` | `false` | Include GitHub Actions workflow updates. |
 | `cargo` | `update`, `status` | `false` | Include cargo package dependency updates. |
 | `all` | `update`, `status` | `false` | Include both GitHub Actions and cargo updates. |
-| `version-pins` | `update`, `status` | `false` | Include [declared version pins](#declared-version-pins). |
-| `expected-update-digest` | `update` | empty | The `update-digest` of an earlier step. The run fails before writing anything if the updates differ. With `create-pr` it also fails if an updated file changed on the base branch since the checkout. |
+| `version-pins` | `update`, `status` | `false` | Check [declared version pins](#declared-version-pins), and nothing else. |
+| `expected-update-digest` | `update` | empty | The `update-digest` of an earlier step. Needs `version-pins`. The run fails before writing anything if the updates differ. |
 | `version-pins-file` | `update`, `status` | `.github/version-pins.toml` | Pin declarations, relative to the repository root. |
-| `branch-name` | `update` | generated | Branch name for the dependency-update pull request. The run fails, and writes nothing, if the branch already exists. |
+| `branch-name` | `update` | generated | Branch name for the dependency-update pull request. |
 | `labels` | `update` | `dependencies` | Comma-separated labels for the dependency-update pull request. |
 | `title` | `update` | `Update dependencies` | Title for the dependency-update pull request. |
 | `check-scripts` | `policy` | `true` | Report explicit Bash/sh and Python usage in `run:` and `shell:` blocks. |
@@ -359,7 +364,7 @@ the other commands.
 | Output | Description |
 |---|---|
 | `version-pins-checked` | Set by `status` and `update` with `version-pins`: how many pins were looked up. Empty when the runtime image predates the feature. |
-| `update-digest` | Set by `update`: SHA-256 of the paths and new contents of the updates. Set even when there is nothing to update. |
+| `update-digest` | Set by `update` with `version-pins`: SHA-256 of the paths and new contents of the updates. Set even when there is nothing to update. |
 | `released` | `true` when a release was created, otherwise `false`. |
 | `release-draft` | `true` only for a newly created unpublished draft; native asset completion and publication remain pending. |
 | `version` | Released version without the tag prefix (also set on dry runs and tag-exists skips). |

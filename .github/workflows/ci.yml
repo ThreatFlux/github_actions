@@ -323,9 +323,9 @@ jobs:
           all: ${{ matrix.command == 'update' && 'true' || 'false' }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      # An update that has to match a digest must fail when it does not, also
-      # while the pinned runtime image predates that check.
-      - name: Run an update with a digest that cannot match
+      # Runtime images that ignore this input must not run the update without
+      # its check. Newer ones refuse it because version-pins is not set.
+      - name: Run an update whose digest check cannot run
         id: guarded
         if: matrix.command == 'update'
         continue-on-error: true

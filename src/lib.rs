@@ -21,9 +21,7 @@ pub mod versioning;
 pub mod workflow;
 
 pub use apt::AptClient;
-pub use cargo::{
-    CargoDependencyEntry, CargoUpdateOptions, CargoUpdateReport, CargoUpdater, apply_updates,
-};
+pub use cargo::{CargoDependencyEntry, CargoUpdateOptions, CargoUpdateReport, CargoUpdater};
 pub use conventional::{BumpLevel, CommitKind, ConventionalCommit};
 pub use crates_io::CratesIoClient;
 pub use github::{CommitInfo, CommitRange, GitHubClient, ReleaseInfo, TagInfo};
@@ -37,7 +35,7 @@ pub use release::{
     ReleaseAction, ReleaseOptions, ReleaseOutcome, ReleasePhase, ReleasePublisher, ReleaseReport,
     TagStyle,
 };
-pub use remote::{PullRequestOptions, PullRequestResult, RemoteUpdatePublisher, update_digest};
+pub use remote::{PullRequestOptions, PullRequestResult, RemoteUpdatePublisher};
 pub use update::{UpdateMode, UpdateOptions, UpdateReport, VersionEntry, WorkflowUpdater};
 pub use version_pins::{
     VersionPinEntry, VersionPinFailure, VersionPinOptions, VersionPinReport, VersionPinUpdater,

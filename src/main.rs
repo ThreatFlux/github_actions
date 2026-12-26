@@ -1,5 +1,6 @@
 mod input_env;
 mod release_cli;
+mod version_pins_cli;
 
 // Tests live in a sibling file to keep this module readable; they remain
 // `super::`-scoped unit tests.
@@ -7,20 +8,15 @@ mod release_cli;
 #[path = "cli_tests.rs"]
 mod cli_tests;
 
-use std::{
-    ffi::OsString,
-    io::Write as _,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use github_actions_maintainer::{
-    AptClient, CargoUpdateOptions, CargoUpdater, CratesIoClient, FileUpdate, GitHubClient, PinMode,
+    CargoUpdateOptions, CargoUpdater, CratesIoClient, FileUpdate, GitHubClient, PinMode,
     PinOptions, PolicyOptions, PolicyReport, PolicyScanner, PullRequestOptions,
-    RemoteUpdatePublisher, UpdateChange, UpdateMode, UpdateOptions, VersionPinOptions,
-    VersionPinReport, VersionPinUpdater, WorkflowPinner, WorkflowUpdater, apply_updates,
-    update_digest,
+    RemoteUpdatePublisher, UpdateChange, UpdateMode, UpdateOptions, WorkflowPinner,
+    WorkflowUpdater,
 };
 use release_cli::{ReleaseArgs, run_release};
 
@@ -132,8 +128,8 @@ struct UpdateArgs {
     #[arg(long, env = "INPUT_DRY-RUN", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
     dry_run: bool,
 
-    /// Fail unless the updates have this digest, which an earlier `update`
-    /// printed. The base branch must also still hold the files in this checkout.
+    /// Fail unless the version pin updates have this digest, which an earlier
+    /// `update` printed.
     #[arg(long, env = "INPUT_EXPECTED-UPDATE-DIGEST", default_value = "")]
     expected_update_digest: String,
 }
@@ -191,7 +187,7 @@ struct TargetArgs {
     #[arg(long, env = "INPUT_ALL", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
     all: bool,
 
-    /// Include the versions declared in the version pins file. Not part of --all.
+    /// Check the versions declared in the version pins file, and nothing else.
     #[arg(long = "version-pins", env = "INPUT_VERSION-PINS", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
     version_pins: bool,
 
@@ -211,21 +207,38 @@ struct TargetArgs {
 struct SelectedTargets {
     github_actions: bool,
     cargo: bool,
-    version_pins: bool,
+}
+
+impl UpdateArgs {
+    fn only_version_pins(&self) -> Result<bool> {
+        let selected = self.targets.only_version_pins()?;
+        ensure!(
+            selected || self.expected_update_digest.is_empty(),
+            "--expected-update-digest needs --version-pins"
+        );
+        Ok(selected)
+    }
 }
 
 impl TargetArgs {
+    fn only_version_pins(&self) -> Result<bool> {
+        ensure!(
+            !self.version_pins || !(self.github_actions || self.cargo || self.all),
+            "--version-pins cannot be combined with another target; run them separately"
+        );
+        Ok(self.version_pins)
+    }
+
     const fn resolve(&self) -> SelectedTargets {
-        let version_pins = self.version_pins;
         if self.all {
-            return SelectedTargets { github_actions: true, cargo: true, version_pins };
+            return SelectedTargets { github_actions: true, cargo: true };
         }
 
-        if !self.github_actions && !self.cargo && !version_pins {
-            return SelectedTargets { github_actions: true, cargo: false, version_pins };
+        if !self.github_actions && !self.cargo {
+            return SelectedTargets { github_actions: true, cargo: false };
         }
 
-        SelectedTargets { github_actions: self.github_actions, cargo: self.cargo, version_pins }
+        SelectedTargets { github_actions: self.github_actions, cargo: self.cargo }
     }
 }
 
@@ -246,6 +259,12 @@ fn run(args: Vec<OsString>) -> Result<()> {
 
     match cli.command {
         Commands::Pin(args) => run_pin(args, cli.github_api_base_url),
+        Commands::Update(args) if args.only_version_pins()? => {
+            version_pins_cli::update(args, cli.github_api_base_url, cli.crates_api_base_url)
+        }
+        Commands::Status(args) if args.targets.only_version_pins()? => {
+            version_pins_cli::status(&args, cli.github_api_base_url, cli.crates_api_base_url)
+        }
         Commands::Update(args) => {
             run_update(args, cli.github_api_base_url, cli.crates_api_base_url)
         }
@@ -380,15 +399,14 @@ fn run_update(
     github_api_base_url: Option<String>,
     crates_api_base_url: Option<String>,
 ) -> Result<()> {
-    let mut repo_args = args.repo;
-    // All targets have to name a file the same way to notice a shared one.
-    let repo_root = resolve_repo_root(&repo_args.repo)?;
-    repo_args.repo.clone_from(&repo_root);
+    let repo_args = args.repo;
+    let repo_root = repo_args.repo.clone();
+    let workflows_path = repo_args.workflows_path.clone();
     let token = repo_args.token.clone();
     let remote_mode = repo_args.create_pr;
     let targets = args.targets.resolve();
-    // Nothing is written until all updates have been checked together.
-    let update_mode = UpdateMode::DryRun;
+    let update_mode =
+        if args.dry_run || remote_mode { UpdateMode::DryRun } else { UpdateMode::Apply };
 
     let action_report = if targets.github_actions {
         let github = GitHubClient::new(
@@ -398,7 +416,7 @@ fn run_update(
         let updater = WorkflowUpdater::new(github);
         Some(updater.update(&UpdateOptions {
             repo_root: repo_root.clone(),
-            workflows_path: repo_args.workflows_path.clone(),
+            workflows_path,
             mode: update_mode,
         })?)
     } else {
@@ -407,7 +425,7 @@ fn run_update(
 
     let cargo_report = if targets.cargo {
         let crates_io = CratesIoClient::new(
-            crates_api_base_url.clone().unwrap_or_else(|| String::from("https://crates.io/api/v1")),
+            crates_api_base_url.unwrap_or_else(|| String::from("https://crates.io/api/v1")),
         )?;
         let updater = CargoUpdater::new(crates_io);
         Some(
@@ -418,283 +436,75 @@ fn run_update(
         None
     };
 
-    let pins_report = targets
-        .version_pins
-        .then(|| {
-            check_version_pins(
-                &repo_root,
-                &args.targets.version_pins_file,
-                update_mode,
-                token.clone(),
-                github_api_base_url.clone(),
-                crates_api_base_url,
-            )
-        })
-        .transpose()?;
-    // Valid updates still go out below. Whatever they do not settle fails the
-    // run at the end, so a failed lookup never passes for a current pin.
-    let unresolved_pins =
-        pins_report.as_ref().map(VersionPinReport::unresolved_problems).unwrap_or_default();
-
-    if let Some(report) = &pins_report {
-        print_version_pins(report);
-        write_pins_output(args.targets.github_output.as_deref(), report)?;
+    let mut combined_changes = Vec::new();
+    let mut combined_file_updates = Vec::new();
+    if let Some(report) = &action_report {
+        combined_changes.extend(report.changes.clone());
+        combined_file_updates.extend(report.file_updates.clone());
     }
-    let (combined_changes, combined_file_updates) =
-        combine_updates(action_report.as_ref(), cargo_report.as_ref(), pins_report.as_ref())?;
-    ensure_expected_updates(
-        &repo_root,
-        &combined_file_updates,
-        &args.expected_update_digest,
-        args.targets.github_output.as_deref(),
-    )?;
-
-    // A pull request made without every answer would look complete.
-    if remote_mode && pins_report.as_ref().is_some_and(|report| !report.failures.is_empty()) {
-        println!("Nothing is published while a lookup fails.");
-        return ensure_no_pin_problems(&unresolved_pins);
+    if let Some(report) = &cargo_report {
+        combined_changes.extend(report.changes.clone());
+        combined_file_updates.extend(report.file_updates.clone());
     }
 
     if combined_changes.is_empty() {
-        print_update_noop_summary(
-            action_report.as_ref(),
-            cargo_report.as_ref(),
-            pins_report.as_ref().filter(|_| unresolved_pins.is_empty()),
-        );
-        if remote_mode && !args.dry_run {
-            RemoteUpdatePublisher::new(remote_client(github_api_base_url, token)?)
-                .ensure_no_leftover_branch(&pull_request_options(repo_args, false)?)?;
-        }
-        return ensure_no_pin_problems(&unresolved_pins);
+        print_update_noop_summary(action_report.as_ref(), cargo_report.as_ref());
+        return Ok(());
     }
 
     if remote_mode {
-        publish_update(
-            remote_client(github_api_base_url, token)?,
-            repo_args,
-            &combined_file_updates,
-            &combined_changes,
-            !args.expected_update_digest.is_empty(),
-            args.dry_run,
-        )?;
-        print_update_changes(&combined_changes);
+        if args.dry_run {
+            println!(
+                "Would create a pull request with {} dependency updates across {} files.",
+                combined_changes.len(),
+                count_changed_files(&combined_file_updates)
+            );
+        } else {
+            let github = GitHubClient::new(
+                github_api_base_url.unwrap_or_else(|| String::from("https://api.github.com")),
+                token,
+            )?;
+            let (owner, repo_name) = resolve_remote_repository(&repo_args)?;
+            let publisher = RemoteUpdatePublisher::new(github);
+            let result = publisher
+                .publish(
+                    &combined_file_updates,
+                    &combined_changes,
+                    &PullRequestOptions {
+                        repo_root,
+                        owner,
+                        repo: repo_name,
+                        base_branch: repo_args.base_branch,
+                        branch_name: repo_args.branch_name,
+                        labels: parse_labels(&repo_args.labels),
+                        title: repo_args.title,
+                        commit_message: repo_args.commit_message,
+                        sources: BTreeMap::new(),
+                    },
+                )?
+                .expect("remote publish returns a pull request result when changes exist");
 
-        return ensure_no_pin_problems(&unresolved_pins);
-    }
-
-    update_checkout(&combined_file_updates, combined_changes.len(), &repo_root, args.dry_run)?;
-    print_update_changes(&combined_changes);
-
-    ensure_no_pin_problems(&unresolved_pins)
-}
-
-fn resolve_repo_root(path: &Path) -> Result<PathBuf> {
-    path.canonicalize()
-        .with_context(|| format!("failed to resolve repository root '{}'", path.display()))
-}
-
-fn update_checkout(
-    file_updates: &[FileUpdate],
-    changes: usize,
-    repo_root: &Path,
-    dry_run: bool,
-) -> Result<()> {
-    if !dry_run {
-        apply_updates(file_updates, repo_root)?;
-    }
-    println!(
-        "{} {changes} dependency updates across {} files.",
-        if dry_run { "Would apply" } else { "Applied" },
-        count_changed_files(file_updates)
-    );
-    Ok(())
-}
-
-fn combine_updates(
-    actions: Option<&github_actions_maintainer::UpdateReport>,
-    cargo: Option<&github_actions_maintainer::CargoUpdateReport>,
-    pins: Option<&VersionPinReport>,
-) -> Result<(Vec<UpdateChange>, Vec<FileUpdate>)> {
-    let mut changes = Vec::new();
-    let mut file_updates = Vec::new();
-    if let Some(report) = actions {
-        changes.extend(report.changes.clone());
-        file_updates.extend(report.file_updates.clone());
-    }
-    if let Some(report) = cargo {
-        changes.extend(report.changes.clone());
-        file_updates.extend(report.file_updates.clone());
-    }
-    if let Some(report) = pins {
-        ensure_no_shared_files(&report.file_updates, &file_updates)?;
-        changes.extend(report.changes.clone());
-        file_updates.extend(report.file_updates.clone());
-    }
-    Ok((changes, file_updates))
-}
-
-fn remote_client(base_url: Option<String>, token: Option<String>) -> Result<GitHubClient> {
-    GitHubClient::new(base_url.unwrap_or_else(|| String::from("https://api.github.com")), token)
-}
-
-fn pull_request_options(args: RepoArgs, require_checkout_base: bool) -> Result<PullRequestOptions> {
-    let (owner, repo) = resolve_remote_repository(&args)?;
-    Ok(PullRequestOptions {
-        repo_root: args.repo,
-        owner,
-        repo,
-        base_branch: args.base_branch,
-        branch_name: args.branch_name,
-        labels: parse_labels(&args.labels),
-        title: args.title,
-        commit_message: args.commit_message,
-        require_checkout_base,
-    })
-}
-
-fn publish_update(
-    github: GitHubClient,
-    args: RepoArgs,
-    file_updates: &[FileUpdate],
-    changes: &[UpdateChange],
-    require_checkout_base: bool,
-    dry_run: bool,
-) -> Result<()> {
-    if dry_run {
-        println!(
-            "Would create a pull request with {} dependency updates across {} files.",
-            changes.len(),
-            count_changed_files(file_updates)
-        );
-        return Ok(());
-    }
-    let options = pull_request_options(args, require_checkout_base)?;
-    let result = RemoteUpdatePublisher::new(github)
-        .publish(file_updates, changes, &options)?
-        .expect("remote publish returns a pull request result when changes exist");
-
-    println!(
-        "Created pull request #{} on branch {}: {}",
-        result.number, result.branch_name, result.url
-    );
-    Ok(())
-}
-
-/// Each updater rewrites a whole file from the checkout, so two rewrites of one
-/// file would drop one of them. `..` and links can give one file two paths.
-fn ensure_no_shared_files(pins: &[FileUpdate], others: &[FileUpdate]) -> Result<()> {
-    let resolve = |update: &FileUpdate| {
-        update
-            .file
-            .canonicalize()
-            .with_context(|| format!("failed to resolve {}", update.file.display()))
-    };
-    let others = others.iter().map(resolve).collect::<Result<Vec<_>>>()?;
-    for pin in pins {
-        if others.contains(&resolve(pin)?) {
-            anyhow::bail!(
-                "{} is updated both as a version pin and by another target; run them separately",
-                pin.file.display()
+            println!(
+                "Created pull request #{} on branch {}: {}",
+                result.number, result.branch_name, result.url
             );
         }
-    }
-    Ok(())
-}
 
-fn check_version_pins(
-    repo_root: &Path,
-    pins_file: &Path,
-    mode: UpdateMode,
-    token: Option<String>,
-    github_api_base_url: Option<String>,
-    crates_api_base_url: Option<String>,
-) -> Result<VersionPinReport> {
-    let github = GitHubClient::new(
-        github_api_base_url.unwrap_or_else(|| String::from("https://api.github.com")),
-        token,
-    )?;
-    let crates_io = CratesIoClient::new(
-        crates_api_base_url.unwrap_or_else(|| String::from("https://crates.io/api/v1")),
-    )?;
-    VersionPinUpdater::new(github, crates_io, AptClient::new()?).update(&VersionPinOptions {
-        repo_root: repo_root.to_path_buf(),
-        pins_file: pins_file.to_path_buf(),
-        mode,
-    })
-}
+        print_update_changes(&combined_changes);
 
-/// Tell a workflow that this binary really checked the pins. An older runtime
-/// image ignores the `version-pins` input and leaves the output empty.
-fn write_pins_output(path: Option<&Path>, report: &VersionPinReport) -> Result<()> {
-    write_output(path, "version-pins-checked", &report.entries.len().to_string())
-}
-
-/// Print the digest of the updates and compare it with the expected one, so a
-/// workflow can publish exactly what an earlier step verified.
-fn ensure_expected_updates(
-    repo_root: &Path,
-    updates: &[FileUpdate],
-    expected: &str,
-    output: Option<&Path>,
-) -> Result<()> {
-    let digest = update_digest(repo_root, updates)?;
-    println!("Update digest: {digest}");
-    write_output(output, "update-digest", &digest)?;
-    if !expected.is_empty() && expected != digest {
-        anyhow::bail!("the updates differ from the expected digest {expected}; verify them again");
-    }
-    Ok(())
-}
-
-fn write_output(path: Option<&Path>, name: &str, value: &str) -> Result<()> {
-    let Some(path) = path else {
-        return Ok(());
-    };
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .and_then(|mut file| writeln!(file, "{name}={value}"))
-        .with_context(|| format!("failed to write {}", path.display()))
-}
-
-fn ensure_no_pin_problems(problems: &[String]) -> Result<()> {
-    if problems.is_empty() {
         return Ok(());
     }
-    anyhow::bail!(
-        "{} declared version pins need attention:\n- {}",
-        problems.len(),
-        problems.join("\n- ")
-    )
-}
 
-fn print_version_pins(report: &VersionPinReport) {
     println!(
-        "Checked {} declared version pins. {} need an update; {} could not be checked.",
-        report.pins_declared,
-        report.entries.iter().filter(|entry| entry.update_needed).count(),
-        report.failures.len()
+        "{} {} dependency updates across {} files.",
+        if args.dry_run { "Would apply" } else { "Applied" },
+        combined_changes.len(),
+        count_changed_files(&combined_file_updates)
     );
-    for entry in &report.entries {
-        println!(
-            "- {}:{} {} current={} latest={} status={}{}",
-            entry.file.display(),
-            entry.line_number,
-            entry.name,
-            entry.current_version,
-            entry.latest_version,
-            entry.status_label(),
-            entry
-                .newer_line
-                .as_deref()
-                .map(|version| format!(" newer-line={version}"))
-                .unwrap_or_default()
-        );
-    }
-    for failure in &report.failures {
-        println!("- {} status=lookup-failed", failure.name);
-    }
+
+    print_update_changes(&combined_changes);
+
+    Ok(())
 }
 
 fn parse_labels(raw: &str) -> Vec<String> {
@@ -732,7 +542,7 @@ fn run_status(
     let targets = args.targets.resolve();
     let printed_section = if targets.github_actions {
         let github = GitHubClient::new(
-            github_api_base_url.clone().unwrap_or_else(|| String::from("https://api.github.com")),
+            github_api_base_url.unwrap_or_else(|| String::from("https://api.github.com")),
             args.repo.token.clone(),
         )?;
         let updater = WorkflowUpdater::new(github);
@@ -772,13 +582,11 @@ fn run_status(
         }
 
         let crates_io = CratesIoClient::new(
-            crates_api_base_url.clone().unwrap_or_else(|| String::from("https://crates.io/api/v1")),
+            crates_api_base_url.unwrap_or_else(|| String::from("https://crates.io/api/v1")),
         )?;
         let updater = CargoUpdater::new(crates_io);
-        let report = updater.update(&CargoUpdateOptions {
-            repo_root: args.repo.repo.clone(),
-            mode: UpdateMode::Status,
-        })?;
+        let report = updater
+            .update(&CargoUpdateOptions { repo_root: args.repo.repo, mode: UpdateMode::Status })?;
 
         let updates_needed = report.entries.iter().filter(|entry| entry.update_needed).count();
         println!(
@@ -808,23 +616,6 @@ fn run_status(
         }
     }
 
-    if targets.version_pins {
-        if printed_section || targets.cargo {
-            println!();
-        }
-        let report = check_version_pins(
-            &args.repo.repo,
-            &args.targets.version_pins_file,
-            UpdateMode::Status,
-            args.repo.token,
-            github_api_base_url,
-            crates_api_base_url,
-        )?;
-        write_pins_output(args.targets.github_output.as_deref(), &report)?;
-        print_version_pins(&report);
-        ensure_no_pin_problems(&report.status_problems())?;
-    }
-
     Ok(())
 }
 
@@ -843,12 +634,7 @@ const fn cargo_status_label(
 fn print_update_noop_summary(
     action_report: Option<&github_actions_maintainer::UpdateReport>,
     cargo_report: Option<&github_actions_maintainer::CargoUpdateReport>,
-    current_pins: Option<&VersionPinReport>,
 ) {
-    if let Some(report) = current_pins {
-        println!("All {} declared version pins are already current.", report.pins_declared);
-    }
-
     if let Some(report) = action_report {
         println!(
             "All scanned GitHub Actions are already current and pinned. Scanned {} references across {} workflow files.",

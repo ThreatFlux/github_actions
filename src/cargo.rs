@@ -101,7 +101,8 @@ impl CargoUpdater {
         }
 
         if options.mode == UpdateMode::Apply && !file_updates.is_empty() {
-            apply_updates(&file_updates, &repo_root)?;
+            write_file_updates(&file_updates)?;
+            refresh_lockfiles(&repo_root)?;
         }
 
         Ok(CargoUpdateReport {
@@ -528,16 +529,6 @@ pub(crate) fn get_item_mut<'a>(item: &'a mut Item, path: &[String]) -> Option<&'
     get_item_mut(next, &path[1..])
 }
 
-/// Write updates that were computed in [`UpdateMode::DryRun`]. When one of them
-/// is a Cargo manifest, also refresh the lockfiles below `repo_root`.
-pub fn apply_updates(file_updates: &[FileUpdate], repo_root: &Path) -> Result<()> {
-    write_file_updates(file_updates)?;
-    if file_updates.iter().any(|update| update.file.ends_with("Cargo.toml")) {
-        refresh_lockfiles(repo_root)?;
-    }
-    Ok(())
-}
-
 fn refresh_lockfiles(repo_root: &Path) -> Result<()> {
     let manifest_paths = discover_lockfile_manifests(repo_root);
 
@@ -572,7 +563,7 @@ fn refresh_lockfiles(repo_root: &Path) -> Result<()> {
 fn write_file_updates(file_updates: &[FileUpdate]) -> Result<()> {
     for file_update in file_updates {
         fs::write(&file_update.file, &file_update.updated_content).with_context(|| {
-            format!("failed to write updated file '{}'", file_update.file.display())
+            format!("failed to write updated Cargo manifest '{}'", file_update.file.display())
         })?;
     }
 

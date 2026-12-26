@@ -7,6 +7,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     fs,
     ops::Range,
     path::{Path, PathBuf},
@@ -15,14 +16,14 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use regex::Regex;
 use semver::Version;
+use sha2::{Digest as _, Sha256};
 
 use crate::{
     apt::AptClient,
-    cargo::apply_updates,
     crates_io::CratesIoClient,
     github::{GitHubClient, parse_version_tag},
     model::{FileUpdate, UpdateChange, UpdateChangeKind},
-    update::UpdateMode,
+    remote::relative_repository_path,
     version_pin_config::{AptPackage, Pin, Source, Track, VERSION_PLACEHOLDER, load_config},
 };
 
@@ -35,7 +36,6 @@ pub struct VersionPinOptions {
     pub repo_root: PathBuf,
     /// Pin declarations, relative to the repository root.
     pub pins_file: PathBuf,
-    pub mode: UpdateMode,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -117,7 +117,7 @@ pub struct VersionPinFailure {
     pub error: String,
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub struct VersionPinReport {
     pub pins_declared: usize,
     pub entries: Vec<VersionPinEntry>,
@@ -125,9 +125,39 @@ pub struct VersionPinReport {
     pub failures: Vec<VersionPinFailure>,
     pub changes: Vec<UpdateChange>,
     pub file_updates: Vec<FileUpdate>,
+    /// The contents that each file update was built from.
+    pub sources: BTreeMap<PathBuf, String>,
 }
 
 impl VersionPinReport {
+    /// Write the updated files.
+    pub fn apply(&self) -> Result<()> {
+        for update in &self.file_updates {
+            fs::write(&update.file, &update.updated_content)
+                .with_context(|| format!("failed to write {}", update.file.display()))?;
+        }
+        Ok(())
+    }
+
+    /// SHA-256 over the paths and new contents of the updates. No updates have a
+    /// digest too, so a workflow can verify an empty result.
+    pub fn update_digest(&self, repo_root: &Path) -> Result<String> {
+        let mut hasher = Sha256::new();
+        for update in &self.file_updates {
+            let path = relative_repository_path(repo_root, &update.file)?;
+            for part in [&path, &update.updated_content] {
+                // The length keeps a path from running into its content.
+                hasher.update((part.len() as u64).to_be_bytes());
+                hasher.update(part);
+            }
+        }
+        let mut digest = String::with_capacity(64);
+        for byte in hasher.finalize() {
+            write!(digest, "{byte:02x}")?;
+        }
+        Ok(digest)
+    }
+
     /// Everything that keeps the declared pins from being current.
     #[must_use]
     pub fn status_problems(&self) -> Vec<String> {
@@ -180,28 +210,22 @@ impl VersionPinUpdater {
         Self { github, crates_io, apt }
     }
 
-    /// Check every declared pin and, in [`UpdateMode::Apply`], rewrite the ones
-    /// that can move.
+    /// Check every declared pin and compute the edits of those that can move.
     ///
     /// One failed lookup does not hide the result of the other pins. It is kept
     /// in [`VersionPinReport::failures`], which callers must treat as an error.
-    pub fn update(&self, options: &VersionPinOptions) -> Result<VersionPinReport> {
+    pub fn check(&self, options: &VersionPinOptions) -> Result<VersionPinReport> {
         let config = load_config(&options.repo_root.join(&options.pins_file))?;
-        let (contents, located) = locate_all(&config.pins, &options.repo_root)?;
+        let (mut contents, located) = locate_all(&config.pins, &options.repo_root)?;
         let mut indexes = AptIndexes::new();
-        let mut report = VersionPinReport {
-            pins_declared: config.pins.len(),
-            entries: Vec::new(),
-            failures: Vec::new(),
-            changes: Vec::new(),
-            file_updates: Vec::new(),
-        };
+        let mut report =
+            VersionPinReport { pins_declared: config.pins.len(), ..VersionPinReport::default() };
         let mut edits = BTreeMap::<PathBuf, Vec<(Range<usize>, String)>>::new();
 
         for (pin, located) in config.pins.iter().zip(located) {
             let file = options.repo_root.join(&pin.file);
             let checked = located.and_then(|pinned| {
-                let entry = self.check(pin, &file, &pinned, &mut indexes)?;
+                let entry = self.check_pin(pin, &file, &pinned, &mut indexes)?;
                 Ok((pinned, entry))
             });
             match checked {
@@ -228,13 +252,12 @@ impl VersionPinUpdater {
             let updated_content = apply_edits(&contents[&file], edits);
             report.file_updates.push(FileUpdate { file, updated_content });
         }
-        if options.mode == UpdateMode::Apply {
-            apply_updates(&report.file_updates, &options.repo_root)?;
-        }
+        contents.retain(|file, _| report.file_updates.iter().any(|update| &update.file == file));
+        report.sources = contents;
         Ok(report)
     }
 
-    fn check(
+    fn check_pin(
         &self,
         pin: &Pin,
         file: &Path,
