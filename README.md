@@ -40,6 +40,7 @@ That preserves operator intent while eliminating runtime drift from moving tags 
 - Can report current tracked versions versus latest upstream versions without rewriting files
 - Can scan `Cargo.toml` manifests, find the latest stable crates.io versions, and update supported cargo dependency requirements
 - Reports unmanaged cargo dependency shapes such as `path`, `git`, and `workspace = true` entries instead of rewriting them
+- Can check and update [declared version pins](#declared-version-pins): versions written by hand in `.env` files, Dockerfile arguments and catalogs
 - Can create a remote branch and pull request with labels instead of rewriting the checked-out repo
 - Can scan workflows for explicit Bash/sh and Python usage in `run:` blocks and `shell:` declarations
 - Can report baseline workflow policy findings for unpinned actions, missing explicit permissions, write-level permissions, and missing job timeouts
@@ -70,6 +71,8 @@ Options:
 - `--cargo`: target cargo package dependencies
 - `--github-actions`: target GitHub Actions updates explicitly
 - `--all`: target both GitHub Actions and cargo package dependencies
+- `--version-pins`: target the versions declared in `--version-pins-file`; not part of `--all`
+- `--version-pins-file`: pin declarations, defaults to `.github/version-pins.toml`
 - `--create-pr`: create a remote branch and pull request instead of editing files locally
 - `--owner` and `--repo-name`: remote repository coordinates for PR creation
 - `--labels`, `--title`, `--commit-message`, `--base-branch`, `--branch-name`: control remote PR creation
@@ -107,6 +110,61 @@ Policy scanning reports:
 - jobs with no `timeout-minutes` (medium)
 
 Script scanning reports explicit Bash/sh and Python usage, both from `shell:` declarations and from interpreter invocations inside `run:` blocks. Both scans are read-only; pair them with `--fail-on-findings` to gate a pull request.
+
+### Declared version pins
+
+Some versions are written by hand where no package manager looks: a line in an
+`.env` file, an `ARG` in a Dockerfile, an entry in a JSON catalog. Declare them
+in `.github/version-pins.toml`:
+
+```toml
+schema = 1
+
+[[pin]]
+name = "example-cli"
+file = "tools/versions.env"
+key = "EXAMPLE_CLI_VERSION"       # KEY=value, also after export, ARG or ENV
+source = { type = "github-releases", repository = "example/cli" }
+
+[[pin]]
+name = "example-server"
+file = "Dockerfile"
+pattern = 'example-server=1:(?P<version>[0-9.]+)-1'
+track = "minor"
+source = { type = "github-tags", repository = "example/server", tag-prefix = "server-" }
+
+[pin.apt]
+repository = "https://packages.example.com/ubuntu"
+suite = "noble"
+component = "main"                # default
+package = "example-server"
+version = "1:{version}-1"
+architectures = ["amd64", "arm64"]
+```
+
+| Field | Meaning |
+|---|---|
+| `key` or `pattern` | Where the version is. A `pattern` needs a `version` group. Every match must hold the same version, and `update` rewrites them all. |
+| `source` | `github-releases` or `github-tags` with `repository` and an optional `tag-prefix` (default `v`), or `crates-io` with `crate`. Drafts, prereleases and yanked versions never count. |
+| `track` | `major` (default) stays on the pinned major version, `minor` on the pinned minor version, `any` follows every stable version. A newer version outside the track is shown as `newer-line` and does not fail the run. |
+| `report-only` | `true` reports an outdated pin but never rewrites it. Use it when a version cannot change alone, for example next to a checksum. |
+| `apt` | The package the pin installs. `update` proposes a version only when the repository lists it for every architecture. |
+
+```bash
+cargo run -- status --version-pins              # report, exit 1 on any problem
+cargo run -- update --version-pins --dry-run    # show the edits
+cargo run -- update --version-pins --create-pr --branch-name automation/version-pins
+```
+
+`status --version-pins` exits nonzero when a pin is outdated, when the apt
+repository no longer lists the pinned package, or when a lookup failed. `update`
+applies or proposes what it can and then exits nonzero if a problem remains. A
+failed lookup is always reported as `lookup-failed`, never as current. The apt
+check only reads the package index to see whether a version exists. It does not
+verify the repository signature; the build that installs the package must.
+
+Give scheduled runs a fixed `--branch-name`. A later run then leaves an
+unchanged pull request alone, or adds a commit when a newer version is out.
 
 Remote update mode:
 
@@ -246,7 +304,9 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `github-actions` | `update`, `status` | `false` | Include GitHub Actions workflow updates. |
 | `cargo` | `update`, `status` | `false` | Include cargo package dependency updates. |
 | `all` | `update`, `status` | `false` | Include both GitHub Actions and cargo updates. |
-| `branch-name` | `update` | generated | Branch name for the dependency-update pull request. |
+| `version-pins` | `update`, `status` | `false` | Include [declared version pins](#declared-version-pins). |
+| `version-pins-file` | `update`, `status` | `.github/version-pins.toml` | Pin declarations, relative to the repository root. |
+| `branch-name` | `update` | generated | Branch name for the dependency-update pull request. A later run with the same name updates the open pull request. |
 | `labels` | `update` | `dependencies` | Comma-separated labels for the dependency-update pull request. |
 | `title` | `update` | `Update dependencies` | Title for the dependency-update pull request. |
 | `check-scripts` | `policy` | `true` | Report explicit Bash/sh and Python usage in `run:` and `shell:` blocks. |

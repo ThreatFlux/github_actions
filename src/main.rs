@@ -7,15 +7,18 @@ mod release_cli;
 #[path = "cli_tests.rs"]
 mod cli_tests;
 
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use github_actions_maintainer::{
-    CargoUpdateOptions, CargoUpdater, CratesIoClient, FileUpdate, GitHubClient, PinMode,
-    PinOptions, PolicyOptions, PolicyReport, PolicyScanner, PullRequestOptions,
-    RemoteUpdatePublisher, UpdateChange, UpdateMode, UpdateOptions, WorkflowPinner,
-    WorkflowUpdater,
+    AptClient, CargoUpdateOptions, CargoUpdater, CratesIoClient, FileUpdate, GitHubClient, PinMode,
+    PinOptions, PolicyOptions, PolicyReport, PolicyScanner, PullRequestAction, PullRequestOptions,
+    RemoteUpdatePublisher, UpdateChange, UpdateMode, UpdateOptions, VersionPinOptions,
+    VersionPinReport, VersionPinUpdater, WorkflowPinner, WorkflowUpdater,
 };
 use release_cli::{ReleaseArgs, run_release};
 
@@ -162,6 +165,8 @@ struct PolicyArgs {
     _dry_run: bool,
 }
 
+// Each field is an independent action input.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Args, Clone, Default)]
 struct TargetArgs {
     /// Include GitHub Actions workflow updates.
@@ -175,25 +180,39 @@ struct TargetArgs {
     /// Include both GitHub Actions and cargo package updates.
     #[arg(long, env = "INPUT_ALL", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
     all: bool,
+
+    /// Include the versions declared in the version pins file. Not part of --all.
+    #[arg(long = "version-pins", env = "INPUT_VERSION-PINS", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
+    version_pins: bool,
+
+    /// Version pin declarations, relative to the repository root.
+    #[arg(
+        long = "version-pins-file",
+        env = "INPUT_VERSION-PINS-FILE",
+        default_value = ".github/version-pins.toml"
+    )]
+    version_pins_file: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct SelectedTargets {
     github_actions: bool,
     cargo: bool,
+    version_pins: bool,
 }
 
 impl TargetArgs {
     const fn resolve(&self) -> SelectedTargets {
+        let version_pins = self.version_pins;
         if self.all {
-            return SelectedTargets { github_actions: true, cargo: true };
+            return SelectedTargets { github_actions: true, cargo: true, version_pins };
         }
 
-        if !self.github_actions && !self.cargo {
-            return SelectedTargets { github_actions: true, cargo: false };
+        if !self.github_actions && !self.cargo && !version_pins {
+            return SelectedTargets { github_actions: true, cargo: false, version_pins };
         }
 
-        SelectedTargets { github_actions: self.github_actions, cargo: self.cargo }
+        SelectedTargets { github_actions: self.github_actions, cargo: self.cargo, version_pins }
     }
 }
 
@@ -374,7 +393,7 @@ fn run_update(
 
     let cargo_report = if targets.cargo {
         let crates_io = CratesIoClient::new(
-            crates_api_base_url.unwrap_or_else(|| String::from("https://crates.io/api/v1")),
+            crates_api_base_url.clone().unwrap_or_else(|| String::from("https://crates.io/api/v1")),
         )?;
         let updater = CargoUpdater::new(crates_io);
         Some(
@@ -384,6 +403,23 @@ fn run_update(
     } else {
         None
     };
+
+    let pins_report = if targets.version_pins {
+        Some(check_version_pins(
+            &repo_root,
+            &args.targets.version_pins_file,
+            update_mode,
+            token.clone(),
+            github_api_base_url.clone(),
+            crates_api_base_url,
+        )?)
+    } else {
+        None
+    };
+    // Valid updates still go out below. Whatever they do not settle fails the
+    // run at the end, so a failed lookup never passes for a current pin.
+    let unresolved_pins =
+        pins_report.as_ref().map(VersionPinReport::unresolved_problems).unwrap_or_default();
 
     let mut combined_changes = Vec::new();
     let mut combined_file_updates = Vec::new();
@@ -395,10 +431,31 @@ fn run_update(
         combined_changes.extend(report.changes.clone());
         combined_file_updates.extend(report.file_updates.clone());
     }
+    if let Some(report) = &pins_report {
+        // Each updater rewrites a whole file from the checkout, so two rewrites
+        // of one file would drop one of them.
+        if let Some(clash) = report
+            .file_updates
+            .iter()
+            .find(|update| combined_file_updates.iter().any(|other| other.file == update.file))
+        {
+            anyhow::bail!(
+                "{} is updated both as a version pin and by another target; run them separately",
+                clash.file.display()
+            );
+        }
+        combined_changes.extend(report.changes.clone());
+        combined_file_updates.extend(report.file_updates.clone());
+    }
 
     if combined_changes.is_empty() {
         print_update_noop_summary(action_report.as_ref(), cargo_report.as_ref());
-        return Ok(());
+        if let Some(report) = &pins_report
+            && unresolved_pins.is_empty()
+        {
+            println!("All {} declared version pins are already current.", report.pins_declared);
+        }
+        return ensure_no_pin_problems(&unresolved_pins);
     }
 
     if remote_mode {
@@ -433,14 +490,21 @@ fn run_update(
                 .expect("remote publish returns a pull request result when changes exist");
 
             println!(
-                "Created pull request #{} on branch {}: {}",
-                result.number, result.branch_name, result.url
+                "{} pull request #{} on branch {}: {}",
+                match result.action {
+                    PullRequestAction::Created => "Created",
+                    PullRequestAction::Refreshed => "Refreshed",
+                    PullRequestAction::Unchanged => "Already up to date:",
+                },
+                result.number,
+                result.branch_name,
+                result.url
             );
         }
 
         print_update_changes(&combined_changes);
 
-        return Ok(());
+        return ensure_no_pin_problems(&unresolved_pins);
     }
 
     println!(
@@ -452,7 +516,68 @@ fn run_update(
 
     print_update_changes(&combined_changes);
 
-    Ok(())
+    ensure_no_pin_problems(&unresolved_pins)
+}
+
+fn check_version_pins(
+    repo_root: &Path,
+    pins_file: &Path,
+    mode: UpdateMode,
+    token: Option<String>,
+    github_api_base_url: Option<String>,
+    crates_api_base_url: Option<String>,
+) -> Result<VersionPinReport> {
+    let github = GitHubClient::new(
+        github_api_base_url.unwrap_or_else(|| String::from("https://api.github.com")),
+        token,
+    )?;
+    let crates_io = CratesIoClient::new(
+        crates_api_base_url.unwrap_or_else(|| String::from("https://crates.io/api/v1")),
+    )?;
+    VersionPinUpdater::new(github, crates_io, AptClient::new()?).update(&VersionPinOptions {
+        repo_root: repo_root.to_path_buf(),
+        pins_file: pins_file.to_path_buf(),
+        mode,
+    })
+}
+
+fn ensure_no_pin_problems(problems: &[String]) -> Result<()> {
+    if problems.is_empty() {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "{} declared version pins need attention:\n- {}",
+        problems.len(),
+        problems.join("\n- ")
+    )
+}
+
+fn print_version_pins(report: &VersionPinReport) {
+    println!(
+        "Checked {} declared version pins. {} need an update; {} could not be checked.",
+        report.pins_declared,
+        report.entries.iter().filter(|entry| entry.update_needed).count(),
+        report.failures.len()
+    );
+    for entry in &report.entries {
+        println!(
+            "- {}:{} {} current={} latest={} status={}{}",
+            entry.file.display(),
+            entry.line_number,
+            entry.name,
+            entry.current_version,
+            entry.latest_version,
+            entry.status_label(),
+            entry
+                .newer_line
+                .as_deref()
+                .map(|version| format!(" newer-line={version}"))
+                .unwrap_or_default()
+        );
+    }
+    for failure in &report.failures {
+        println!("- {} status=lookup-failed", failure.name);
+    }
 }
 
 fn parse_labels(raw: &str) -> Vec<String> {
@@ -490,7 +615,7 @@ fn run_status(
     let targets = args.targets.resolve();
     let printed_section = if targets.github_actions {
         let github = GitHubClient::new(
-            github_api_base_url.unwrap_or_else(|| String::from("https://api.github.com")),
+            github_api_base_url.clone().unwrap_or_else(|| String::from("https://api.github.com")),
             args.repo.token.clone(),
         )?;
         let updater = WorkflowUpdater::new(github);
@@ -530,11 +655,13 @@ fn run_status(
         }
 
         let crates_io = CratesIoClient::new(
-            crates_api_base_url.unwrap_or_else(|| String::from("https://crates.io/api/v1")),
+            crates_api_base_url.clone().unwrap_or_else(|| String::from("https://crates.io/api/v1")),
         )?;
         let updater = CargoUpdater::new(crates_io);
-        let report = updater
-            .update(&CargoUpdateOptions { repo_root: args.repo.repo, mode: UpdateMode::Status })?;
+        let report = updater.update(&CargoUpdateOptions {
+            repo_root: args.repo.repo.clone(),
+            mode: UpdateMode::Status,
+        })?;
 
         let updates_needed = report.entries.iter().filter(|entry| entry.update_needed).count();
         println!(
@@ -562,6 +689,22 @@ fn run_status(
                 reason_suffix
             );
         }
+    }
+
+    if targets.version_pins {
+        if printed_section || targets.cargo {
+            println!();
+        }
+        let report = check_version_pins(
+            &args.repo.repo,
+            &args.targets.version_pins_file,
+            UpdateMode::Status,
+            args.repo.token,
+            github_api_base_url,
+            crates_api_base_url,
+        )?;
+        print_version_pins(&report);
+        ensure_no_pin_problems(&report.status_problems())?;
     }
 
     Ok(())

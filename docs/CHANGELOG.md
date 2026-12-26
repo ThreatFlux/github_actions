@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `--version-pins` target for `status` and `update`: checks versions declared in `.github/version-pins.toml` against GitHub releases, GitHub tags or crates.io, optionally requires the apt package to exist for every architecture, and exits nonzero for outdated pins, vanished packages and failed lookups
+- `update --create-pr` with `--branch-name` can run repeatedly: it leaves an identical open pull request alone and adds newer updates to it, where it used to fail because the branch existed
 - `--tag-style` option for the `release` command; annotated tag objects are now the default so downstream provenance checks (`git cat-file -t`) pass, with `lightweight` as the opt-out
 - `command` input on the root action, which now exposes `pin`, `update`, `status`, and `release` from a single action
 - CLI options resolve from the `INPUT_<NAME>` environment variables GitHub sets for container actions when no explicit flag is given

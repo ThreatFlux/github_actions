@@ -66,8 +66,18 @@ inputs:
     description: Include both GitHub Actions and cargo package updates. (update and status only)
     required: false
     default: "false"
+  version-pins:
+    description: >-
+      Include the versions declared in version-pins-file. With status, the action fails when a pin is outdated, its package has vanished, or a lookup
+      failed. Not part of all. (update and status only)
+    required: false
+    default: "false"
+  version-pins-file:
+    description: Version pin declarations, relative to the repository root. Leave empty to use the default (".github/version-pins.toml"). (update and status only)
+    required: false
+    default: ""
   branch-name:
-    description: Override the branch name used for the dependency-update pull request. Leave empty to let the tool generate one. (update only)
+    description: Branch name for the dependency-update pull request. A later run with the same name updates the open pull request instead of failing. Leave empty to let the tool generate one. (update only)
     required: false
     default: ""
   labels:

@@ -584,3 +584,23 @@ fn empty_action_expected_head_allows_read_only_release_analysis_without_startup_
         });
     }
 }
+
+#[test]
+fn version_pins_are_selected_alone_and_never_by_all() {
+    let targets = |args: &[&str]| match parse(args).command {
+        Commands::Status(args) => (args.targets.resolve(), args.targets.version_pins_file),
+        _ => panic!("expected the status subcommand"),
+    };
+    with_env(&[], || {
+        let (selected, file) = targets(&["bin", "status", "--version-pins"]);
+        assert!(selected.version_pins && !selected.github_actions && !selected.cargo);
+        assert_eq!(file, PathBuf::from(".github/version-pins.toml"));
+        assert!(!targets(&["bin", "status", "--all"]).0.version_pins);
+        assert!(targets(&["bin", "status"]).0.github_actions);
+    });
+    with_env(&[("INPUT_VERSION-PINS", "true"), ("INPUT_VERSION-PINS-FILE", "pins.toml")], || {
+        let (selected, file) = targets(&["bin", "status"]);
+        assert!(selected.version_pins);
+        assert_eq!(file, PathBuf::from("pins.toml"));
+    });
+}

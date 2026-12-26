@@ -24,8 +24,19 @@ pub struct PullRequestOptions {
     pub commit_message: String,
 }
 
+/// What publishing did with the update branch and its pull request.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum PullRequestAction {
+    Created,
+    /// The named branch had an open pull request with older updates.
+    Refreshed,
+    /// The open pull request already carries exactly these updates.
+    Unchanged,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct PullRequestResult {
+    pub action: PullRequestAction,
     pub branch_name: String,
     pub number: u64,
     pub url: String,
@@ -61,56 +72,100 @@ impl RemoteUpdatePublisher {
 
         let base_commit_sha =
             self.github.branch_head_sha(&options.owner, &options.repo, &base_branch)?;
-        let base_tree_sha =
-            self.github.commit_tree_sha(&options.owner, &options.repo, &base_commit_sha)?;
-        let branch_name = options
-            .branch_name
-            .clone()
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(default_branch_name);
-
-        self.github.create_branch(&options.owner, &options.repo, &branch_name, &base_commit_sha)?;
-
-        let mut tree_entries = Vec::new();
-        let grouped_updates = file_updates.iter().fold(
-            BTreeMap::<&Path, &FileUpdate>::new(),
-            |mut grouped, update| {
-                grouped.insert(update.file.as_path(), update);
-                grouped
-            },
-        );
-
-        for (file, file_update) in grouped_updates {
-            let relative_path = relative_repository_path(&options.repo_root, file)?;
-            let blob_sha = self.github.create_blob(
+        let named_branch = options.branch_name.clone().filter(|name| !name.trim().is_empty());
+        // A caller that names its branch runs repeatedly, so an earlier run may
+        // have left the branch and its pull request open.
+        let existing_head = match &named_branch {
+            Some(branch) => self.github.reference_sha(
                 &options.owner,
                 &options.repo,
-                &file_update.updated_content,
-            )?;
+                &format!("heads/{branch}"),
+            )?,
+            None => None,
+        };
+        let branch_name = named_branch.unwrap_or_else(default_branch_name);
+        let open_pull_request = if existing_head.is_some() {
+            self.github.find_open_pull_request(
+                &options.owner,
+                &options.repo,
+                &branch_name,
+                &base_branch,
+            )?
+        } else {
+            None
+        };
 
-            tree_entries.push(TreeEntry { path: relative_path, sha: blob_sha });
+        if existing_head.is_none() {
+            self.github.create_branch(
+                &options.owner,
+                &options.repo,
+                &branch_name,
+                &base_commit_sha,
+            )?;
         }
 
+        let tree_entries = self.create_blobs(file_updates, options)?;
+
+        // Build on the open pull request so commits added there survive, and
+        // otherwise on the base. Every branch update is a fast-forward.
+        let (tree_source, parents) = match (&existing_head, &open_pull_request) {
+            (Some(head), Some(pull_request)) => {
+                let tracked =
+                    self.github.regular_files_at_commit(&options.owner, &options.repo, head)?;
+                if tree_entries.iter().all(|entry| tracked.get(&entry.path) == Some(&entry.sha)) {
+                    return Ok(Some(PullRequestResult {
+                        action: PullRequestAction::Unchanged,
+                        branch_name,
+                        number: pull_request.number,
+                        url: pull_request.url.clone(),
+                    }));
+                }
+                (head, vec![head.as_str()])
+            }
+            (Some(head), None) if *head != base_commit_sha => {
+                (&base_commit_sha, vec![head.as_str(), base_commit_sha.as_str()])
+            }
+            _ => (&base_commit_sha, vec![base_commit_sha.as_str()]),
+        };
+        let base_tree_sha =
+            self.github.commit_tree_sha(&options.owner, &options.repo, tree_source)?;
         let tree_sha = self.github.create_tree(
             &options.owner,
             &options.repo,
             &base_tree_sha,
             &tree_entries,
         )?;
-        let commit_sha = self.github.create_commit(
+        let commit_sha = self.github.create_commit_with_parents(
             &options.owner,
             &options.repo,
             &options.commit_message,
             &tree_sha,
-            &base_commit_sha,
+            parents,
         )?;
         self.github.update_branch(&options.owner, &options.repo, &branch_name, &commit_sha)?;
+
+        let body = generate_pr_body(changes);
+        if let Some(pull_request) = open_pull_request {
+            let pull_request = self.github.update_pull_request(
+                &options.owner,
+                &options.repo,
+                pull_request.number,
+                &options.title,
+                &body,
+            )?;
+            return Ok(Some(PullRequestResult {
+                action: PullRequestAction::Refreshed,
+                branch_name,
+                number: pull_request.number,
+                url: pull_request.url,
+            }));
+        }
 
         let pull_request = self.github.create_pull_request(
             &options.owner,
             &options.repo,
             &options.title,
-            &generate_pr_body(changes),
+            &body,
             &branch_name,
             &base_branch,
         )?;
@@ -125,10 +180,34 @@ impl RemoteUpdatePublisher {
         }
 
         Ok(Some(PullRequestResult {
+            action: PullRequestAction::Created,
             branch_name,
             number: pull_request.number,
             url: pull_request.url,
         }))
+    }
+
+    fn create_blobs(
+        &self,
+        file_updates: &[FileUpdate],
+        options: &PullRequestOptions,
+    ) -> Result<Vec<TreeEntry>> {
+        let grouped_updates = file_updates
+            .iter()
+            .map(|update| (update.file.as_path(), update))
+            .collect::<BTreeMap<_, _>>();
+        grouped_updates
+            .into_iter()
+            .map(|(file, update)| {
+                let path = relative_repository_path(&options.repo_root, file)?;
+                let sha = self.github.create_blob(
+                    &options.owner,
+                    &options.repo,
+                    &update.updated_content,
+                )?;
+                Ok(TreeEntry { path, sha })
+            })
+            .collect()
     }
 }
 
@@ -180,7 +259,7 @@ mod tests {
     use mockito::{Matcher, Server};
     use tempfile::tempdir;
 
-    use super::{PullRequestOptions, RemoteUpdatePublisher};
+    use super::{PullRequestAction, PullRequestOptions, RemoteUpdatePublisher};
     use crate::{
         github::GitHubClient,
         model::{FileUpdate, UpdateChange, UpdateChangeKind},
@@ -217,6 +296,11 @@ mod tests {
             .mock("GET", "/repos/acme/demo/git/commits/basecommitsha")
             .with_status(200)
             .with_body(r#"{"tree":{"sha":"basetreesha"}}"#)
+            .create();
+        let _branch = server
+            .mock("GET", "/repos/acme/demo/git/ref/heads/github-actions-updates-test")
+            .with_status(404)
+            .with_body(r#"{"message":"Not Found"}"#)
             .create();
         let _create_branch = server
             .mock("POST", "/repos/acme/demo/git/refs")
@@ -288,6 +372,7 @@ mod tests {
             .expect("publish remote update")
             .expect("pull request result");
 
+        assert_eq!(result.action, PullRequestAction::Created);
         assert_eq!(result.number, 42);
         assert_eq!(result.url, "https://example.test/pr/42");
     }
@@ -325,6 +410,11 @@ mod tests {
             .mock("GET", "/repos/acme/demo/git/commits/basecommitsha")
             .with_status(200)
             .with_body(r#"{"tree":{"sha":"basetreesha"}}"#)
+            .create();
+        let _branch = server
+            .mock("GET", "/repos/acme/demo/git/ref/heads/github-actions-updates-test")
+            .with_status(404)
+            .with_body(r#"{"message":"Not Found"}"#)
             .create();
         let _create_branch = server
             .mock("POST", "/repos/acme/demo/git/refs")
@@ -393,5 +483,123 @@ mod tests {
 
         assert_eq!(result.number, 43);
         assert_eq!(result.url, "https://example.test/pr/43");
+    }
+
+    struct ExistingBranch {
+        _mocks: Vec<mockito::Mock>,
+        commit: mockito::Mock,
+    }
+
+    /// A repository whose update branch already exists at `branchhead`.
+    fn mock_existing_branch(
+        server: &mut Server,
+        open_pull_requests: &str,
+        parents: &str,
+        commits: usize,
+    ) -> ExistingBranch {
+        let mut mocks = Vec::new();
+        for (method, path, body) in [
+            ("GET", "/repos/acme/demo", r#"{"default_branch":"main"}"#),
+            ("GET", "/repos/acme/demo/git/ref/heads/main", r#"{"object":{"sha":"basehead"}}"#),
+            ("GET", "/repos/acme/demo/git/ref/heads/updates", r#"{"object":{"sha":"branchhead"}}"#),
+            ("GET", "/repos/acme/demo/git/commits/basehead", r#"{"tree":{"sha":"basetree"}}"#),
+            ("GET", "/repos/acme/demo/git/commits/branchhead", r#"{"tree":{"sha":"branchtree"}}"#),
+            (
+                "GET",
+                "/repos/acme/demo/git/trees/branchhead?recursive=1",
+                r#"{"truncated":false,"tree":[{"path":"tools.env","mode":"100644","type":"blob","sha":"oldblob"}]}"#,
+            ),
+            ("POST", "/repos/acme/demo/git/trees", r#"{"sha":"newtree"}"#),
+            ("PATCH", "/repos/acme/demo/git/refs/heads/updates", r#"{"object":{"sha":"newhead"}}"#),
+            (
+                "PATCH",
+                "/repos/acme/demo/pulls/7",
+                r#"{"number":7,"html_url":"https://example.test/7"}"#,
+            ),
+            (
+                "POST",
+                "/repos/acme/demo/pulls",
+                r#"{"number":8,"html_url":"https://example.test/8"}"#,
+            ),
+        ] {
+            mocks.push(server.mock(method, path).with_body(body).create());
+        }
+        mocks.push(
+            server
+                .mock("GET", "/repos/acme/demo/pulls")
+                .match_query(Matcher::Any)
+                .with_body(open_pull_requests)
+                .create(),
+        );
+        // Creating a branch that exists would fail on GitHub.
+        mocks.push(server.mock("POST", "/repos/acme/demo/git/refs").expect(0).create());
+        let commit = server
+            .mock("POST", "/repos/acme/demo/git/commits")
+            .match_body(Matcher::PartialJsonString(format!(r#"{{"parents":{parents}}}"#)))
+            .with_body(r#"{"sha":"newhead"}"#)
+            .expect(commits)
+            .create();
+        ExistingBranch { _mocks: mocks, commit }
+    }
+
+    fn publish_to_existing_branch(server: &mut Server, blob: &str) -> super::PullRequestResult {
+        let _blob = server
+            .mock("POST", "/repos/acme/demo/git/blobs")
+            .with_body(format!(r#"{{"sha":"{blob}"}}"#))
+            .create();
+        let github = GitHubClient::new(server.url(), Some(String::from("ghs_testtoken")))
+            .expect("github client");
+        RemoteUpdatePublisher::new(github)
+            .publish(
+                &[FileUpdate {
+                    file: "/work/tools.env".into(),
+                    updated_content: String::from("DEMO_VERSION=1.1.0\n"),
+                }],
+                &[],
+                &PullRequestOptions {
+                    repo_root: "/work".into(),
+                    owner: String::from("acme"),
+                    repo: String::from("demo"),
+                    base_branch: None,
+                    branch_name: Some(String::from("updates")),
+                    labels: Vec::new(),
+                    title: String::from("Update"),
+                    commit_message: String::from("Update"),
+                },
+            )
+            .expect("publish")
+            .expect("pull request")
+    }
+
+    const OPEN_PULL_REQUEST: &str = r#"[{"number":7,"html_url":"https://example.test/7"}]"#;
+
+    #[test]
+    fn publish_leaves_an_identical_open_pull_request_alone() {
+        let mut server = Server::new();
+        let existing = mock_existing_branch(&mut server, OPEN_PULL_REQUEST, "[]", 0);
+        let result = publish_to_existing_branch(&mut server, "oldblob");
+
+        assert_eq!((result.action, result.number), (PullRequestAction::Unchanged, 7));
+        existing.commit.assert();
+    }
+
+    #[test]
+    fn publish_adds_newer_updates_to_the_open_pull_request() {
+        let mut server = Server::new();
+        let existing = mock_existing_branch(&mut server, OPEN_PULL_REQUEST, r#"["branchhead"]"#, 1);
+        let result = publish_to_existing_branch(&mut server, "newblob");
+
+        assert_eq!((result.action, result.number), (PullRequestAction::Refreshed, 7));
+        existing.commit.assert();
+    }
+
+    #[test]
+    fn publish_reuses_a_branch_whose_pull_request_was_closed() {
+        let mut server = Server::new();
+        let existing = mock_existing_branch(&mut server, "[]", r#"["branchhead","basehead"]"#, 1);
+        let result = publish_to_existing_branch(&mut server, "newblob");
+
+        assert_eq!((result.action, result.number), (PullRequestAction::Created, 8));
+        existing.commit.assert();
     }
 }

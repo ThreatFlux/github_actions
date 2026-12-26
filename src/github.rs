@@ -39,6 +39,13 @@ struct LatestReleaseResponse {
 }
 
 #[derive(Debug, Deserialize)]
+struct ListedReleaseResponse {
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
+}
+
+#[derive(Debug, Deserialize)]
 struct TagResponse {
     name: String,
     commit: Option<CommitResponse>,
@@ -779,6 +786,38 @@ impl GitHubClient {
         Ok(tags)
     }
 
+    /// Tags of published releases, newest first, without drafts and prereleases.
+    pub fn published_release_tags(
+        &self,
+        owner: &str,
+        repository: &str,
+        max_pages: u32,
+    ) -> Result<Vec<String>> {
+        let mut tags = Vec::new();
+        for page in 1..=max_pages {
+            let releases = self
+                .get_with_retry(
+                    &format!("/repos/{owner}/{repository}/releases?per_page=100&page={page}"),
+                    || format!("list releases for {owner}/{repository}"),
+                )?
+                .json::<Vec<ListedReleaseResponse>>()
+                .with_context(|| {
+                    format!("failed to decode releases response for {owner}/{repository}")
+                })?;
+            let page_len = releases.len();
+            tags.extend(
+                releases
+                    .into_iter()
+                    .filter(|release| !release.draft && !release.prerelease)
+                    .map(|release| release.tag_name),
+            );
+            if page_len < 100 {
+                break;
+            }
+        }
+        Ok(tags)
+    }
+
     /// Latest tag whose name is `prefix` followed by a semver version,
     /// scanning up to 1000 tags.
     pub fn latest_semver_tag(
@@ -1260,7 +1299,7 @@ fn is_version_tag(tag: &str) -> bool {
 ///
 /// Stable releases only: prereleases are skipped so an unfinished `v5.0.0-rc.1`
 /// never wins over a shipped `v4.37.6`.
-fn parse_version_tag(tag: &str) -> Option<Version> {
+pub(crate) fn parse_version_tag(tag: &str) -> Option<Version> {
     let trimmed = tag.trim().trim_start_matches('v');
     if !trimmed.starts_with(|character: char| character.is_ascii_digit()) {
         return None;
