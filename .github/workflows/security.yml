@@ -83,7 +83,7 @@ jobs:
           cargo --version
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-deny@0.22.3
 
@@ -150,7 +150,7 @@ jobs:
           persist-credentials: false
 
       - name: TruffleHog Scan
-        uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
+        uses: trufflesecurity/trufflehog@3dc82c45120c916f3c5bbc5d56f4a75bbb70cb47 # v3.101.0
         with:
           version: 3.99.9
           extra_args: --only-verified
