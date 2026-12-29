@@ -25,17 +25,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     dpkg-query -s ca-certificates > /ca-certificates.status && \
     rm -rf /var/lib/apt/lists/*
 
-# Rust 1.100.1 on Alpine 3.24 (musl); multi-arch index digest
-FROM rust:1.100.1-alpine3.24@sha256:8dff9d92dbf2ec89a5f1dca2cc9f1e8fff245268023e8697a1c219c5c175f31d AS rust-base
+# Rust 1.101.0 on Alpine 3.24 (musl); multi-arch index digest
+FROM rust:1.101.0-alpine3.24@sha256:2f9eeb0e956710d5c1b119d41ce874662fbfa2e53cf9dd05b8e78584c16ab013 AS rust-base
 
 SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
 
 # Install the repository's requested components before exporting the toolchain
 # image or switching to the unprivileged builder.
-RUN rustup toolchain install 1.100.1 --profile minimal --no-self-update \
+RUN rustup toolchain install 1.101.0 --profile minimal --no-self-update \
       --component rustfmt --component clippy --component llvm-tools-preview && \
-    rustup default 1.100.1 && \
-    test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+    rustup default 1.101.0 && \
+    test "$(rustc --version | cut -d ' ' -f 2)" = 1.101.0
 
 ARG VERSION=0.0.0
 ARG BUILD_DATE=unknown
