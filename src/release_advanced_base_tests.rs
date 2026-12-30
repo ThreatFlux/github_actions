@@ -306,22 +306,47 @@ fn a_proposal_still_stops_when_the_branch_moves_during_the_run() {
     no_proposal.assert();
 }
 
+#[derive(serde::Deserialize)]
+struct PendingCase {
+    version: String,
+    prefix: String,
+    tags: Vec<String>,
+    pending: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct PendingCases {
+    case: Vec<PendingCase>,
+}
+
+/// Mocks every read for `case` on a commit the branch has moved past.
+fn mock_pending_case(server: &mut ServerGuard, case: &PendingCase) -> Vec<Mock> {
+    let tags = case
+        .tags
+        .iter()
+        .map(|name| format!(r#"{{"name":"{name}","commit":{{"sha":"tagsha"}}}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut mocks = mock_manifest(server, &case.version);
+    mocks.push(mock_head_ref(server, "advancedsha", 1));
+    mocks.push(mock_relation(server, "ahead", 1));
+    mocks.push(mock_tags(server, &format!("[{tags}]")));
+    for (path, status, body) in [
+        ("compare/.*validatedsha.per_page=100", 200, r#"{"total_commits":0,"commits":[]}"#),
+        ("commits", 200, "[]"),
+        ("git/ref/tags/", 404, NOT_FOUND),
+    ] {
+        let path = Matcher::Regex(format!("^/repos/acme/demo/{path}"));
+        mocks.push(server.mock("GET", path).with_status(status).with_body(body).create());
+    }
+    mocks
+}
+
 /// The workflow gate decides with `scripts/pending_release.py` whether a
 /// version is still untagged. Both must agree, so both run the same cases.
 #[test]
 fn the_gate_and_the_publisher_agree_on_pending_versions() {
-    #[derive(serde::Deserialize)]
-    struct Case {
-        version: String,
-        prefix: String,
-        tags: Vec<String>,
-        pending: bool,
-    }
-    #[derive(serde::Deserialize)]
-    struct Cases {
-        case: Vec<Case>,
-    }
-    let cases: Cases =
+    let cases: PendingCases =
         toml_edit::de::from_str(include_str!("../scripts/pending_release_cases.toml"))
             .expect("shared cases");
     for case in cases.case {
@@ -329,34 +354,7 @@ fn the_gate_and_the_publisher_agree_on_pending_versions() {
         let manifest = format!("[package]\nname = \"demo\"\nversion = \"{}\"\n", case.version);
         fs::write(temp_dir.path().join("Cargo.toml"), manifest).expect("write manifest");
         let mut server = Server::new();
-        let _head = mock_head_ref(&mut server, "advancedsha", 1);
-        let _relation = mock_relation(&mut server, "ahead", 1);
-        let _manifest = mock_manifest(&mut server, &case.version);
-        let tags = case
-            .tags
-            .iter()
-            .map(|name| format!(r#"{{"name":"{name}","commit":{{"sha":"tagsha"}}}}"#))
-            .collect::<Vec<_>>()
-            .join(",");
-        let _tags = mock_tags(&mut server, &format!("[{tags}]"));
-        let _history = server
-            .mock(
-                "GET",
-                Matcher::Regex("^/repos/acme/demo/compare/.*validatedsha.per_page=100".into()),
-            )
-            .with_status(200)
-            .with_body(r#"{"total_commits":0,"commits":[]}"#)
-            .create();
-        let _first_history = server
-            .mock("GET", Matcher::Regex("^/repos/acme/demo/commits".into()))
-            .with_status(200)
-            .with_body("[]")
-            .create();
-        let _lookup = server
-            .mock("GET", Matcher::Regex("^/repos/acme/demo/git/ref/tags/".into()))
-            .with_status(404)
-            .with_body(NOT_FOUND)
-            .create();
+        let _reads = mock_pending_case(&mut server, &case);
         let no_writes = mock_no_writes(&mut server);
         let mut release_options = create_pr_options(temp_dir.path());
         release_options.tag_prefix.clone_from(&case.prefix);
