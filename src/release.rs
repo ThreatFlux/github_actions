@@ -133,7 +133,11 @@ pub struct ReleaseReport {
     pub next_version: Option<String>,
     pub bump: Option<BumpLevel>,
     pub tag: Option<String>,
+    /// The major alias tag this run moved.
     pub major_alias: Option<String>,
+    /// The major alias tag this run left in place although it does not hold
+    /// this release or a later one, because it could not move forward.
+    pub major_alias_stuck: Option<String>,
     pub commit_sha: Option<String>,
     pub release_url: Option<String>,
     pub pull_request_number: Option<u64>,
@@ -925,7 +929,7 @@ impl ReleasePublisher {
             return Ok(());
         }
 
-        self.finalize(options, prepared, &commit_sha, tag_still_valid, report)
+        self.finalize(options, prepared, &commit_sha, report)
     }
 
     fn publish_pull_request(
@@ -1208,7 +1212,6 @@ impl ReleasePublisher {
         options: &ReleaseOptions,
         prepared: &PreparedRelease,
         commit_sha: &str,
-        behind_head: bool,
         report: &mut ReleaseReport,
     ) -> Result<()> {
         let owner = &options.owner;
@@ -1227,8 +1230,10 @@ impl ReleasePublisher {
 
         if options.update_major_alias {
             let alias = format!("{}{}", options.tag_prefix, prepared.next_version.major);
-            if self.move_alias_forward(owner, repo, &alias, commit_sha)? {
-                report.major_alias = Some(alias);
+            match self.move_alias_forward(owner, repo, &alias, commit_sha)? {
+                AliasUpdate::Moved => report.major_alias = Some(alias),
+                AliasUpdate::AlreadyThere => {}
+                AliasUpdate::Stuck => report.major_alias_stuck = Some(alias),
             }
         }
 
@@ -1243,8 +1248,9 @@ impl ReleasePublisher {
                 &notes,
                 commit_sha,
             )?
-        } else if behind_head {
-            // A newer release may be out already and has to stay the latest.
+        } else if matches!(prepared.action, ReleaseAction::TagManifestVersion { .. }) {
+            // The branch can move on, and a newer release come out, until this
+            // request arrives. That one has to stay the latest.
             self.github.create_release_in_version_order(
                 owner,
                 repo,
@@ -1262,35 +1268,48 @@ impl ReleasePublisher {
     }
 
     /// Point the alias tag at `commit_sha`, unless it already points there or
-    /// to a later commit; returns whether it moved.
+    /// to a later commit.
     ///
-    /// Another run can release a later commit at any time, so the update itself
-    /// only goes forward. Force is left for an alias on a separate history.
+    /// Another run can release a later commit at any time, so the update only
+    /// ever goes forward. GitHub's REST API has no update that depends on the
+    /// old value, so an alias on a separate history is left alone: forcing it
+    /// could undo what another run did since it was read.
     fn move_alias_forward(
         &self,
         owner: &str,
         repo: &str,
         alias: &str,
         commit_sha: &str,
-    ) -> Result<bool> {
+    ) -> Result<AliasUpdate> {
         let alias_ref = format!("tags/{alias}");
         if self.github.reference_sha(owner, repo, &alias_ref)?.is_none() {
-            self.github.create_ref(owner, repo, &alias_ref, commit_sha)?;
-            return Ok(true);
+            let created = self.github.create_ref(owner, repo, &alias_ref, commit_sha);
+            // Another run may have created it since; then it moves like any other.
+            if created.is_ok() || self.github.reference_sha(owner, repo, &alias_ref)?.is_none() {
+                return created.map(|()| AliasUpdate::Moved);
+            }
         }
         let full_ref = format!("refs/{alias_ref}");
         if self.github.is_ancestor(owner, repo, commit_sha, &full_ref)? {
-            return Ok(false);
+            return Ok(AliasUpdate::AlreadyThere);
         }
         if self.github.update_ref_fast_forward(owner, repo, &alias_ref, commit_sha)? {
-            return Ok(true);
+            return Ok(AliasUpdate::Moved);
         }
         if self.github.is_ancestor(owner, repo, commit_sha, &full_ref)? {
-            return Ok(false);
+            return Ok(AliasUpdate::AlreadyThere);
         }
-        self.github.update_ref(owner, repo, &alias_ref, commit_sha, true)?;
-        Ok(true)
+        Ok(AliasUpdate::Stuck)
     }
+}
+
+/// What a release did with the moving major alias tag.
+enum AliasUpdate {
+    Moved,
+    /// It already holds this release or a later one.
+    AlreadyThere,
+    /// It cannot move forward to this release, so a person has to decide.
+    Stuck,
 }
 
 /// Release notes for `tag`, without the automation's own version-bump commits.
@@ -1330,6 +1349,7 @@ fn initial_report(analysis: &Analysis, bump: Option<BumpLevel>) -> ReleaseReport
         bump,
         tag: None,
         major_alias: None,
+        major_alias_stuck: None,
         commit_sha: None,
         release_url: None,
         pull_request_number: None,

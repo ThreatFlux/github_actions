@@ -6,9 +6,10 @@ use super::{
     FEAT_AND_FIX, mock_analysis, mock_build_chain, mock_finalize_chain, mock_tag_lookup, options,
     publisher, write_fixture_repo,
 };
-use crate::ReleaseOutcome;
+use crate::{ReleaseOutcome, ReleaseReport};
 
 const ALIAS_REF: &str = r#"{"ref":"refs/tags/v0","object":{"sha":"oldaliassha"}}"#;
+const NOT_FOUND: &str = r#"{"message":"Not Found"}"#;
 const NOT_FAST_FORWARD: &str = r#"{"message":"Update is not a fast forward"}"#;
 
 /// Where `v0` stands relative to the release commit: "behind" is older.
@@ -34,8 +35,8 @@ fn mock_alias_update(server: &mut ServerGuard, force: bool, status: usize, hits:
         .create()
 }
 
-/// Releases v0.3.0 with the alias enabled and returns the reported alias.
-fn release_with_alias(server: &mut ServerGuard) -> Option<String> {
+/// Releases v0.3.0 with the alias enabled.
+fn release_with_alias(server: &mut ServerGuard) -> ReleaseReport {
     let temp_dir = write_fixture_repo();
     let _analysis = mock_analysis(server, 2, FEAT_AND_FIX);
     let _build = mock_build_chain(server);
@@ -47,7 +48,7 @@ fn release_with_alias(server: &mut ServerGuard) -> Option<String> {
     let report = publisher(server).release(&release_options).expect("release report");
 
     assert_eq!(report.outcome, ReleaseOutcome::Released);
-    report.major_alias
+    report
 }
 
 #[test]
@@ -57,24 +58,49 @@ fn an_older_alias_moves_forward_without_force() {
     let moved = mock_alias_update(&mut server, false, 200, 1);
     let no_force = mock_alias_update(&mut server, true, 200, 0);
 
-    assert_eq!(release_with_alias(&mut server).as_deref(), Some("v0"));
+    assert_eq!(release_with_alias(&mut server).major_alias.as_deref(), Some("v0"));
 
     relation.assert();
     moved.assert();
     no_force.assert();
 }
 
+/// Another run may move it right after the last read, so it is never forced.
 #[test]
-fn an_alias_on_a_separate_history_moves_with_force() {
+fn an_alias_on_a_separate_history_is_left_alone_and_reported() {
     let mut server = Server::new();
     let first = mock_alias_relation(&mut server, "diverged");
     let second = mock_alias_relation(&mut server, "diverged");
     let refused = mock_alias_update(&mut server, false, 422, 1);
-    let forced = mock_alias_update(&mut server, true, 200, 1);
+    let no_force = mock_alias_update(&mut server, true, 200, 0);
 
-    assert_eq!(release_with_alias(&mut server).as_deref(), Some("v0"));
+    let report = release_with_alias(&mut server);
 
-    for mock in [first, second, refused, forced] {
+    assert_eq!(report.major_alias, None);
+    assert_eq!(report.major_alias_stuck.as_deref(), Some("v0"));
+    for mock in [first, second, refused, no_force] {
+        mock.assert();
+    }
+}
+
+/// Another run creates the alias on a later commit after this one saw none.
+#[test]
+fn an_alias_created_during_the_release_stays() {
+    let mut server = Server::new();
+    let missing = mock_tag_lookup(&mut server, "v0", 404, NOT_FOUND).expect(1);
+    let relation = mock_alias_relation(&mut server, "ahead");
+    let taken = server
+        .mock("POST", "/repos/acme/demo/git/refs")
+        .match_body(Matcher::Regex(r#""ref":"refs/tags/v0""#.into()))
+        .expect(1)
+        .with_status(422)
+        .with_body(r#"{"message":"Reference already exists"}"#)
+        .create();
+
+    let report = release_with_alias(&mut server);
+
+    assert_eq!((report.major_alias, report.major_alias_stuck), (None, None));
+    for mock in [missing, relation, taken] {
         mock.assert();
     }
 }
@@ -88,7 +114,9 @@ fn an_alias_that_moves_on_during_the_update_stays() {
     let refused = mock_alias_update(&mut server, false, 422, 1);
     let no_force = mock_alias_update(&mut server, true, 200, 0);
 
-    assert_eq!(release_with_alias(&mut server), None);
+    let report = release_with_alias(&mut server);
+
+    assert_eq!((report.major_alias, report.major_alias_stuck), (None, None));
 
     for mock in [before, after, refused, no_force] {
         mock.assert();

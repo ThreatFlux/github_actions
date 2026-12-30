@@ -200,35 +200,38 @@ fn a_merge_during_the_run_does_not_stop_the_tag() {
 }
 
 /// The commit merged during the run is released first and holds the major
-/// alias, so the older release must not take the alias back.
+/// alias. The older release must not take the alias or the latest mark back,
+/// whether the merge shows on the last read of the branch or comes after it.
 #[test]
-fn a_merge_released_during_the_run_keeps_the_major_alias() {
-    let temp_dir = write_fixture_repo();
-    let mut server = Server::new();
-    let _first = mock_head_ref(&mut server, "validatedsha", 1);
-    let _second = mock_head_ref(&mut server, "advancedsha", 1);
-    let _relation = mock_relation(&mut server, "ahead", 1);
-    let _manifest = mock_manifest(&mut server, "0.2.3");
-    let _range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE);
-    let _lookup = mock_tag_lookup(&mut server, "v0.2.3", 404, NOT_FOUND);
-    let alias = r#"{"ref":"refs/tags/v0","object":{"sha":"advancedsha"}}"#;
-    let _alias = mock_tag_lookup(&mut server, "v0", 200, alias);
-    let alias_ahead = server
-        .mock("GET", "/repos/acme/demo/compare/validatedsha...refs%2Ftags%2Fv0?per_page=1")
-        .with_status(200)
-        .with_body(r#"{"status":"ahead"}"#)
-        .create();
-    let tagging = mock_tagging(&mut server);
-    let mut release_options = create_pr_options(temp_dir.path());
-    release_options.update_major_alias = true;
+fn a_merge_released_during_the_run_stays_ahead() {
+    for last_read in ["advancedsha", "validatedsha"] {
+        let temp_dir = write_fixture_repo();
+        let mut server = Server::new();
+        let first = mock_head_ref(&mut server, "validatedsha", 1);
+        let second = mock_head_ref(&mut server, last_read, 1);
+        let _relation = mock_relation(&mut server, "ahead", 1);
+        let _manifest = mock_manifest(&mut server, "0.2.3");
+        let _range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE);
+        let _lookup = mock_tag_lookup(&mut server, "v0.2.3", 404, NOT_FOUND);
+        let alias = r#"{"ref":"refs/tags/v0","object":{"sha":"advancedsha"}}"#;
+        let _alias = mock_tag_lookup(&mut server, "v0", 200, alias);
+        let alias_ahead = server
+            .mock("GET", "/repos/acme/demo/compare/validatedsha...refs%2Ftags%2Fv0?per_page=1")
+            .with_status(200)
+            .with_body(r#"{"status":"ahead"}"#)
+            .create();
+        let tagging = mock_tagging(&mut server);
+        let mut release_options = create_pr_options(temp_dir.path());
+        release_options.update_major_alias = true;
 
-    let report = run(&server, &release_options).expect("tagged release");
+        let report = run(&server, &release_options).expect("tagged release");
 
-    assert_eq!(report.outcome, ReleaseOutcome::Released);
-    assert_eq!(report.tag.as_deref(), Some("v0.2.3"));
-    assert_eq!(report.major_alias, None);
-    alias_ahead.assert();
-    assert_all(&tagging);
+        assert_eq!(report.outcome, ReleaseOutcome::Released, "{last_read}");
+        assert_eq!(report.tag.as_deref(), Some("v0.2.3"));
+        assert_eq!((report.major_alias, report.major_alias_stuck), (None, None));
+        assert_all(&tagging);
+        assert_all(&[first, second, alias_ahead]);
+    }
 }
 
 /// The same timing with a checkout of another commit: the head still matches

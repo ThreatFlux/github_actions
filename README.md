@@ -361,7 +361,7 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `pre-v1-breaking-minor` | `release` | `false` | Infer a minor bump for breaking changes before 1.0. |
 | `tag-prefix` | `release` | `v` | Prefix for release tags. |
 | `tag-style` | `release` | `annotated` | `annotated` or `lightweight`. |
-| `update-major-alias` | `release` | `false` | Also move the moving major alias tag (for example `v0`), unless it already points to a later commit. |
+| `update-major-alias` | `release` | `false` | Also move the moving major alias tag (for example `v0`). It only moves forward. |
 | `notes-file` | `release` | `release_notes.md` | Where generated release notes are written, including on dry runs. |
 | `release-branch` | `release` | `automation/release` | Automation-owned branch used with `create-pr`; must use the `automation/release` prefix. |
 | `extra-files` | `release` | none | Comma-separated repository-relative files to stage into the release commit, for values that can only be resolved at release time. |
