@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -35,6 +36,11 @@ class ReleaseGateTests(unittest.TestCase):
         gh = root / "gh"
         gh.write_text(
             "#!/usr/bin/env bash\n"
+            'if [[ "$1 $2" == "api --paginate" ]]; then\n'
+            '  [[ "$3" == repos/ThreatFlux/example/git/matching-refs/tags/v ]] || exit 28\n'
+            '  [[ "$FAKE_TAGS" != unreadable ]] || exit 29\n'
+            '  for tag in $FAKE_TAGS; do echo "refs/tags/$tag"; done; exit 0\n'
+            "fi\n"
             'if [[ "$1" == api ]]; then\n'
             '  [[ "$DRY_RUN" != true ]] || exit 20\n'
             '  [[ "$2" == repos/ThreatFlux/example/commits/main ]] || exit 21\n'
@@ -77,7 +83,11 @@ class ReleaseGateTests(unittest.TestCase):
                     record[field] = record["createdAt"]
         return record
 
-    def gate(self, runs=None, expected_returncode=0, **overrides):
+    def gate(self, runs=None, expected_returncode=0, version="0.7.4", **overrides):
+        return self.gate_log(runs, expected_returncode, version, **overrides)[0]
+
+    def gate_log(self, runs=None, expected_returncode=0, version="0.7.4", **overrides):
+        """Run the gate on a checkout holding ``version``; return its outputs and its log."""
         source = WORKFLOW.read_text(encoding="utf-8")
         step = source.split("      - name: Verify required workflows\n", 1)[1]
         script = step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
@@ -86,6 +96,11 @@ class ReleaseGateTests(unittest.TestCase):
             root = Path(directory)
             self.write_fake_gh(root)
             output = root / "output"
+            checkout = root / "checkout"
+            checkout.mkdir()
+            (checkout / "Cargo.toml").write_text(
+                f'[package]\nname = "example"\nversion = "{version}"\n', encoding="utf-8"
+            )
             env = dict(os.environ)
             env.update(
                 PATH=str(root) + os.pathsep + os.environ["PATH"],
@@ -102,6 +117,10 @@ class ReleaseGateTests(unittest.TestCase):
                 DRY_RUN="false",
                 PR_HEAD_SHA=SHA,
                 FAKE_MAIN_SHA=SHA,
+                CREATE_PR="true",
+                TAG_PREFIX="v",
+                HELPERS=str(WORKFLOW.parents[2] / "scripts"),
+                FAKE_TAGS="v0.7.3 v0.7.4",
                 FAKE_RUNS_JSON=json.dumps(
                     runs
                     if runs is not None
@@ -113,9 +132,70 @@ class ReleaseGateTests(unittest.TestCase):
                 ),
             )
             env.update(overrides)
-            result = run_gate_script(script, env)
+            result = run_gate_script(f"cd {shlex.quote(str(checkout))}\n{script}", env)
             self.assertEqual(result.returncode, expected_returncode, result.stderr)
-            return output.read_text(encoding="utf-8").strip() if output.exists() else ""
+            written = output.read_text(encoding="utf-8").strip() if output.exists() else ""
+            return written, result.stdout
+
+    def test_main_advance_still_releases_a_merged_version_that_passed_its_checks(self):
+        outputs = self.gate(version="0.7.5", FAKE_MAIN_SHA="b" * 40)
+        self.assertEqual(outputs, "base-advanced=true\nshould-release=true")
+
+    def test_main_advance_waits_for_the_checks_on_the_merged_version(self):
+        for status in ["queued", "in_progress"]:
+            with self.subTest(status=status):
+                outputs, log = self.gate_log(
+                    runs=[self.run_record(status=status, conclusion=None)],
+                    version="0.7.5", FAKE_MAIN_SHA="b" * 40,
+                )
+                self.assertEqual(outputs, "base-advanced=true\nshould-release=false")
+                self.assertNotIn("::error::", log)
+
+    def test_main_advance_leaves_a_failed_merged_version_to_the_current_head(self):
+        for overrides in [{"FAKE_CONCLUSION": "failure"}, {"TRIGGER_CONCLUSION": "cancelled"}]:
+            with self.subTest(overrides=overrides):
+                outputs, log = self.gate_log(version="0.7.5", FAKE_MAIN_SHA="b" * 40, **overrides)
+                self.assertEqual(outputs, "base-advanced=true\nshould-release=false")
+                self.assertIn("::warning::Version 0.7.5 was merged but not tagged", log)
+
+    def test_main_advance_ignores_a_version_that_no_release_pull_request_left_behind(self):
+        for overrides in [
+            {"version": "0.7.5", "CREATE_PR": "false"},
+            {"version": "0.7.5", "FAKE_TAGS": "v0.7.4 v0.7.5"},
+            {"version": "0.7.5", "FAKE_TAGS": "v0.8.0"},
+            {"version": "0.7.4"},
+        ]:
+            with self.subTest(overrides=overrides):
+                self.assertEqual(self.gate(FAKE_MAIN_SHA="b" * 40, **overrides), "should-release=false")
+
+    def test_unreadable_tags_fail_the_gate_instead_of_dropping_the_version(self):
+        self.assertEqual(
+            self.gate(version="0.7.5", FAKE_MAIN_SHA="b" * 40, FAKE_TAGS="unreadable", expected_returncode=1), ""
+        )
+
+    def test_failed_check_on_an_untagged_merged_version_is_not_a_green_run(self):
+        for overrides in [
+            {"FAKE_CONCLUSION": "failure"},
+            {"FAKE_CONCLUSION": "cancelled"},
+            {"TRIGGER_CONCLUSION": "failure"},
+            {"TRIGGER_CONCLUSION": "cancelled"},
+        ]:
+            with self.subTest(overrides=overrides):
+                outputs, log = self.gate_log(version="0.7.5", expected_returncode=1, **overrides)
+                self.assertEqual(outputs, "should-release=false")
+                self.assertIn("::error::Version 0.7.5 is merged but not tagged.", log)
+
+    def test_unfinished_check_on_an_untagged_merged_version_only_waits(self):
+        for runs in [[], [self.run_record(status="in_progress", conclusion=None)]]:
+            with self.subTest(runs=runs):
+                self.assertEqual(self.gate(runs=runs, version="0.7.5"), "should-release=false")
+
+    def test_failed_trigger_without_a_pending_version_stays_a_quiet_skip(self):
+        for conclusion in ["failure", "cancelled"]:
+            with self.subTest(conclusion=conclusion):
+                outputs, log = self.gate_log(TRIGGER_CONCLUSION=conclusion)
+                self.assertEqual(outputs, "should-release=false")
+                self.assertNotIn("::", log)
 
     def test_successful_current_main_push_can_release(self):
         self.assertEqual(self.gate(), "should-release=true")
@@ -351,7 +431,7 @@ class ReleaseGateTests(unittest.TestCase):
 
     def runtime_capability(
         self, help_text, immutable=True, draft_release=False, pre_v1_breaking_minor=False,
-        release_on_dependency_change=False,
+        release_on_dependency_change=False, base_advanced=False,
     ):
         source = WORKFLOW.read_text(encoding="utf-8")
         step = source.split(
@@ -381,6 +461,7 @@ class ReleaseGateTests(unittest.TestCase):
                 DRAFT_RELEASE=str(draft_release).lower(),
                 PRE_V1_BREAKING_MINOR=str(pre_v1_breaking_minor).lower(),
                 RELEASE_ON_DEPENDENCY_CHANGE=str(release_on_dependency_change).lower(),
+                BASE_ADVANCED="true" if base_advanced else "",
                 PATH=str(root) + os.pathsep + os.environ["PATH"],
             )
             return run_gate_script(script, env)
@@ -432,6 +513,13 @@ class ReleaseGateTests(unittest.TestCase):
         )
         self.assertEqual(supported.returncode, 0, supported.stderr)
 
+    def test_tagging_behind_main_requires_a_runtime_that_supports_it(self):
+        result = self.runtime_capability("--expected-head", base_advanced=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot tag a merged release after main advanced", result.stderr)
+        supported = self.runtime_capability("--expected-head --allow-advanced-base", base_advanced=True)
+        self.assertEqual(supported.returncode, 0, supported.stderr)
+
     def test_runtime_capability_check_refuses_a_mutable_image(self):
         result = self.runtime_capability("--expected-head", immutable=False)
         self.assertNotEqual(result.returncode, 0)
@@ -450,6 +538,10 @@ class ReleaseGateTests(unittest.TestCase):
             "expected-head: ${{ needs.check.outputs.target-sha }}",
             release,
         )
+        self.assertIn(
+            "allow-advanced-base: ${{ inputs.create-pr && github.event_name != 'workflow_dispatch' }}", release
+        )
+        self.assertNotIn("allow-advanced-base", preview)
         self.assertIn("dry-run: false", release)
         self.assertIn("draft-release: ${{ inputs.draft-release }}", release)
         self.assertIn(

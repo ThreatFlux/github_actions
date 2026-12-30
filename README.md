@@ -83,6 +83,7 @@ Options:
 - `--phase`: `all` (default), `bump` to commit the version bump without tagging it, or `tag` to release the version the manifest already holds
 - `--draft-release`: leave a new release unpublished for separately verified native assets; defaults to `false`
 - `--expected-head`: optional exact branch commit that passed validation; fail before release analysis or writes if the branch head differs
+- `--allow-advanced-base`: with `--expected-head` and `--create-pr`, still tag the merged version that commit holds after the branch has moved past it; defaults to `false`
 - `--analysis-sha`: immutable candidate commit for a read-only preview; bind commit history and consulted Cargo data to this source, never the moving main head
 
 Command behavior:
@@ -353,6 +354,7 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `check-policies` | `policy` | `true` | Report unpinned actions, permission, and job timeout findings. |
 | `fail-on-findings` | `policy` | `false` | Fail the action when the scan reports any finding. |
 | `expected-head` | `release` | none | Exact validated branch commit; reject a different branch head before release analysis or writes. |
+| `allow-advanced-base` | `release` | `false` | With `expected-head` and `create-pr`, still tag the merged version that commit holds after the branch has moved past it. Nothing else is written from an older commit. |
 | `analysis-sha` | `release` | none | Immutable commit for a dry-run preview; cannot enable writes or be combined with `expected-head`. |
 | `bump` | `release` | `auto` | `auto`, `major`, `minor`, or `patch`. |
 | `minimum-bump` | `release` | none | Lowest bump to release with `auto`: `major`, `minor`, or `patch`. Requires `create-pr`. |
@@ -750,6 +752,24 @@ matches whatever workflow ref you pinned. Its inputs, outputs, and the
 `required-workflows` / `dispatch-workflows` gate are documented in
 [release/README.md](release/README.md#reusable-workflow-inputs).
 
+### A merged release when main moves on
+
+In `create-pr` mode the version is tagged only after the required workflows
+pass on the commit that merged the release pull request. Main often moves on
+before they finish. The run for that commit then still tags it, because the
+version was reviewed there and its checks passed there. From a commit that main
+has moved past, the run does nothing else: it opens no pull request, changes no
+version, and leaves a version that is too low for its commits to the run for
+current main. A manual run still has to target current main.
+
+A required workflow that fails or is cancelled on current main no longer ends
+in a green run while a merged version waits for its tag. The run fails and
+names the version. Rerun the check or merge a fix; the next successful run on
+main tags it. Checks that are still running are not an error.
+
+A guard in the calling workflow that stops when main has moved also stops this.
+Remove it when you adopt a release that has this behavior.
+
 ### Dry runs
 
 `dry-run: true` runs the same analysis as a real release and stops before
@@ -779,7 +799,7 @@ What a dry run does, in either mode:
   merge preview checks its actual PR head's CI while analyzing manifests
   and lockfiles fetched from the merge revision. Configured write checks must
   be successful main-push runs, and every write must target the exact current
-  main SHA. Missing, pending, failed, or potentially truncated required
+  main SHA, except the tag of a merged release described above. Missing, pending, failed, or potentially truncated required
   histories stop the gate with a diagnostic.
   First attempts are ordered by creation time and reruns by their latest
   attempt start, never by completion time. Any eligible in-flight run or

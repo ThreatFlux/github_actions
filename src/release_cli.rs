@@ -48,6 +48,12 @@ pub struct ReleaseArgs {
     #[arg(long, env = "INPUT_EXPECTED-HEAD")]
     pub expected_head: Option<String>,
 
+    /// With `--expected-head` and `--create-pr`, still tag the merged version
+    /// that commit holds after the branch has moved past it. Nothing else is
+    /// written from an older commit: no bump, no commit, no pull request.
+    #[arg(long, env = "INPUT_ALLOW-ADVANCED-BASE", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
+    pub allow_advanced_base: bool,
+
     /// Immutable candidate commit to analyze; only valid with --dry-run and
     /// mutually exclusive with the real-release --expected-head guard.
     #[arg(long, env = "INPUT_ANALYSIS-SHA")]
@@ -221,7 +227,8 @@ pub fn run_release(args: ReleaseArgs, github_api_base_url: Option<String>) -> Re
     let publisher = ReleasePublisher::new(github)
         .with_draft_release(args.draft_release)
         .with_pre_v1_breaking_minor(args.pre_v1_breaking_minor)
-        .with_minimum_bump(args.minimum_bump.map(MinimumBumpArg::level));
+        .with_minimum_bump(args.minimum_bump.map(MinimumBumpArg::level))
+        .with_advanced_base(args.allow_advanced_base);
     let options = ReleaseOptions {
         repo_root: args.repo,
         owner,
@@ -431,6 +438,11 @@ fn print_release_report(report: &ReleaseReport, notes_file: &Path, draft_release
         ReleaseOutcome::SkippedRace => {
             println!(
                 "Skipped release: the branch advanced past the analyzed commit. Re-run against the new head."
+            );
+        }
+        ReleaseOutcome::SkippedAdvancedBase => {
+            println!(
+                "Nothing to tag here: the branch has moved past the validated commit, which holds no merged version ready to tag. The run for the current head decides."
             );
         }
         ReleaseOutcome::SkippedTagExists => {

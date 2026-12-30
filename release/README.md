@@ -129,7 +129,10 @@ Read-only previews accept push, pull-request, and manual-dispatch checks. A
 pull-request merge preview gates on the actual PR head's CI and analyzes the
 immutable merge candidate. The same candidate SHA binds commit history, local
 Cargo data and the proposed rewrite map. Candidate code and Git configuration
-are never executed. Real releases still require exact-current-main validation.
+are never executed. Real releases still require exact-current-main validation,
+with one exception: with `create-pr`, a merged release is tagged on the commit
+that passed its checks even when main has moved on since. See
+[A merged release when main moves on](../README.md#a-merged-release-when-main-moves-on).
 A queued manual write request fails if main advanced or its required checks are
 not successful; it does not report an unperformed requested bump as a green skip.
 
@@ -310,7 +313,8 @@ App) to the bypass list. A PR-based fallback mode is on the roadmap.
 Run the job under a `concurrency` group (see Quick Start). Independently of
 that, the action pins its analysis to the branch head it first observes and
 publishes with a fast-forward-only ref update. A guarded `expected-head`
-request fails if the branch advances mid-run; legacy unguarded calls retain
+request fails if the branch advances mid-run, unless `allow-advanced-base` is
+set and the run only tags a merged release; legacy unguarded calls retain
 their `released=false` race result. A manual workflow request also fails when
 its queued source is stale or its required checks are not successful. An
 already-existing computed tag remains an idempotent skip, without editing the

@@ -95,6 +95,10 @@ pub enum ReleaseOutcome {
     SkippedNoReleasableChanges,
     SkippedRace,
     SkippedTagExists,
+    /// The base branch moved past the validated commit, and that commit holds
+    /// no merged version that can be tagged as it is. The run for the current
+    /// head decides instead.
+    SkippedAdvancedBase,
 }
 
 /// What a run does once its analysis finds a version to release, or on a dry
@@ -165,6 +169,8 @@ impl ReleaseReport {
 struct Analysis {
     branch: String,
     head_sha: String,
+    /// The base branch has already moved past `head_sha`.
+    base_advanced: bool,
     preview_sources: Option<BTreeMap<String, String>>,
     current_version: String,
     current: Version,
@@ -263,12 +269,19 @@ pub struct ReleasePublisher {
     draft_release: bool,
     pre_v1_breaking_minor: bool,
     minimum_bump: Option<BumpLevel>,
+    allow_advanced_base: bool,
 }
 
 impl ReleasePublisher {
     #[must_use]
     pub const fn new(github: GitHubClient) -> Self {
-        Self { github, draft_release: false, pre_v1_breaking_minor: false, minimum_bump: None }
+        Self {
+            github,
+            draft_release: false,
+            pre_v1_breaking_minor: false,
+            minimum_bump: None,
+            allow_advanced_base: false,
+        }
     }
 
     /// Create a draft release object so a native publisher can attach and
@@ -293,6 +306,22 @@ impl ReleasePublisher {
     #[must_use]
     pub const fn with_minimum_bump(mut self, minimum: Option<BumpLevel>) -> Self {
         self.minimum_bump = minimum;
+        self
+    }
+
+    /// Let [`Self::release_at_head`] tag a merged release after the base branch
+    /// has moved past the validated commit.
+    ///
+    /// Validating the commit that merges a release pull request can take longer
+    /// than the next merge. Without this the version stays untagged, and is
+    /// lost once a later proposal replaces it. Only a run in `create_pr` mode
+    /// with [`ReleasePhase::All`] and no extra files uses it. On a commit that
+    /// is no longer the head such a run only tags the version its manifest
+    /// already holds: it never commits, bumps, or proposes anything there, and
+    /// it refuses a commit that is not part of the base branch's history.
+    #[must_use]
+    pub const fn with_advanced_base(mut self, allowed: bool) -> Self {
+        self.allow_advanced_base = allowed;
         self
     }
 
@@ -344,6 +373,9 @@ impl ReleasePublisher {
             validate_release_branch(&options.release_branch)?;
         }
         let analysis = self.analyze(options, expected_head, analysis_sha)?;
+        if analysis.base_advanced {
+            return self.release_behind_head(options, analysis);
+        }
         analysis.ensure_manifest_not_behind_latest_tag()?;
         let tag_merged_release_pr = options.create_pr && analysis.manifest_unreleased();
         let correction = if tag_merged_release_pr {
@@ -376,6 +408,32 @@ impl ReleasePublisher {
             expected_head.unwrap_or_default()
         );
         Ok(report)
+    }
+
+    /// Tag the merged version a validated commit holds although the base branch
+    /// has moved on. Everything else belongs to the run for the current head,
+    /// including the correction of a version that is too low for its range.
+    fn release_behind_head(
+        &self,
+        options: &ReleaseOptions,
+        analysis: Analysis,
+    ) -> Result<ReleaseReport> {
+        if analysis.manifest_unreleased()
+            && analysis.release_pr_correction(self.pre_v1_breaking_minor)?.is_none()
+        {
+            return self.release_manifest_version(options, analysis);
+        }
+        let mut report = initial_report(&analysis, None);
+        report.outcome = ReleaseOutcome::SkippedAdvancedBase;
+        Ok(report)
+    }
+
+    /// Whether this run may finish on a commit the base branch has moved past.
+    fn tags_behind_head(&self, options: &ReleaseOptions) -> bool {
+        self.allow_advanced_base
+            && options.create_pr
+            && options.phase == ReleasePhase::All
+            && options.extra_files.is_empty()
     }
 
     /// Bump the manifest version from the conventional commits, then commit it.
@@ -691,7 +749,8 @@ impl ReleasePublisher {
     ) -> Result<Analysis> {
         let owner = &options.owner;
         let repo = &options.repo;
-        let (branch, head_sha) = self.analysis_source(options, expected_head, analysis_sha)?;
+        let (branch, head_sha, base_advanced) =
+            self.analysis_source(options, expected_head, analysis_sha)?;
         let (preview_sources, current_version) =
             self.analysis_manifest(options, &head_sha, analysis_sha.is_some())?;
         let current = Version::parse(&current_version).with_context(|| {
@@ -728,6 +787,7 @@ impl ReleasePublisher {
         Ok(Analysis {
             branch,
             head_sha,
+            base_advanced,
             preview_sources,
             current_version,
             current,
@@ -740,12 +800,13 @@ impl ReleasePublisher {
 
     /// Resolve history independently from manifest loading so both keep one
     /// explicit immutable source, while writers retain the current-head guard.
+    /// The flag says that the base branch has moved past the returned commit.
     fn analysis_source(
         &self,
         options: &ReleaseOptions,
         expected_head: Option<&str>,
         analysis_sha: Option<&str>,
-    ) -> Result<(String, String)> {
+    ) -> Result<(String, String, bool)> {
         let branch = match options.base_branch.as_deref().map(str::trim) {
             Some(branch) if !branch.is_empty() => branch.to_owned(),
             _ => self.github.default_branch(&options.owner, &options.repo)?,
@@ -755,12 +816,18 @@ impl ReleasePublisher {
             None => self.github.branch_head_sha(&options.owner, &options.repo, &branch)?,
         };
         if let Some(expected) = expected_head {
+            if head_sha != expected
+                && self.tags_behind_head(options)
+                && self.github.is_ancestor(&options.owner, &options.repo, expected, &head_sha)?
+            {
+                return Ok((branch, expected.to_owned(), true));
+            }
             anyhow::ensure!(
                 head_sha == expected,
                 "release branch '{branch}' head {head_sha} does not match expected head {expected}; validate the current head before releasing"
             );
         }
-        Ok((branch, head_sha))
+        Ok((branch, head_sha, false))
     }
 
     /// Authenticate and parse the same root-manifest snapshot for previews.
@@ -804,7 +871,19 @@ impl ReleasePublisher {
 
         let current_head =
             self.github.branch_head_sha(&options.owner, &options.repo, &prepared.branch)?;
-        if current_head != prepared.head_sha {
+        // A tag on a merged release stays right when the branch moves on. A
+        // commit or a proposal built on the old head does not.
+        let tag_still_valid = current_head != prepared.head_sha
+            && !staged
+            && self.tags_behind_head(options)
+            && matches!(prepared.action, ReleaseAction::TagManifestVersion { .. })
+            && self.github.is_ancestor(
+                &options.owner,
+                &options.repo,
+                &prepared.head_sha,
+                &current_head,
+            )?;
+        if current_head != prepared.head_sha && !tag_still_valid {
             report.outcome = ReleaseOutcome::SkippedRace;
             return Ok(());
         }

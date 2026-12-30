@@ -364,6 +364,7 @@ fn release_only_options_resolve_from_hyphenated_input_env() {
             ("INPUT_NOTES-FILE", "notes/out.md"),
             ("INPUT_RELEASE-BRANCH", "automation/release/next"),
             ("INPUT_CREATE-PR", "true"),
+            ("INPUT_ALLOW-ADVANCED-BASE", "true"),
         ],
         || {
             let args = release_args(parse(&["bin", "release"]));
@@ -377,6 +378,7 @@ fn release_only_options_resolve_from_hyphenated_input_env() {
             assert_eq!(args.notes_file, PathBuf::from("notes/out.md"));
             assert_eq!(args.release_branch, "automation/release/next");
             assert!(args.create_pr);
+            assert!(args.allow_advanced_base);
         },
     );
 }
