@@ -8,7 +8,7 @@ pending version whose checks failed must not end in a green run.
 
 The manifest is read as data from the checked-out commit. Prints nothing when
 no version is pending. This matches how the release tool decides: the manifest
-is ahead of the highest stable tag, and its own tag does not exist.
+is ahead of the highest version tag, and its own tag does not exist.
 """
 
 from __future__ import annotations
@@ -20,25 +20,40 @@ import re
 import subprocess  # nosec B404
 import sys
 import tomllib
+import urllib.parse
 from pathlib import Path
 
-NUMBER = r"(0|[1-9]\d*)"
-VERSION = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
+NUMBER = r"(0|[1-9][0-9]*)"
+PRERELEASE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+VERSION = re.compile(
+    rf"{NUMBER}\.{NUMBER}\.{NUMBER}(?:-({PRERELEASE}(?:\.{PRERELEASE})*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+)
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-PREFIX = re.compile(r"[A-Za-z0-9_./-]*")
 
 
 class PendingError(RuntimeError):
     """The tags could not be read, so nothing can be said about the version."""
 
 
-def precedence(version: str) -> tuple[int, int, int, bool] | None:
-    """Return a key that orders a version against stable ones, or None if it is not one."""
+def identifiers(text: str) -> tuple[tuple[int, int, int, str], ...]:
+    """Order dot-separated identifiers: numbers by value and below words, a longer list last."""
+    return tuple((0, int(part), len(part), "") if part.isdigit() else (1, 0, 0, part) for part in text.split("."))
+
+
+def precedence(version: str) -> tuple | None:
+    """Return a key that orders versions as the release tool does, or None if this is not one.
+
+    The tool compares with Rust's semver crate, which also orders build metadata.
+    """
     match = VERSION.fullmatch(version)
     if match is None:
         return None
-    major, minor, patch, prerelease = match.groups()
-    return int(major), int(minor), int(patch), prerelease is None
+    major, minor, patch, prerelease, build = match.groups()
+    return (
+        int(major), int(minor), int(patch),
+        (0, identifiers(prerelease)) if prerelease else (1, ()),
+        identifiers(build) if build else (),
+    )
 
 
 def manifest_version(root: Path) -> str | None:
@@ -55,8 +70,9 @@ def manifest_version(root: Path) -> str | None:
 
 def release_tags(repository: str, prefix: str) -> set[str]:
     """Return the names of every tag that starts with the release prefix."""
-    result = subprocess.run(  # nosec B603 B607: fixed executable, validated arguments, no shell
-        ["gh", "api", "--paginate", f"repos/{repository}/git/matching-refs/tags/{prefix}", "--jq", ".[].ref"],
+    encoded = urllib.parse.quote(prefix, safe="/")
+    result = subprocess.run(  # nosec B603 B607: fixed executable, encoded arguments, no shell
+        ["gh", "api", "--paginate", f"repos/{repository}/git/matching-refs/tags/{encoded}", "--jq", ".[].ref"],
         capture_output=True, text=True, check=False,
     )
     if result.returncode != 0:
@@ -65,12 +81,12 @@ def release_tags(repository: str, prefix: str) -> set[str]:
 
 
 def pending(version: str | None, tags: set[str], prefix: str) -> str:
-    """Return the version when it is ahead of every stable tag and not tagged itself."""
+    """Return the version when it is ahead of every version tag and not tagged itself."""
     current = precedence(version) if version else None
     if version is None or current is None or f"{prefix}{version}" in tags:
         return ""
-    stable = [key for tag in tags if (key := precedence(tag.removeprefix(prefix))) and key[3]]
-    return version if not stable or current > max(stable) else ""
+    released = [key for tag in tags if (key := precedence(tag.removeprefix(prefix)))]
+    return version if not released or current > max(released) else ""
 
 
 def main() -> int:
@@ -80,8 +96,8 @@ def main() -> int:
     parser.add_argument("--repository", required=True)
     parser.add_argument("--tag-prefix", default="v")
     arguments = parser.parse_args()
-    if not REPOSITORY.fullmatch(arguments.repository) or not PREFIX.fullmatch(arguments.tag_prefix):
-        parser.error("invalid repository or tag prefix")
+    if not REPOSITORY.fullmatch(arguments.repository):
+        parser.error("invalid repository")
     version = manifest_version(arguments.repo)
     if version is None:
         return 0

@@ -373,9 +373,25 @@ impl ReleasePublisher {
             validate_release_branch(&options.release_branch)?;
         }
         let analysis = self.analyze(options, expected_head, analysis_sha)?;
-        if analysis.base_advanced {
-            return self.release_behind_head(options, analysis);
-        }
+        let report = if analysis.base_advanced {
+            self.release_behind_head(options, analysis)?
+        } else {
+            self.release_current_head(options, analysis)?
+        };
+        anyhow::ensure!(
+            expected_head.is_none() || report.outcome != ReleaseOutcome::SkippedRace,
+            "release branch advanced after validating {}; the requested release was not performed",
+            expected_head.unwrap_or_default()
+        );
+        Ok(report)
+    }
+
+    /// Tag, bump or propose from the head of the base branch.
+    fn release_current_head(
+        &self,
+        options: &ReleaseOptions,
+        analysis: Analysis,
+    ) -> Result<ReleaseReport> {
         analysis.ensure_manifest_not_behind_latest_tag()?;
         let tag_merged_release_pr = options.create_pr && analysis.manifest_unreleased();
         let correction = if tag_merged_release_pr {
@@ -395,19 +411,13 @@ impl ReleasePublisher {
                 "the pending release version is below its release range; request phase bump to propose the correction"
             );
         }
-        let report = if options.phase == ReleasePhase::Tag
+        if options.phase == ReleasePhase::Tag
             || (options.phase == ReleasePhase::All && tag_merged_release_pr && correction.is_none())
         {
-            self.release_manifest_version(options, analysis)?
+            self.release_manifest_version(options, analysis)
         } else {
-            self.release_bumped_version(options, analysis, correction)?
-        };
-        anyhow::ensure!(
-            expected_head.is_none() || report.outcome != ReleaseOutcome::SkippedRace,
-            "release branch advanced after validating {}; the requested release was not performed",
-            expected_head.unwrap_or_default()
-        );
-        Ok(report)
+            self.release_bumped_version(options, analysis, correction)
+        }
     }
 
     /// Tag the merged version a validated commit holds although the base branch
@@ -752,7 +762,7 @@ impl ReleasePublisher {
         let (branch, head_sha, base_advanced) =
             self.analysis_source(options, expected_head, analysis_sha)?;
         let (preview_sources, current_version) =
-            self.analysis_manifest(options, &head_sha, analysis_sha.is_some())?;
+            self.analysis_manifest(options, &head_sha, analysis_sha.is_some() || base_advanced)?;
         let current = Version::parse(&current_version).with_context(|| {
             format!("invalid current version '{current_version}' in Cargo.toml")
         })?;
@@ -830,14 +840,16 @@ impl ReleasePublisher {
         Ok((branch, head_sha, false))
     }
 
-    /// Authenticate and parse the same root-manifest snapshot for previews.
+    /// Authenticate and parse the same root-manifest snapshot for previews and
+    /// for a commit the branch has moved past. The version decides the tag
+    /// there, so a checkout of any other commit must not supply it.
     fn analysis_manifest(
         &self,
         options: &ReleaseOptions,
         head_sha: &str,
-        immutable_preview: bool,
+        immutable: bool,
     ) -> Result<(Option<BTreeMap<String, String>>, String)> {
-        if !immutable_preview {
+        if !immutable {
             return Ok((None, versioning::current_version(&options.repo_root)?));
         }
         let tracked =

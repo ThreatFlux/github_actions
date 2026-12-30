@@ -57,6 +57,9 @@ class ReleaseGateTests(unittest.TestCase):
             "else\n"
             '  [[ " $* " == *" --branch=main "* && " $* " == *" --event=push "* ]] || exit 26\n'
             "fi\n"
+            'if [[ " $* " == *" --workflow=Security "* && -n "${FAKE_SECURITY_RUNS_JSON:-}" ]]; then\n'
+            '  printf "%s\\n" "$FAKE_SECURITY_RUNS_JSON"; exit 0\n'
+            "fi\n"
             'printf "%s\\n" "$FAKE_RUNS_JSON"\n',
             encoding="utf-8",
         )
@@ -184,6 +187,18 @@ class ReleaseGateTests(unittest.TestCase):
                 outputs, log = self.gate_log(version="0.7.5", expected_returncode=1, **overrides)
                 self.assertEqual(outputs, "should-release=false")
                 self.assertIn("::error::Version 0.7.5 is merged but not tagged.", log)
+
+    def test_an_unfinished_check_does_not_hide_one_that_failed(self):
+        running = [self.run_record(status="in_progress", conclusion=None)]
+        for conclusion in ["failure", "cancelled"]:
+            ended = [self.run_record(conclusion=conclusion)]
+            for name, ci, security in [("Security", running, ended), ("CI", ended, running)]:
+                with self.subTest(conclusion=conclusion, ended=name):
+                    checks = {"runs": ci, "FAKE_SECURITY_RUNS_JSON": json.dumps(security)}
+                    outputs, log = self.gate_log(version="0.7.5", expected_returncode=1, **checks)
+                    self.assertEqual(outputs, "should-release=false")
+                    self.assertIn(f"Required workflow '{name}' did not succeed", log)
+                    self.assertEqual(self.gate(**checks), "should-release=false")
 
     def test_unfinished_check_on_an_untagged_merged_version_only_waits(self):
         for runs in [[], [self.run_record(status="in_progress", conclusion=None)]]:

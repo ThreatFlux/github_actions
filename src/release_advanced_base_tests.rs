@@ -30,6 +30,25 @@ fn mock_relation(server: &mut ServerGuard, status: &str, hits: usize) -> Mock {
         .create()
 }
 
+/// The root manifest as `validatedsha` holds it.
+fn mock_manifest(server: &mut ServerGuard, version: &str) -> Vec<Mock> {
+    vec![
+        server
+            .mock("GET", "/repos/acme/demo/git/trees/validatedsha?recursive=1")
+            .with_status(200)
+            .with_body(
+                r#"{"tree":[{"path":"Cargo.toml","type":"blob","mode":"100644","sha":"manifestsha"}],"truncated":false}"#,
+            )
+            .create(),
+        server
+            .mock("GET", "/repos/acme/demo/git/blobs/manifestsha")
+            .match_header("accept", "application/vnd.github.raw+json")
+            .with_status(200)
+            .with_body(format!("[package]\nname = \"demo\"\nversion = \"{version}\"\n"))
+            .create(),
+    ]
+}
+
 fn mock_range(server: &mut ServerGuard, tags: &str, base_tag: &str, range: &str) -> Vec<Mock> {
     vec![
         mock_tags(server, tags),
@@ -93,6 +112,7 @@ fn a_merged_version_is_tagged_on_its_validated_commit_after_the_branch_moved() {
     let mut server = Server::new();
     let head = mock_head_ref(&mut server, "advancedsha", 2);
     let relation = mock_relation(&mut server, "ahead", 2);
+    let manifest = mock_manifest(&mut server, "0.2.3");
     let range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE);
     let lookup = mock_tag_lookup(&mut server, "v0.2.3", 404, NOT_FOUND);
     let tagging = mock_tagging(&mut server);
@@ -103,8 +123,54 @@ fn a_merged_version_is_tagged_on_its_validated_commit_after_the_branch_moved() {
     assert_eq!(report.tag.as_deref(), Some("v0.2.3"));
     assert_eq!(report.commit_sha.as_deref(), Some("validatedsha"));
     assert_all(&range);
+    assert_all(&manifest);
     assert_all(&tagging);
     assert_all(&[head, relation, lookup]);
+}
+
+/// The checkout holds another version than the validated commit, so its
+/// version must not become a tag there.
+#[test]
+fn a_checkout_of_another_commit_cannot_choose_the_version() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let _head = mock_head_ref(&mut server, "advancedsha", 1);
+    let _relation = mock_relation(&mut server, "ahead", 1);
+    let manifest = mock_manifest(&mut server, "0.2.2");
+    let no_writes = mock_no_writes(&mut server);
+
+    let error = run(&server, &create_pr_options(temp_dir.path()))
+        .expect_err("the manifest must match the validated commit");
+
+    assert!(error.to_string().contains("Cargo.toml"), "{error:#}");
+    assert_all(&manifest);
+    assert_all(&no_writes);
+}
+
+/// The branch is rewritten during the run, so the commit is no longer on it.
+#[test]
+fn a_branch_that_drops_the_commit_during_the_run_fails_the_request() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let _first = mock_head_ref(&mut server, "advancedsha", 1);
+    let _second = mock_head_ref(&mut server, "rewrittensha", 1);
+    let _relation = mock_relation(&mut server, "ahead", 1);
+    let diverged = server
+        .mock("GET", "/repos/acme/demo/compare/validatedsha...rewrittensha?per_page=1")
+        .with_status(200)
+        .with_body(r#"{"status":"diverged"}"#)
+        .create();
+    let _manifest = mock_manifest(&mut server, "0.2.3");
+    let _range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE);
+    let _lookup = mock_tag_lookup(&mut server, "v0.2.3", 404, NOT_FOUND);
+    let no_writes = mock_no_writes(&mut server);
+
+    let error = run(&server, &create_pr_options(temp_dir.path()))
+        .expect_err("a guarded release cannot report a successful race skip");
+
+    assert!(error.to_string().contains("requested release was not performed"));
+    diverged.assert();
+    assert_all(&no_writes);
 }
 
 /// The branch moves between the analysis and the tag.
@@ -144,6 +210,7 @@ fn an_older_commit_never_bumps_proposes_or_corrects() {
         let mut server = Server::new();
         let head = mock_head_ref(&mut server, "advancedsha", 1);
         let relation = mock_relation(&mut server, "ahead", 1);
+        let _manifest = mock_manifest(&mut server, "0.2.3");
         let range = mock_range(&mut server, tags, base_tag, range);
         let no_writes = mock_no_writes(&mut server);
 
@@ -237,4 +304,69 @@ fn a_proposal_still_stops_when_the_branch_moves_during_the_run() {
     no_relation.assert();
     no_tag.assert();
     no_proposal.assert();
+}
+
+/// The workflow gate decides with `scripts/pending_release.py` whether a
+/// version is still untagged. Both must agree, so both run the same cases.
+#[test]
+fn the_gate_and_the_publisher_agree_on_pending_versions() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        version: String,
+        prefix: String,
+        tags: Vec<String>,
+        pending: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct Cases {
+        case: Vec<Case>,
+    }
+    let cases: Cases =
+        toml_edit::de::from_str(include_str!("../scripts/pending_release_cases.toml"))
+            .expect("shared cases");
+    for case in cases.case {
+        let temp_dir = write_fixture_repo();
+        let manifest = format!("[package]\nname = \"demo\"\nversion = \"{}\"\n", case.version);
+        fs::write(temp_dir.path().join("Cargo.toml"), manifest).expect("write manifest");
+        let mut server = Server::new();
+        let _head = mock_head_ref(&mut server, "advancedsha", 1);
+        let _relation = mock_relation(&mut server, "ahead", 1);
+        let _manifest = mock_manifest(&mut server, &case.version);
+        let tags = case
+            .tags
+            .iter()
+            .map(|name| format!(r#"{{"name":"{name}","commit":{{"sha":"tagsha"}}}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let _tags = mock_tags(&mut server, &format!("[{tags}]"));
+        let _history = server
+            .mock(
+                "GET",
+                Matcher::Regex("^/repos/acme/demo/compare/.*validatedsha.per_page=100".into()),
+            )
+            .with_status(200)
+            .with_body(r#"{"total_commits":0,"commits":[]}"#)
+            .create();
+        let _first_history = server
+            .mock("GET", Matcher::Regex("^/repos/acme/demo/commits".into()))
+            .with_status(200)
+            .with_body("[]")
+            .create();
+        let _lookup = server
+            .mock("GET", Matcher::Regex("^/repos/acme/demo/git/ref/tags/".into()))
+            .with_status(404)
+            .with_body(NOT_FOUND)
+            .create();
+        let no_writes = mock_no_writes(&mut server);
+        let mut release_options = create_pr_options(temp_dir.path());
+        release_options.tag_prefix.clone_from(&case.prefix);
+        release_options.dry_run = true;
+
+        let report = run(&server, &release_options).expect("pending check");
+
+        let expected =
+            if case.pending { ReleaseOutcome::DryRun } else { ReleaseOutcome::SkippedAdvancedBase };
+        assert_eq!(report.outcome, expected, "{} with {:?}", case.version, case.tags);
+        assert_all(&no_writes);
+    }
 }

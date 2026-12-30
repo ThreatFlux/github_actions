@@ -286,6 +286,9 @@ jobs:
             [[ "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid PR head SHA" >&2; exit 1; }
             ci_sha="$PR_HEAD_SHA"
           fi
+          # A workflow that still runs must not hide one that already failed,
+          # so look at every required workflow before waiting.
+          checks=passed
           IFS=',' read -ra workflows <<< "$REQUIRED_WORKFLOWS"
           for workflow in "${workflows[@]}"; do
             workflow="$(xargs <<< "$workflow")"
@@ -331,20 +334,23 @@ jobs:
                   | [.[] | select(.attempt_time == $latest)]
                   | if all(.[]; .conclusion == "success") then "completed:success" else "completed:failure" end
                 end' <<< "$runs")"
-            if [[ "$status" != completed:success ]]; then
-              if [[ "$status" == completed:failure ]]; then
-                stop_on_failed_check "Required workflow '$workflow' did not succeed for $ci_sha"
-              else
-                echo "Required workflow '$workflow' is '$status' for $ci_sha"
-                echo "should-release=false" >> "$GITHUB_OUTPUT"
-              fi
-              if [[ "$EVENT_NAME" == workflow_dispatch && "$DRY_RUN" != true ]]; then
-                echo "::error::The manual release was not performed because its required checks are not successful."
-                exit 1
-              fi
-              exit 0
+            if [[ "$status" == completed:failure ]]; then
+              stop_on_failed_check "Required workflow '$workflow' did not succeed for $ci_sha"
+              checks=failed
+              break
+            elif [[ "$status" != completed:success ]]; then
+              echo "Required workflow '$workflow' is '$status' for $ci_sha"
+              checks=waiting
             fi
           done
+          if [[ "$checks" != passed ]]; then
+            if [[ "$checks" == waiting ]]; then echo "should-release=false" >> "$GITHUB_OUTPUT"; fi
+            if [[ "$EVENT_NAME" == workflow_dispatch && "$DRY_RUN" != true ]]; then
+              echo "::error::The manual release was not performed because its required checks are not successful."
+              exit 1
+            fi
+            exit 0
+          fi
           echo "should-release=true" >> "$GITHUB_OUTPUT"
       - name: Check for changed published requirements
         # Reads Git objects of the validated commit as data; no caller code runs.
