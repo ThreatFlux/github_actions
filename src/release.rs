@@ -1228,15 +1228,6 @@ impl ReleasePublisher {
         };
         self.github.create_ref(owner, repo, &format!("tags/{}", prepared.tag), &tag_target)?;
 
-        if options.update_major_alias {
-            let alias = format!("{}{}", options.tag_prefix, prepared.next_version.major);
-            match self.move_alias_forward(owner, repo, &alias, commit_sha)? {
-                AliasUpdate::Moved => report.major_alias = Some(alias),
-                AliasUpdate::AlreadyThere => {}
-                AliasUpdate::Stuck => report.major_alias_stuck = Some(alias),
-            }
-        }
-
         let notes = report.notes.clone().unwrap_or_default();
         let name = format!("Release {}", prepared.tag);
         let release = if self.draft_release {
@@ -1263,6 +1254,17 @@ impl ReleasePublisher {
             self.github.create_release(owner, repo, &prepared.tag, &name, &notes, commit_sha)?
         };
         report.release_url = Some(release.url);
+
+        // Last, because a run that fails here has at least published: the next
+        // run skips a version that has its tag.
+        if options.update_major_alias {
+            let alias = format!("{}{}", options.tag_prefix, prepared.next_version.major);
+            match self.move_alias_forward(owner, repo, &alias, commit_sha)? {
+                AliasUpdate::Moved => report.major_alias = Some(alias),
+                AliasUpdate::AlreadyThere => {}
+                AliasUpdate::Stuck => report.major_alias_stuck = Some(alias),
+            }
+        }
         report.outcome = ReleaseOutcome::Released;
         Ok(())
     }

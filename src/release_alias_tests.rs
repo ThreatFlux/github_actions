@@ -83,6 +83,50 @@ fn an_alias_on_a_separate_history_is_left_alone_and_reported() {
     }
 }
 
+/// GitHub answers 404 when two histories share no commit at all.
+#[test]
+fn an_alias_on_an_unrelated_history_is_left_alone_and_reported() {
+    let mut server = Server::new();
+    let relation = server
+        .mock("GET", "/repos/acme/demo/compare/newcommitsha...refs%2Ftags%2Fv0?per_page=1")
+        .expect(2)
+        .with_status(404)
+        .with_body(r#"{"message":"No common ancestor between newcommitsha and refs/tags/v0."}"#)
+        .create();
+    let refused = mock_alias_update(&mut server, false, 422, 1);
+
+    assert_eq!(release_with_alias(&mut server).major_alias_stuck.as_deref(), Some("v0"));
+
+    relation.assert();
+    refused.assert();
+}
+
+/// A failure around the alias must not cost the release itself.
+#[test]
+fn the_release_is_published_before_the_alias_can_fail() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let _analysis = mock_analysis(&mut server, 2, FEAT_AND_FIX);
+    let _build = mock_build_chain(&mut server);
+    let finalize = mock_finalize_chain(&mut server, "v0.3.0");
+    let _alias = mock_tag_lookup(&mut server, "v0", 200, ALIAS_REF);
+    let missing = server
+        .mock("GET", "/repos/acme/demo/compare/newcommitsha...refs%2Ftags%2Fv0?per_page=1")
+        .with_status(404)
+        .with_body(NOT_FOUND)
+        .create();
+    let mut release_options = options(temp_dir.path());
+    release_options.update_major_alias = true;
+
+    let error = publisher(&server).release(&release_options).expect_err("a missing commit");
+
+    assert!(error.to_string().contains("resource not found"), "{error:#}");
+    missing.assert();
+    for mock in finalize {
+        mock.assert();
+    }
+}
+
 /// Another run creates the alias on a later commit after this one saw none.
 #[test]
 fn an_alias_created_during_the_release_stays() {

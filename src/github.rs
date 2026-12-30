@@ -1030,12 +1030,30 @@ impl GitHubClient {
     ) -> Result<bool> {
         let encoded_ancestor = urlencoding::encode(ancestor);
         let encoded_descendant = urlencoding::encode(descendant);
-        let response = self.get_with_retry(
+        let describe = || format!("compare {ancestor}...{descendant} for {owner}/{repository}");
+        let response = self.send_read_with_retry(
             &format!(
                 "/repos/{owner}/{repository}/compare/{encoded_ancestor}...{encoded_descendant}?per_page=1"
             ),
-            || format!("compare {ancestor}...{descendant} for {owner}/{repository}"),
+            &describe,
         )?;
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            // GitHub answers this way for histories that share no commit, and
+            // for a missing commit, which stays an error.
+            let body = response.text().unwrap_or_default();
+            anyhow::ensure!(
+                body.contains("No common ancestor"),
+                "{}: resource not found ({body})",
+                describe()
+            );
+            return Ok(false);
+        }
+        let response = if status.is_success() {
+            response
+        } else {
+            self.error_from_response(response, &describe())?
+        };
         let compare = response
             .json::<CompareStatusResponse>()
             .with_context(|| format!("failed to decode compare status for {owner}/{repository}"))?;
