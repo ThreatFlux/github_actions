@@ -20,6 +20,9 @@ digests. Missing images, different compiler metadata, wrong architectures and
 digest/size mismatches stop the proposal. A same-compiler official image rebuild
 may propose new image digests when the compiler metadata stays exactly unchanged.
 A reviewed policy PR must merge before target repository updates are possible.
+While `writes_enabled` is false, a run that finds a newer compiler or image opens
+no PR. It shows a warning with both versions and keeps the proposed policy in the
+`org-rust-discovery` artifact, so a maintainer can open the policy PR.
 After activation, scheduled discovery may open that central policy PR. Its merge
 starts a read-only rollout plan; operators explicitly dispatch the pilot subset
 and, after reviewing its hosted results, the remaining targets.
@@ -42,6 +45,10 @@ and recognize repeated runs. Cargo `rust-version`, MSRV, beta/nightly, vendor,
 legacy, fuzz and historical fixture inputs are preserved. A missing/ambiguous
 context, changed file mode or unrecognized newer selector stops the rollout
 instead of guessing. Layout changes require a reviewed adapter change.
+A context that includes a neighbouring action writes its commit pin as
+`@@ACTION_PIN@@`. That matches any full 40-character commit and its comment, so
+routine action updates don't stop the rollout. A tag or a short commit still
+does, and the pin itself is never rewritten.
 
 ## Credentials and activation
 

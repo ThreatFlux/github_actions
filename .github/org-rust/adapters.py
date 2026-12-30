@@ -6,6 +6,10 @@ from api import PolicyError, safe_path
 
 VALUE = "@@RUST_VALUE@@"
 EARLY_SHELL = "@@OPTIONAL_EARLY_SHELL@@"
+# A neighbouring action's full commit pin and its comment. Dependency updates
+# move these every week, so they are matched by shape and never rewritten.
+ACTION_PIN = "@@ACTION_PIN@@"
+ACTION_PIN_SHAPE = r"[0-9a-f]{40}(?![0-9a-zA-Z])(?: {1,2}#[^\n]*)?"
 REVIEWED_SHELLS = (
     'SHELL ["/bin/ash", "-eo", "pipefail", "-c"]\n\n',
     'SHELL ["/bin/bash", "-eo", "pipefail", "-c"]\n\n',
@@ -57,6 +61,7 @@ def expression(template, policy, kind):
     tokens = {
         VALUE: "(?P<value>" + alternatives(possibilities(policy, kind)) + ")",
         EARLY_SHELL: "(?:" + alternatives(REVIEWED_SHELLS) + ")?",
+        ACTION_PIN: ACTION_PIN_SHAPE,
     }
     for style in ["plain", "escaped", "bracketed"]:
         tokens[f"@@RUST_{style}@@"] = alternatives(possibilities(policy, style))

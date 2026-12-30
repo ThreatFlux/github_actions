@@ -256,13 +256,13 @@
             },
             {
               "kind": "plain",
-              "template": "    - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # v1\n      with:\n        toolchain: @@RUST_VALUE@@\n        components: rustfmt\n    - run: cargo fmt --all -- --check\n",
+              "template": "    - uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n      with:\n        toolchain: @@RUST_VALUE@@\n        components: rustfmt\n    - run: cargo fmt --all -- --check\n",
               "count": 1,
               "job": "fmt"
             },
             {
               "kind": "plain",
-              "template": "    - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # v1\n      with:\n        toolchain: @@RUST_VALUE@@\n        components: clippy\n    - name: Cache dependencies\n",
+              "template": "    - uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n      with:\n        toolchain: @@RUST_VALUE@@\n        components: clippy\n    - name: Cache dependencies\n",
               "count": 1,
               "job": "clippy"
             },
@@ -274,13 +274,13 @@
             },
             {
               "kind": "plain",
-              "template": "    - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # v1\n      with:\n        toolchain: @@RUST_VALUE@@\n        components: llvm-tools-preview\n    - name: Install cargo-llvm-cov\n",
+              "template": "    - uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n      with:\n        toolchain: @@RUST_VALUE@@\n        components: llvm-tools-preview\n    - name: Install cargo-llvm-cov\n",
               "count": 1,
               "job": "coverage"
             },
             {
               "kind": "plain",
-              "template": "    - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # v1\n      with:\n        toolchain: @@RUST_VALUE@@\n        targets: ${{ matrix.target }}\n    - name: Cache dependencies\n",
+              "template": "    - uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n      with:\n        toolchain: @@RUST_VALUE@@\n        targets: ${{ matrix.target }}\n    - name: Cache dependencies\n",
               "count": 1,
               "job": "cross-compile-linux"
             },
@@ -298,7 +298,7 @@
             },
             {
               "kind": "plain",
-              "template": "    - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # v1\n      with:\n        toolchain: @@RUST_VALUE@@\n        targets: x86_64-pc-windows-gnu\n    - name: Show compiler and linker versions\n",
+              "template": "    - uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n      with:\n        toolchain: @@RUST_VALUE@@\n        targets: x86_64-pc-windows-gnu\n    - name: Show compiler and linker versions\n",
               "count": 1,
               "job": "windows-gnu"
             },
@@ -310,7 +310,7 @@
             },
             {
               "kind": "plain",
-              "template": "    - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # v1\n      with:\n        toolchain: @@RUST_VALUE@@\n        targets: ${{ matrix.target }}\n    - name: Cache dependencies\n",
+              "template": "    - uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n      with:\n        toolchain: @@RUST_VALUE@@\n        targets: ${{ matrix.target }}\n    - name: Cache dependencies\n",
               "count": 1,
               "job": "cross-compile-macos"
             },
@@ -322,7 +322,7 @@
             },
             {
               "kind": "plain",
-              "template": "    - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # v1\n      with:\n        toolchain: @@RUST_VALUE@@\n    - name: Cache dependencies\n      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0\n",
+              "template": "    - uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n      with:\n        toolchain: @@RUST_VALUE@@\n    - name: Cache dependencies\n      uses: actions/cache@@@ACTION_PIN@@\n",
               "count": 1,
               "job": "benchmark"
             },
@@ -334,13 +334,13 @@
             },
             {
               "kind": "plain",
-              "template": "        persist-credentials: false\n    - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # v1\n      with:\n        toolchain: @@RUST_VALUE@@\n",
+              "template": "        persist-credentials: false\n    - uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n      with:\n        toolchain: @@RUST_VALUE@@\n",
               "count": 1,
               "job": "features"
             },
             {
               "kind": "plain",
-              "template": "      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # v1\n      with:\n        toolchain: @@RUST_VALUE@@\n    - name: Verify fixed persisted secrets and rollback compatibility\n      run: |\n",
+              "template": "      uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n      with:\n        toolchain: @@RUST_VALUE@@\n    - name: Verify fixed persisted secrets and rollback compatibility\n      run: |\n",
               "count": 1,
               "job": "legacy-secret-compatibility"
             }
@@ -352,7 +352,7 @@
           "adapters": [
             {
               "kind": "plain",
-              "template": "      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # v1\n      with:\n        toolchain: @@RUST_VALUE@@\n\n    - name: Cache dependencies\n",
+              "template": "      uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n      with:\n        toolchain: @@RUST_VALUE@@\n\n    - name: Cache dependencies\n",
               "count": 1,
               "job": "analyze"
             },
@@ -370,7 +370,7 @@
           "adapters": [
             {
               "kind": "plain",
-              "template": "      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # v1\n      with:\n        toolchain: @@RUST_VALUE@@\n\n    - name: Cache dependencies\n",
+              "template": "      uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n      with:\n        toolchain: @@RUST_VALUE@@\n\n    - name: Cache dependencies\n",
               "count": 1,
               "job": "docs"
             },
@@ -382,7 +382,7 @@
             },
             {
               "kind": "plain",
-              "template": "      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # v1\n      with:\n        toolchain: @@RUST_VALUE@@\n\n    - name: Cache dependencies\n",
+              "template": "      uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n      with:\n        toolchain: @@RUST_VALUE@@\n\n    - name: Cache dependencies\n",
               "count": 1,
               "job": "check_examples"
             },
@@ -412,7 +412,7 @@
           "adapters": [
             {
               "kind": "plain",
-              "template": "      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # v1\n      with:\n        toolchain: @@RUST_VALUE@@\n\n    - name: Cache dependencies\n",
+              "template": "      uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n      with:\n        toolchain: @@RUST_VALUE@@\n\n    - name: Cache dependencies\n",
               "count": 1,
               "job": "security_audit"
             },
@@ -424,7 +424,7 @@
             },
             {
               "kind": "plain",
-              "template": "      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # v1\n      with:\n        toolchain: @@RUST_VALUE@@\n\n    - name: Cache dependencies\n",
+              "template": "      uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n      with:\n        toolchain: @@RUST_VALUE@@\n\n    - name: Cache dependencies\n",
               "count": 1,
               "job": "supply_chain_security"
             },
@@ -577,7 +577,7 @@
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: \"@@RUST_VALUE@@\"\n          components: rustfmt, clippy\n\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: \"@@RUST_VALUE@@\"\n          components: rustfmt, clippy\n\n",
               "count": 1,
               "job": "test"
             },
@@ -607,13 +607,13 @@
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: \"@@RUST_VALUE@@\"\n          components: llvm-tools-preview\n\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: \"@@RUST_VALUE@@\"\n          components: llvm-tools-preview\n\n",
               "count": 1,
               "job": "coverage"
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: \"@@RUST_VALUE@@\"\n\n      - name: Verify selected Rust compiler\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: \"@@RUST_VALUE@@\"\n\n      - name: Verify selected Rust compiler\n",
               "count": 1,
               "job": "benchmarks"
             }
@@ -631,7 +631,7 @@
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify selected Rust compiler\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify selected Rust compiler\n",
               "count": 1,
               "job": "analyze"
             }
@@ -649,7 +649,7 @@
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify selected Rust compiler\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify selected Rust compiler\n",
               "count": 1,
               "job": "build-docs"
             }
@@ -685,19 +685,19 @@
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify selected Rust compiler\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify selected Rust compiler\n",
               "count": 1,
               "job": "audit"
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify selected Rust compiler\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify selected Rust compiler\n",
               "count": 1,
               "job": "cargo-deny"
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify selected Rust compiler\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify selected Rust compiler\n",
               "count": 1,
               "job": "cargo-semver-checks"
             },
@@ -847,7 +847,7 @@
             },
             {
               "kind": "plain",
-              "template": "          components: rustfmt, clippy\n\n          toolchain: @@RUST_VALUE@@\n      - name: Install sccache\n        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11\n",
+              "template": "          components: rustfmt, clippy\n\n          toolchain: @@RUST_VALUE@@\n      - name: Install sccache\n        uses: mozilla-actions/sccache-action@@@ACTION_PIN@@\n",
               "count": 1,
               "job": "build-cache"
             },
@@ -859,7 +859,7 @@
             },
             {
               "kind": "plain",
-              "template": "          components: rustfmt, clippy\n\n          toolchain: @@RUST_VALUE@@\n      - name: Install sccache\n        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11\n",
+              "template": "          components: rustfmt, clippy\n\n          toolchain: @@RUST_VALUE@@\n      - name: Install sccache\n        uses: mozilla-actions/sccache-action@@@ACTION_PIN@@\n",
               "count": 1,
               "job": "lint"
             },
@@ -877,13 +877,13 @@
             },
             {
               "kind": "plain",
-              "template": "      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: \"@@RUST_VALUE@@\"\n      - name: Verify actual reviewed public-key modules against OpenSSL vectors\n        run: cargo test --manifest-path ci/yara-crypto-compat/Cargo.toml --locked --all-features\n",
+              "template": "      - uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: \"@@RUST_VALUE@@\"\n      - name: Verify actual reviewed public-key modules against OpenSSL vectors\n        run: cargo test --manifest-path ci/yara-crypto-compat/Cargo.toml --locked --all-features\n",
               "count": 1,
               "job": "yara-crypto-compat"
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Install sccache\n        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Install sccache\n        uses: mozilla-actions/sccache-action@@@ACTION_PIN@@\n",
               "count": 1,
               "job": "integration-test"
             },
@@ -895,7 +895,7 @@
             },
             {
               "kind": "plain",
-              "template": "          components: llvm-tools-preview\n\n          toolchain: @@RUST_VALUE@@\n      - name: Install sccache\n        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11\n",
+              "template": "          components: llvm-tools-preview\n\n          toolchain: @@RUST_VALUE@@\n      - name: Install sccache\n        uses: mozilla-actions/sccache-action@@@ACTION_PIN@@\n",
               "count": 1,
               "job": "coverage"
             },
@@ -907,13 +907,13 @@
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Install cargo-audit\n        run: |\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Install cargo-audit\n        run: |\n",
               "count": 1,
               "job": "security-audit"
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Install sccache\n        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Install sccache\n        uses: mozilla-actions/sccache-action@@@ACTION_PIN@@\n",
               "count": 1,
               "job": "benchmark"
             },
@@ -925,7 +925,7 @@
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Cache cargo build\n        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Cache cargo build\n        uses: actions/cache@@@ACTION_PIN@@\n",
               "count": 1,
               "job": "mcp-test"
             },
@@ -943,19 +943,19 @@
           "adapters": [
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Install system dependencies\n        run: |\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Install system dependencies\n        run: |\n",
               "count": 1,
               "job": "benchmark"
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Install Valgrind\n        run: |\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Install Valgrind\n        run: |\n",
               "count": 1,
               "job": "memory-profiling"
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Clean build timing\n        run: |\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Clean build timing\n        run: |\n",
               "count": 1,
               "job": "compile-time-benchmark"
             }
@@ -985,19 +985,19 @@
           "adapters": [
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Cache cargo registry\n        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Cache cargo registry\n        uses: actions/cache@@@ACTION_PIN@@\n",
               "count": 1,
               "job": "security-audit"
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Install build dependencies\n        run: |\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Install build dependencies\n        run: |\n",
               "count": 1,
               "job": "codeql-analysis"
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Generate SBOM\n        run: |\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Generate SBOM\n        run: |\n",
               "count": 1,
               "job": "supply-chain-security"
             }
@@ -1087,7 +1087,7 @@
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n          components: rustfmt, clippy\n\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n          components: rustfmt, clippy\n\n",
               "count": 1,
               "job": "quality"
             },
@@ -1099,7 +1099,7 @@
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify active compiler\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify active compiler\n",
               "count": 1,
               "job": "feature-sets"
             },
@@ -1123,7 +1123,7 @@
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n          components: llvm-tools-preview\n\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n          components: llvm-tools-preview\n\n",
               "count": 1,
               "job": "coverage"
             }
@@ -1141,7 +1141,7 @@
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify active compiler\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify active compiler\n",
               "count": 1,
               "job": "analyze"
             }
@@ -1159,7 +1159,7 @@
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify active compiler\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify active compiler\n",
               "count": 1,
               "job": "build-docs"
             },
@@ -1183,25 +1183,25 @@
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify active compiler\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify active compiler\n",
               "count": 1,
               "job": "verify-package"
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n          targets: ${{ matrix.target }}\n\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n          targets: ${{ matrix.target }}\n\n",
               "count": 1,
               "job": "build"
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Install cargo-cyclonedx\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Install cargo-cyclonedx\n",
               "count": 1,
               "job": "sbom"
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify active compiler\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify active compiler\n",
               "count": 1,
               "job": "publish-crate"
             }
@@ -1219,13 +1219,13 @@
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify active compiler\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify active compiler\n",
               "count": 1,
               "job": "cargo-deny"
             },
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify active compiler\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Verify active compiler\n",
               "count": 1,
               "job": "cargo-audit"
             },
@@ -1447,7 +1447,7 @@
           "adapters": [
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # pinned master commit\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Build\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n\n      - name: Build\n",
               "count": 1,
               "job": "analyze"
             }
@@ -1596,7 +1596,7 @@
             },
             {
               "kind": "plain",
-              "template": "    continue-on-error: ${{ matrix.rust == 'nightly' }}\n    env:\n      RUSTUP_TOOLCHAIN: ${{ matrix.rust == 'stable' && '@@RUST_VALUE@@' || matrix.rust }}\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n",
+              "template": "      RUSTUP_TOOLCHAIN: ${{ matrix.rust == 'stable' && '@@RUST_VALUE@@' || ",
               "count": 1,
               "job": "test"
             }
@@ -1638,13 +1638,13 @@
           "adapters": [
             {
               "kind": "plain",
-              "template": "    env:\n      CARGO_TERM_COLOR: always\n      RUST_VERSION: @@RUST_VALUE@@\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n",
+              "template": "    env:\n      CARGO_TERM_COLOR: always\n      RUST_VERSION: @@RUST_VALUE@@\n    steps:\n      - uses: actions/checkout@@@ACTION_PIN@@\n",
               "count": 1,
               "job": "audit"
             },
             {
               "kind": "plain",
-              "template": "    env:\n      CARGO_TERM_COLOR: always\n      RUST_VERSION: @@RUST_VALUE@@\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n",
+              "template": "    env:\n      CARGO_TERM_COLOR: always\n      RUST_VERSION: @@RUST_VALUE@@\n    steps:\n      - uses: actions/checkout@@@ACTION_PIN@@\n",
               "count": 1,
               "job": "license-check"
             },
@@ -1933,7 +1933,7 @@
           "adapters": [
             {
               "kind": "plain",
-              "template": "      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n          components: rustfmt, clippy\n      - name: Install cargo-audit from registry-verified source\n",
+              "template": "      - uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n          components: rustfmt, clippy\n      - name: Install cargo-audit from registry-verified source\n",
               "count": 1,
               "job": "check"
             }
@@ -1945,7 +1945,7 @@
           "adapters": [
             {
               "kind": "plain",
-              "template": "        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Install native package dependencies\n        if: steps.plan.outputs.reuse != 'true'\n",
+              "template": "        uses: dtolnay/rust-toolchain@@@ACTION_PIN@@\n        with:\n          toolchain: @@RUST_VALUE@@\n      - name: Install native package dependencies\n        if: steps.plan.outputs.reuse != 'true'\n",
               "count": 1,
               "job": "package"
             }
@@ -2007,24 +2007,6 @@
               "template": "    continue-on-error: ${{ matrix.rust == 'nightly' }}\n    env:\n      RUSTUP_TOOLCHAIN: ${{ matrix.rust == 'stable' && '@@RUST_VALUE@@' || matrix.rust }}\n\n    steps:\n",
               "count": 1,
               "job": "test"
-            },
-            {
-              "kind": "plain",
-              "template": "            ~/.cargo/git/db\n            target\n          key: ${{ runner.os }}-@@RUST_VALUE@@-features-cargo-${{ hashFiles('**/Cargo.lock') }}\n\n      - name: Check no default features\n",
-              "count": 1,
-              "job": "features"
-            },
-            {
-              "kind": "plain",
-              "template": "            ~/.cargo/git/db\n            target\n          key: ${{ runner.os }}-@@RUST_VALUE@@-bench-cargo-${{ hashFiles('**/Cargo.lock') }}\n\n      - name: Check benchmarks compile\n",
-              "count": 1,
-              "job": "bench"
-            },
-            {
-              "kind": "plain",
-              "template": "            ~/.cargo/git/db\n            target\n          key: ${{ runner.os }}-@@RUST_VALUE@@-coverage-cargo-${{ hashFiles('**/Cargo.lock') }}\n\n      - name: Generate coverage\n",
-              "count": 1,
-              "job": "coverage"
             }
           ]
         },
