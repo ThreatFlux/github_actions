@@ -871,6 +871,16 @@ impl GitHubClient {
     }
 
     pub fn list_tags(&self, owner: &str, repository: &str, max_pages: u32) -> Result<Vec<TagInfo>> {
+        self.list_tag_pages(owner, repository, max_pages).map(|(tags, _)| tags)
+    }
+
+    /// Up to `max_pages` pages of tags, and whether they are all there are.
+    fn list_tag_pages(
+        &self,
+        owner: &str,
+        repository: &str,
+        max_pages: u32,
+    ) -> Result<(Vec<TagInfo>, bool)> {
         let mut tags = Vec::new();
         for page in 1..=max_pages {
             let response = self.get_with_retry(
@@ -888,10 +898,10 @@ impl GitHubClient {
                 }),
             );
             if page_len < 100 {
-                break;
+                return Ok((tags, true));
             }
         }
-        Ok(tags)
+        Ok((tags, false))
     }
 
     /// Tags of published releases, newest first, without drafts and prereleases.
@@ -930,16 +940,24 @@ impl GitHubClient {
         bail!("{owner}/{repository} has more releases than the {max_pages} pages read")
     }
 
-    /// Latest tag whose name is `prefix` followed by a semver version,
-    /// scanning up to 1000 tags.
+    /// Latest tag whose name is `prefix` followed by a semver version.
+    ///
+    /// The whole list is read, because GitHub does not sort tags by version and
+    /// a missed release tag would hide the range a new version has to cover.
+    /// 10,000 tags or more is an error for the same reason.
     pub fn latest_semver_tag(
         &self,
         owner: &str,
         repository: &str,
         prefix: &str,
     ) -> Result<Option<TagInfo>> {
-        const MAX_TAG_PAGES: u32 = 10;
-        let tags = self.list_tags(owner, repository, MAX_TAG_PAGES)?;
+        const MAX_TAG_PAGES: u32 = 100;
+        let (tags, complete) = self.list_tag_pages(owner, repository, MAX_TAG_PAGES)?;
+        anyhow::ensure!(
+            complete,
+            "{owner}/{repository} has more tags than the {MAX_TAG_PAGES} pages read, so its latest \
+             release tag is unknown"
+        );
         Ok(tags
             .into_iter()
             .filter_map(|tag| {
@@ -2230,6 +2248,27 @@ mod tests {
         assert_eq!(tags.len(), 101);
         assert_eq!(tags[100].name, "v1.0.0");
         assert_eq!(tags[100].sha.as_deref(), Some("lasttagsha"));
+    }
+
+    #[test]
+    fn latest_semver_tag_refuses_an_incomplete_list() {
+        let mut server = Server::new();
+        let page: Vec<String> =
+            (0..100).map(|index| format!(r#"{{"name":"other-{index}"}}"#)).collect();
+        let pages = server
+            .mock("GET", mockito::Matcher::Regex(r"^/repos/acme/demo/tags\?".into()))
+            .expect(100)
+            .with_status(200)
+            .with_body(format!("[{}]", page.join(",")))
+            .create();
+
+        let error = GitHubClient::new(server.url(), None)
+            .expect("github client")
+            .latest_semver_tag("acme", "demo", "v")
+            .expect_err("the release tag may be on a later page");
+
+        assert!(error.to_string().contains("latest release tag is unknown"), "{error}");
+        pages.assert();
     }
 
     #[test]

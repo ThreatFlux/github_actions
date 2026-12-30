@@ -50,18 +50,20 @@ fn mock_manifest(server: &mut ServerGuard, version: &str) -> Vec<Mock> {
 }
 
 fn mock_range(server: &mut ServerGuard, tags: &str, base_tag: &str, range: &str) -> Vec<Mock> {
-    vec![
-        mock_tags(server, tags),
-        server
-            .mock(
-                "GET",
-                format!("/repos/acme/demo/compare/{base_tag}...validatedsha?per_page=100&page=1")
-                    .as_str(),
-            )
-            .with_status(200)
-            .with_body(range)
-            .create(),
-    ]
+    vec![mock_tags(server, tags), mock_compare(server, base_tag, range)]
+}
+
+/// The commits between `base_tag` and `validatedsha`.
+fn mock_compare(server: &mut ServerGuard, base_tag: &str, range: &str) -> Mock {
+    server
+        .mock(
+            "GET",
+            format!("/repos/acme/demo/compare/{base_tag}...validatedsha?per_page=100&page=1")
+                .as_str(),
+        )
+        .with_status(200)
+        .with_body(range)
+        .create()
 }
 
 fn mock_no_writes(server: &mut ServerGuard) -> Vec<Mock> {
@@ -246,6 +248,40 @@ fn an_older_commit_never_bumps_proposes_or_corrects() {
         assert_all(&no_writes);
         assert_all(&[head, relation]);
     }
+}
+
+/// The gate reads every release tag, so the publisher must not miss one behind
+/// a thousand others: it would take the version for a first release and tag a
+/// patch although its range needs a minor release.
+#[test]
+fn a_release_tag_after_a_thousand_others_still_sets_the_range() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let _head = mock_head_ref(&mut server, "advancedsha", 1);
+    let _relation = mock_relation(&mut server, "ahead", 1);
+    let _manifest = mock_manifest(&mut server, "0.2.3");
+    let others: Vec<String> =
+        (0..100).map(|index| format!(r#"{{"name":"nightly-{index}"}}"#)).collect();
+    let others = format!("[{}]", others.join(","));
+    let pages: Vec<Mock> = (1..=11)
+        .map(|page| {
+            server
+                .mock("GET", format!("/repos/acme/demo/tags?per_page=100&page={page}").as_str())
+                .with_status(200)
+                .with_body(if page == 11 { TAGS_V022 } else { &others })
+                .create()
+        })
+        .collect();
+    let range = mock_compare(&mut server, "v0.2.2", FEAT_AND_FIX);
+    let no_writes = mock_no_writes(&mut server);
+
+    let report = run(&server, &create_pr_options(temp_dir.path())).expect("skipped release");
+
+    assert_eq!(report.outcome, ReleaseOutcome::SkippedAdvancedBase);
+    assert_eq!(report.tag, None);
+    assert_all(&pages);
+    range.assert();
+    assert_all(&no_writes);
 }
 
 #[test]
