@@ -925,7 +925,7 @@ impl ReleasePublisher {
             return Ok(());
         }
 
-        self.finalize(options, prepared, &commit_sha, report)
+        self.finalize(options, prepared, &commit_sha, tag_still_valid, report)
     }
 
     fn publish_pull_request(
@@ -1208,6 +1208,7 @@ impl ReleasePublisher {
         options: &ReleaseOptions,
         prepared: &PreparedRelease,
         commit_sha: &str,
+        behind_head: bool,
         report: &mut ReleaseReport,
     ) -> Result<()> {
         let owner = &options.owner;
@@ -1226,13 +1227,9 @@ impl ReleasePublisher {
 
         if options.update_major_alias {
             let alias = format!("{}{}", options.tag_prefix, prepared.next_version.major);
-            let alias_ref = format!("tags/{alias}");
-            if self.github.reference_sha(owner, repo, &alias_ref)?.is_some() {
-                self.github.update_ref(owner, repo, &alias_ref, commit_sha, true)?;
-            } else {
-                self.github.create_ref(owner, repo, &alias_ref, commit_sha)?;
+            if self.move_alias_forward(owner, repo, &alias, commit_sha)? {
+                report.major_alias = Some(alias);
             }
-            report.major_alias = Some(alias);
         }
 
         let notes = report.notes.clone().unwrap_or_default();
@@ -1246,12 +1243,53 @@ impl ReleasePublisher {
                 &notes,
                 commit_sha,
             )?
+        } else if behind_head {
+            // A newer release may be out already and has to stay the latest.
+            self.github.create_release_in_version_order(
+                owner,
+                repo,
+                &prepared.tag,
+                &name,
+                &notes,
+                commit_sha,
+            )?
         } else {
             self.github.create_release(owner, repo, &prepared.tag, &name, &notes, commit_sha)?
         };
         report.release_url = Some(release.url);
         report.outcome = ReleaseOutcome::Released;
         Ok(())
+    }
+
+    /// Point the alias tag at `commit_sha`, unless it already points there or
+    /// to a later commit; returns whether it moved.
+    ///
+    /// Another run can release a later commit at any time, so the update itself
+    /// only goes forward. Force is left for an alias on a separate history.
+    fn move_alias_forward(
+        &self,
+        owner: &str,
+        repo: &str,
+        alias: &str,
+        commit_sha: &str,
+    ) -> Result<bool> {
+        let alias_ref = format!("tags/{alias}");
+        if self.github.reference_sha(owner, repo, &alias_ref)?.is_none() {
+            self.github.create_ref(owner, repo, &alias_ref, commit_sha)?;
+            return Ok(true);
+        }
+        let full_ref = format!("refs/{alias_ref}");
+        if self.github.is_ancestor(owner, repo, commit_sha, &full_ref)? {
+            return Ok(false);
+        }
+        if self.github.update_ref_fast_forward(owner, repo, &alias_ref, commit_sha)? {
+            return Ok(true);
+        }
+        if self.github.is_ancestor(owner, repo, commit_sha, &full_ref)? {
+            return Ok(false);
+        }
+        self.github.update_ref(owner, repo, &alias_ref, commit_sha, true)?;
+        Ok(true)
     }
 }
 

@@ -407,6 +407,9 @@ struct CreateReleaseRequest<'a> {
     name: &'a str,
     body: &'a str,
     draft: bool,
+    /// GitHub marks a new release as the latest one when this is not sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    make_latest: Option<&'a str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1087,7 +1090,36 @@ impl GitHubClient {
         body: &str,
         target_commitish: &str,
     ) -> Result<ReleaseInfo> {
-        let payload = CreateReleaseRequest { tag_name, target_commitish, name, body, draft: false };
+        let payload = CreateReleaseRequest {
+            tag_name,
+            target_commitish,
+            name,
+            body,
+            draft: false,
+            make_latest: None,
+        };
+        self.post_release(owner, repository, &payload)
+    }
+
+    /// Create a release that becomes the latest one only if GitHub orders it
+    /// above the others by date and version, not because it was created last.
+    pub(crate) fn create_release_in_version_order(
+        &self,
+        owner: &str,
+        repository: &str,
+        tag_name: &str,
+        name: &str,
+        body: &str,
+        target_commitish: &str,
+    ) -> Result<ReleaseInfo> {
+        let payload = CreateReleaseRequest {
+            tag_name,
+            target_commitish,
+            name,
+            body,
+            draft: false,
+            make_latest: Some("legacy"),
+        };
         self.post_release(owner, repository, &payload)
     }
 
@@ -1102,7 +1134,14 @@ impl GitHubClient {
         body: &str,
         target_commitish: &str,
     ) -> Result<ReleaseInfo> {
-        let payload = CreateReleaseRequest { tag_name, target_commitish, name, body, draft: true };
+        let payload = CreateReleaseRequest {
+            tag_name,
+            target_commitish,
+            name,
+            body,
+            draft: true,
+            make_latest: None,
+        };
         self.post_release(owner, repository, &payload)
     }
 

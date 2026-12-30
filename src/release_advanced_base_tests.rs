@@ -72,7 +72,8 @@ fn mock_no_writes(server: &mut ServerGuard) -> Vec<Mock> {
         .into()
 }
 
-/// The tag and the release, both on `validatedsha`, and no branch update.
+/// The tag and the release, both on `validatedsha`, and no branch or alias
+/// update. The release must not displace a newer one as the latest.
 fn mock_tagging(server: &mut ServerGuard) -> Vec<Mock> {
     vec![
         server
@@ -89,6 +90,7 @@ fn mock_tagging(server: &mut ServerGuard) -> Vec<Mock> {
             .create(),
         server
             .mock("POST", "/repos/acme/demo/releases")
+            .match_body(Matcher::Regex(r#""make_latest":"legacy""#.into()))
             .with_status(201)
             .with_body(r#"{"html_url":"https://github.com/acme/demo/releases/tag/v0.2.3"}"#)
             .create(),
@@ -195,6 +197,38 @@ fn a_merge_during_the_run_does_not_stop_the_tag() {
     assert_all(&range);
     assert_all(&tagging);
     assert_all(&[first, second, relation]);
+}
+
+/// The commit merged during the run is released first and holds the major
+/// alias, so the older release must not take the alias back.
+#[test]
+fn a_merge_released_during_the_run_keeps_the_major_alias() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let _first = mock_head_ref(&mut server, "validatedsha", 1);
+    let _second = mock_head_ref(&mut server, "advancedsha", 1);
+    let _relation = mock_relation(&mut server, "ahead", 1);
+    let _manifest = mock_manifest(&mut server, "0.2.3");
+    let _range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE);
+    let _lookup = mock_tag_lookup(&mut server, "v0.2.3", 404, NOT_FOUND);
+    let alias = r#"{"ref":"refs/tags/v0","object":{"sha":"advancedsha"}}"#;
+    let _alias = mock_tag_lookup(&mut server, "v0", 200, alias);
+    let alias_ahead = server
+        .mock("GET", "/repos/acme/demo/compare/validatedsha...refs%2Ftags%2Fv0?per_page=1")
+        .with_status(200)
+        .with_body(r#"{"status":"ahead"}"#)
+        .create();
+    let tagging = mock_tagging(&mut server);
+    let mut release_options = create_pr_options(temp_dir.path());
+    release_options.update_major_alias = true;
+
+    let report = run(&server, &release_options).expect("tagged release");
+
+    assert_eq!(report.outcome, ReleaseOutcome::Released);
+    assert_eq!(report.tag.as_deref(), Some("v0.2.3"));
+    assert_eq!(report.major_alias, None);
+    alias_ahead.assert();
+    assert_all(&tagging);
 }
 
 /// The same timing with a checkout of another commit: the head still matches

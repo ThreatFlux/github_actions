@@ -252,7 +252,7 @@ re-run. Dry runs fail the same way.
 | `base-branch` | repository default branch | Branch to release from. |
 | `bump` | `auto` | `auto`, `major`, `minor`, or `patch`. |
 | `tag-prefix` | `v` | Prefix for release tags. |
-| `update-major-alias` | `false` | Also move the moving major alias tag (for example `v1`) to the release commit. |
+| `update-major-alias` | `false` | Also move the moving major alias tag (for example `v1`) to the release commit. It never moves back: an alias that already points to a later commit stays. |
 | `notes-file` | `release_notes.md` | Where generated release notes are written (also on dry runs). |
 | `commit-message` | `chore: release v{version}` | Release commit message template. |
 | `create-pr` | `false` | Create or update an automated release pull request instead of publishing directly. |
