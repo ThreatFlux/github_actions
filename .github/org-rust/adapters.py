@@ -70,7 +70,10 @@ def expression(template, policy, kind):
             possibilities(policy, "image:" + variant)
         )
     parts = re.split("(" + "|".join(map(re.escape, tokens)) + ")", template)
-    return re.compile("".join(tokens.get(part, re.escape(part)) for part in parts))
+    pattern = "".join(tokens.get(part, re.escape(part)) for part in parts)
+    # Start on a whole line. Otherwise a commented-out selector still matches after
+    # its "#", and the plan would edit the comment and miss the selector's absence.
+    return re.compile(pattern if template.startswith("\n") else "(?m:^)" + pattern)
 
 
 def alternatives(values):

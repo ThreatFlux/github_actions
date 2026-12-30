@@ -167,6 +167,37 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaises(PolicyError):
             patch_file(other, [adapter], upgraded())
 
+    def test_commented_out_matrix_selector_stops_the_plan(self):
+        catalog = json.loads(
+            Path(__file__).resolve().parents[1].joinpath("policy.json").read_text()
+        )
+        adapters = [
+            adapter
+            for repository in catalog["repositories"]
+            if repository["repository"] == "ThreatFlux/openai_rust_sdk"
+            for file in repository["files"]
+            if file["path"] == ".github/workflows/ci.yml"
+            for adapter in file["adapters"]
+            if "matrix.rust == 'stable'" in adapter["template"]
+        ]
+        self.assertEqual(len(adapters), 1)
+        line = (
+            "      RUSTUP_TOOLCHAIN: ${{ matrix.rust == 'stable' && '1.100.0' || "
+            "matrix.rust == 'nightly' && 'nightly-2026-12-28' || matrix.rust }}\n"
+        )
+        workflow = (
+            "jobs:\n  test:\n    env:\n      # Nightly is pinned.\n"
+            + line
+            + "    steps: []\n"
+        )
+        self.assertEqual(
+            patch_file(workflow, adapters, upgraded()),
+            workflow.replace("1.100.0", "1.101.0"),
+        )
+        for commented in ["#" + line, "# " + line, "      #" + line, "x" + line]:
+            with self.subTest(line=commented), self.assertRaises(PolicyError):
+                patch_file(workflow.replace(line, commented), adapters, upgraded())
+
     def test_reviewed_templates_never_name_a_literal_action_pin(self):
         catalog = json.loads(
             Path(__file__).resolve().parents[1].joinpath("policy.json").read_text()
