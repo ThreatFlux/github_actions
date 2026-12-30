@@ -1,6 +1,8 @@
 """Check which manifest versions count as merged but not tagged."""
 
+import contextlib
 import importlib.util
+import io
 import tempfile
 import tomllib
 import unittest
@@ -44,6 +46,22 @@ class PendingReleaseTests(unittest.TestCase):
             tags = PENDING.release_tags("acme/demo", "release+v")
         self.assertEqual(run.call_args.args[0][3], "repos/acme/demo/git/matching-refs/tags/release%2Bv")
         self.assertEqual(PENDING.pending("0.7.5", tags, "release+v"), "0.7.5")
+
+    def test_a_blank_prefix_means_the_default_as_in_the_release_tool(self):
+        for prefix, expected in [("", "v"), (" ", "v"), ("v", "v"), ("sdk-v", "sdk-v")]:
+            with self.subTest(prefix=prefix), tempfile.TemporaryDirectory() as directory:
+                (Path(directory) / "Cargo.toml").write_text('[package]\nversion = "0.7.5"\n', encoding="utf-8")
+                arguments = ["", "--repo", directory, "--repository", "acme/demo", "--tag-prefix", prefix]
+                # GitHub lists only the tags that start with the prefix asked for.
+                tags = {name for name in ("v0.7.4", "sdk-v0.7.4", "1.0.0") if name.startswith(expected)}
+                with (
+                    mock.patch.object(PENDING.sys, "argv", arguments),
+                    mock.patch.object(PENDING, "release_tags", return_value=tags) as listed,
+                    contextlib.redirect_stdout(io.StringIO()) as output,
+                ):
+                    self.assertEqual(PENDING.main(), 0)
+                listed.assert_called_once_with("acme/demo", expected)
+                self.assertEqual(output.getvalue(), "0.7.5\n")
 
     def test_the_manifest_is_read_as_the_release_tool_reads_it(self):
         for text, expected in [

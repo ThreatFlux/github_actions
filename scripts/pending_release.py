@@ -101,12 +101,14 @@ def main() -> int:
     version = manifest_version(arguments.repo)
     if version is None:
         return 0
+    # The release tool takes a blank input as not given and uses its default.
+    prefix = arguments.tag_prefix if arguments.tag_prefix.strip() else parser.get_default("tag_prefix")
     try:
-        tags = release_tags(arguments.repository, arguments.tag_prefix)
+        tags = release_tags(arguments.repository, prefix)
     except PendingError as error:
         print(error, file=sys.stderr)
         return 1
-    if found := pending(version, tags, arguments.tag_prefix):
+    if found := pending(version, tags, prefix):
         print(found)
     return 0
 
