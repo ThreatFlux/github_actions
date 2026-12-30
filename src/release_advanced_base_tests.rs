@@ -181,6 +181,7 @@ fn a_merge_during_the_run_does_not_stop_the_tag() {
     let first = mock_head_ref(&mut server, "validatedsha", 1);
     let second = mock_head_ref(&mut server, "advancedsha", 1);
     let relation = mock_relation(&mut server, "ahead", 1);
+    let _manifest = mock_manifest(&mut server, "0.2.3");
     let range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE);
     let _lookup = mock_tag_lookup(&mut server, "v0.2.3", 404, NOT_FOUND);
     let tagging = mock_tagging(&mut server);
@@ -192,6 +193,29 @@ fn a_merge_during_the_run_does_not_stop_the_tag() {
     assert_all(&range);
     assert_all(&tagging);
     assert_all(&[first, second, relation]);
+}
+
+/// The same timing with a checkout of another commit: the head still matches
+/// at first, so the version must be checked before the branch moves.
+#[test]
+fn a_merge_during_the_run_cannot_let_another_checkout_choose_the_version() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let first = mock_head_ref(&mut server, "validatedsha", 1);
+    let _second = mock_head_ref(&mut server, "advancedsha", 1);
+    let _relation = mock_relation(&mut server, "ahead", 1);
+    let manifest = mock_manifest(&mut server, "0.2.2");
+    let _range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE);
+    let _lookup = mock_tag_lookup(&mut server, "v0.2.3", 404, NOT_FOUND);
+    let no_writes = mock_no_writes(&mut server);
+
+    let error = run(&server, &create_pr_options(temp_dir.path()))
+        .expect_err("the manifest must match the validated commit");
+
+    assert!(error.to_string().contains("Cargo.toml"), "{error:#}");
+    assert_all(&manifest);
+    assert_all(&no_writes);
+    first.assert();
 }
 
 /// Without a merged version there is nothing an older commit may release: a
@@ -279,6 +303,7 @@ fn a_proposal_still_stops_when_the_branch_moves_during_the_run() {
     let _first = mock_head_ref(&mut server, "validatedsha", 1);
     let _second = mock_head_ref(&mut server, "advancedsha", 1);
     let no_relation = mock_relation(&mut server, "ahead", 0);
+    let _manifest = mock_manifest(&mut server, "0.2.3");
     let _range = mock_range(&mut server, super::TAGS_V023, "v0.2.3", FEAT_AND_FIX);
     let _lookup = mock_tag_lookup(&mut server, "v0.3.0", 404, NOT_FOUND);
     let _branch = super::mock_missing_release_branch(&mut server);

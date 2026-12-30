@@ -761,8 +761,11 @@ impl ReleasePublisher {
         let repo = &options.repo;
         let (branch, head_sha, base_advanced) =
             self.analysis_source(options, expected_head, analysis_sha)?;
+        // The branch can move on at any time until the tag is written, so bind
+        // the version to the commit whenever this run may still tag it then.
+        let immutable = analysis_sha.is_some() || self.tags_behind_head(options);
         let (preview_sources, current_version) =
-            self.analysis_manifest(options, &head_sha, analysis_sha.is_some() || base_advanced)?;
+            self.analysis_manifest(options, &head_sha, immutable)?;
         let current = Version::parse(&current_version).with_context(|| {
             format!("invalid current version '{current_version}' in Cargo.toml")
         })?;
@@ -841,8 +844,8 @@ impl ReleasePublisher {
     }
 
     /// Authenticate and parse the same root-manifest snapshot for previews and
-    /// for a commit the branch has moved past. The version decides the tag
-    /// there, so a checkout of any other commit must not supply it.
+    /// for a run that may tag a commit the branch has moved past. The version
+    /// decides the tag there, so a checkout of another commit must not supply it.
     fn analysis_manifest(
         &self,
         options: &ReleaseOptions,
