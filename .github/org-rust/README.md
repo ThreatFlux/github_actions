@@ -7,7 +7,8 @@ architectures, and exact maintained-field adapters for 21 public Rust repositori
 Every repository outside this public allowlist is denied by default. Repository
 names, IDs and metadata discovered outside that allowlist are never published.
 
-The initial target is Rust 1.100.0. Writes start disabled. The Rust CLI, Docker
+The initial target was Rust 1.100.0. Writes started disabled and were enabled on
+2026-12-29. The Rust CLI, Docker
 action, release engine and consumer publisher pins are unchanged by this control
 plane. Other tool families require separate reviewed adapters.
 

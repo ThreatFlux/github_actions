@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "organization": "ThreatFlux",
-  "writes_enabled": false,
+  "writes_enabled": true,
   "app": {
     "id": 5205173,
     "slug": "threatflux-automation",
