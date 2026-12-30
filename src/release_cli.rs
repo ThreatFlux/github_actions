@@ -307,12 +307,10 @@ fn print_released(report: &ReleaseReport, notes_file: &Path, draft_release: bool
     if let Some(major_alias) = &report.major_alias {
         println!("- moved major alias tag {major_alias}");
     }
-    if let Some(major_alias) = &report.major_alias_stuck {
+    if let Some(warning) = &report.major_alias_warning {
         // GitHub shows a line that starts like this as a warning on the run.
-        println!(
-            "::warning::The major alias tag {major_alias} was not moved: it is not on a commit \
-             before this release. Move it by hand if it should follow this release."
-        );
+        let warning = warning.split_whitespace().collect::<Vec<_>>().join(" ");
+        println!("::warning::{warning}. Move it by hand if it should follow this release.");
     }
     if let Some(release_url) = &report.release_url {
         println!("- release {release_url}");
@@ -490,7 +488,7 @@ mod tests {
             bump: None,
             tag: Some(format!("v{next}")),
             major_alias: None,
-            major_alias_stuck: None,
+            major_alias_warning: None,
             commit_sha: None,
             release_url: None,
             pull_request_number: None,

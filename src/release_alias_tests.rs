@@ -10,6 +10,8 @@ use crate::{ReleaseOutcome, ReleaseReport};
 
 const ALIAS_REF: &str = r#"{"ref":"refs/tags/v0","object":{"sha":"oldaliassha"}}"#;
 const NOT_FOUND: &str = r#"{"message":"Not Found"}"#;
+const NOT_MOVED: &str =
+    "major alias tag v0 was not moved: it is not on a commit before this release";
 const NOT_FAST_FORWARD: &str = r#"{"message":"Update is not a fast forward"}"#;
 
 /// Where `v0` stands relative to the release commit: "behind" is older.
@@ -77,7 +79,7 @@ fn an_alias_on_a_separate_history_is_left_alone_and_reported() {
     let report = release_with_alias(&mut server);
 
     assert_eq!(report.major_alias, None);
-    assert_eq!(report.major_alias_stuck.as_deref(), Some("v0"));
+    assert_eq!(report.major_alias_warning.as_deref(), Some(NOT_MOVED));
     for mock in [first, second, refused, no_force] {
         mock.assert();
     }
@@ -95,36 +97,36 @@ fn an_alias_on_an_unrelated_history_is_left_alone_and_reported() {
         .create();
     let refused = mock_alias_update(&mut server, false, 422, 1);
 
-    assert_eq!(release_with_alias(&mut server).major_alias_stuck.as_deref(), Some("v0"));
+    assert_eq!(release_with_alias(&mut server).major_alias_warning.as_deref(), Some(NOT_MOVED));
 
     relation.assert();
     refused.assert();
 }
 
-/// A failure around the alias must not cost the release itself.
+/// The release is out by then, and its outputs start what comes after it.
 #[test]
-fn the_release_is_published_before_the_alias_can_fail() {
-    let temp_dir = write_fixture_repo();
+fn an_alias_error_is_a_warning_on_a_reported_release() {
     let mut server = Server::new();
-    let _analysis = mock_analysis(&mut server, 2, FEAT_AND_FIX);
-    let _build = mock_build_chain(&mut server);
-    let finalize = mock_finalize_chain(&mut server, "v0.3.0");
-    let _alias = mock_tag_lookup(&mut server, "v0", 200, ALIAS_REF);
     let missing = server
         .mock("GET", "/repos/acme/demo/compare/newcommitsha...refs%2Ftags%2Fv0?per_page=1")
         .with_status(404)
         .with_body(NOT_FOUND)
         .create();
-    let mut release_options = options(temp_dir.path());
-    release_options.update_major_alias = true;
+    let no_update = server
+        .mock("PATCH", "/repos/acme/demo/git/refs/tags/v0")
+        .match_body(Matcher::Any)
+        .expect(0)
+        .create();
 
-    let error = publisher(&server).release(&release_options).expect_err("a missing commit");
+    let report = release_with_alias(&mut server);
 
-    assert!(error.to_string().contains("resource not found"), "{error:#}");
+    let warning = report.major_alias_warning.expect("a warning");
+    assert!(warning.contains("resource not found"), "{warning}");
+    assert_eq!(report.major_alias, None);
+    assert_eq!(report.tag.as_deref(), Some("v0.3.0"));
+    assert!(report.release_url.is_some());
     missing.assert();
-    for mock in finalize {
-        mock.assert();
-    }
+    no_update.assert();
 }
 
 /// Another run creates the alias on a later commit after this one saw none.
@@ -143,7 +145,7 @@ fn an_alias_created_during_the_release_stays() {
 
     let report = release_with_alias(&mut server);
 
-    assert_eq!((report.major_alias, report.major_alias_stuck), (None, None));
+    assert_eq!((report.major_alias, report.major_alias_warning), (None, None));
     for mock in [missing, relation, taken] {
         mock.assert();
     }
@@ -160,7 +162,7 @@ fn an_alias_that_moves_on_during_the_update_stays() {
 
     let report = release_with_alias(&mut server);
 
-    assert_eq!((report.major_alias, report.major_alias_stuck), (None, None));
+    assert_eq!((report.major_alias, report.major_alias_warning), (None, None));
 
     for mock in [before, after, refused, no_force] {
         mock.assert();

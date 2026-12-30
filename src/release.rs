@@ -135,9 +135,9 @@ pub struct ReleaseReport {
     pub tag: Option<String>,
     /// The major alias tag this run moved.
     pub major_alias: Option<String>,
-    /// The major alias tag this run left in place although it does not hold
-    /// this release or a later one, because it could not move forward.
-    pub major_alias_stuck: Option<String>,
+    /// Why the major alias tag does not hold this release or a later one,
+    /// when the run could not move it.
+    pub major_alias_warning: Option<String>,
     pub commit_sha: Option<String>,
     pub release_url: Option<String>,
     pub pull_request_number: Option<u64>,
@@ -1255,15 +1255,23 @@ impl ReleasePublisher {
         };
         report.release_url = Some(release.url);
 
-        // Last, because a run that fails here has at least published: the next
-        // run skips a version that has its tag.
+        // The release is out, and a rerun skips a version that has its tag. So
+        // an alias problem is a warning, and the run still reports the release.
         if options.update_major_alias {
             let alias = format!("{}{}", options.tag_prefix, prepared.next_version.major);
-            match self.move_alias_forward(owner, repo, &alias, commit_sha)? {
-                AliasUpdate::Moved => report.major_alias = Some(alias),
-                AliasUpdate::AlreadyThere => {}
-                AliasUpdate::Stuck => report.major_alias_stuck = Some(alias),
-            }
+            let problem = match self.move_alias_forward(owner, repo, &alias, commit_sha) {
+                Ok(AliasUpdate::Moved) => {
+                    report.major_alias = Some(alias.clone());
+                    None
+                }
+                Ok(AliasUpdate::AlreadyThere) => None,
+                Ok(AliasUpdate::Stuck) => {
+                    Some(String::from("it is not on a commit before this release"))
+                }
+                Err(error) => Some(format!("{error:#}")),
+            };
+            report.major_alias_warning =
+                problem.map(|problem| format!("major alias tag {alias} was not moved: {problem}"));
         }
         report.outcome = ReleaseOutcome::Released;
         Ok(())
@@ -1351,7 +1359,7 @@ fn initial_report(analysis: &Analysis, bump: Option<BumpLevel>) -> ReleaseReport
         bump,
         tag: None,
         major_alias: None,
-        major_alias_stuck: None,
+        major_alias_warning: None,
         commit_sha: None,
         release_url: None,
         pull_request_number: None,

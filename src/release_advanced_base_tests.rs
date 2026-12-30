@@ -228,7 +228,7 @@ fn a_merge_released_during_the_run_stays_ahead() {
 
         assert_eq!(report.outcome, ReleaseOutcome::Released, "{last_read}");
         assert_eq!(report.tag.as_deref(), Some("v0.2.3"));
-        assert_eq!((report.major_alias, report.major_alias_stuck), (None, None));
+        assert_eq!((report.major_alias, report.major_alias_warning), (None, None));
         assert_all(&tagging);
         assert_all(&[first, second, alias_ahead]);
     }
