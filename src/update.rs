@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::{
     github::GitHubClient,
@@ -191,7 +191,8 @@ fn write_or_restore(
         let Err(error) = write(&update.file, update.updated_content.as_bytes()) else {
             continue;
         };
-        let mut message = format!("failed to write '{}'", update.file.display());
+        let mut message = format!("failed to write '{}': {error}", update.file.display());
+        let failure = message.len();
         // The write that failed can have emptied its file or written a part of it.
         for (written, original) in file_updates[..=index].iter().zip(&originals) {
             if fs::read(&written.file).is_ok_and(|current| &current == original) {
@@ -202,7 +203,10 @@ fn write_or_restore(
                 write!(message, "; '{file}' could not be put back and can be incomplete: {error}")?;
             }
         }
-        return Err(error).context(message);
+        if message.len() == failure {
+            message += "; every file is as it was before";
+        }
+        bail!(message);
     }
 
     Ok(())
@@ -373,6 +377,7 @@ mod tests {
             let message = format!("{error:#}");
             assert!(message.contains("ci.yml") && message.contains("no space left"), "{message}");
             assert_eq!(message.contains("can be incomplete"), !is_repaired, "{message}");
+            assert_eq!(message.contains("as it was before"), is_repaired, "{message}");
             let contents = files.each_ref().map(|file| fs::read_to_string(file).expect("read"));
             assert_eq!(contents, ["old", second, "old"]);
         }
