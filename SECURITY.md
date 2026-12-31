@@ -9,10 +9,11 @@ Security fixes go into the latest release. A workflow pinned to a full commit ha
 The moving `v0` tag normally moves to each new release. It only moves forward, and a release can succeed without moving it. If you use `v0` and rely on a fix, check which commit it resolves to:
 
 ```bash
-git ls-remote https://github.com/ThreatFlux/github_actions 'refs/tags/v0' 'refs/tags/vX.Y.Z*'
+git ls-remote https://github.com/ThreatFlux/github_actions 'refs/tags/v0' 'refs/tags/vX.Y.Z' 'refs/tags/vX.Y.Z^{}'
 ```
 
-- Use the version that contains the fix for `vX.Y.Z`. The line that ends in `^{}` shows its commit.
+- Use the version that contains the fix for `vX.Y.Z` in both places.
+- The commit of that version is on the line that ends in `^{}`. If there is no such line, the tag is lightweight and its commit is on the `refs/tags/vX.Y.Z` line.
 - If `v0` shows the same commit, your workflow gets the fix.
 - If it shows another commit, pin the full commit of the fixed version or a later one.
 
