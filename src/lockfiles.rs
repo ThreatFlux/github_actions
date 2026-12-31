@@ -241,7 +241,7 @@ fn temporary_resolver_directory(parent: Option<&Path>) -> Result<tempfile::TempD
 /// A path as Cargo prints it. On Windows, a canonical path starts with `\\?\`, which
 /// Cargo leaves out.
 fn as_printed(path: &str) -> &str {
-    path.strip_prefix(r"\\?\").unwrap_or(path)
+    path.strip_prefix("\\\\?\\").unwrap_or(path)
 }
 
 fn cargo_runs(directory: &Path) -> bool {
