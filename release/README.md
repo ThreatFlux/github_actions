@@ -328,8 +328,11 @@ The action pushes the release commit directly to the base branch
 (fast-forward only). On a protected branch, add a bypass for the identity the
 token represents — for rulesets, add the GitHub Actions app (or your GitHub
 App) to the bypass list, or set `create-pr: true` to
-[release through a pull request](#automated-release-pull-requests). That only
-opens the pull request; the merged version still has to be tagged. The reusable
+[release through a pull request](#automated-release-pull-requests). With the
+default `GITHUB_TOKEN`, that needs **Allow GitHub Actions to create and approve
+pull requests** turned on in the repository's Actions settings; a GitHub App
+token or PAT with write access to pull requests does not. The option only opens
+the pull request; the merged version still has to be tagged. The reusable
 workflow does that on its run for the merged commit. The raw action example in
 Quick Start skips `chore: release` commits, so with it you need another job that
 tags the merged version.

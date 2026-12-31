@@ -88,8 +88,9 @@ readback. It creates no commits, refs, tags or PRs. A failed mint remains a bloc
    repositories.
 2. Review the plan in the `org-rust-plan` artifact. A repository is a no-op
    only when its compiler version and every maintained image digest match the
-   target. After an image rebuild, a repository with the current compiler still
-   shows as a change.
+   target. After an image rebuild, a repository with the current compiler shows
+   as a change only if one of its maintained image references needs the new
+   digest.
 3. Dispatch Rust Rollout on `main` with `dry_run: false` and `repositories` set to a
    representative library and SDK. Review their diffs and full hosted results.
 4. Dispatch it again for the remaining repositories, or with `repositories` empty
