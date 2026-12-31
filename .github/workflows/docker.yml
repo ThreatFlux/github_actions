@@ -114,8 +114,8 @@ jobs:
           fi
           echo "version=${TOOLCHAIN_VERSION}" >> "$GITHUB_OUTPUT"
 
-      # Docker Hub publishing is opt-in (docs/FAQ.md, "How do I publish to
-      # Docker Hub?"). It needs the repository or organization variable
+      # Docker Hub publishing is opt-in (docs/RELEASING.md, "Docker Hub
+      # publishing"). It needs the repository or organization variable
       # RUST_TEMPLATE_PUBLISH_DOCKERHUB set to exactly `true` plus the
       # DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets. While the variable is
       # unset or anything else, this step is skipped, so no step that runs
