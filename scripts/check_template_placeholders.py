@@ -20,10 +20,6 @@ SKIP_DIRS = {
 }
 
 SKIP_FILES = {
-    "README_TEMPLATE.md",
-    "docs/TEMPLATE_BOOTSTRAP_CHECKLIST.md",
-    "docs/FAQ.md",
-    "docs/README_STANDARDS.md",
     "scripts/check_template_placeholders.py",
 }
 

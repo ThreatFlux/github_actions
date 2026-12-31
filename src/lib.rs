@@ -1,8 +1,14 @@
 //! GitHub Actions maintenance primitives.
 //!
-//! The first shipped capability is secure action pinning: resolve floating
-//! `uses:` references to immutable commit SHAs while keeping the original ref in
-//! an inline comment.
+//! This is the library behind the `github-actions-maintainer` command:
+//!
+//! - [`WorkflowPinner`] resolves floating `uses:` references to immutable commit
+//!   SHAs and keeps the original ref in an inline comment.
+//! - [`WorkflowUpdater`], [`CargoUpdater`] and [`VersionPinUpdater`] report and
+//!   apply newer action, cargo and declared versions.
+//! - [`RemoteUpdatePublisher`] publishes those updates as a pull request.
+//! - [`PolicyScanner`] reports workflow policy findings.
+//! - [`ReleasePublisher`] cuts releases from conventional commits.
 
 pub mod apt;
 pub mod cargo;

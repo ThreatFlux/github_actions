@@ -7,32 +7,32 @@ architectures, and exact maintained-field adapters for 21 public Rust repositori
 Every repository outside this public allowlist is denied by default. Repository
 names, IDs and metadata discovered outside that allowlist are never published.
 
-The initial target was Rust 1.100.0. Writes started disabled and were enabled on
-2026-12-29. The Rust CLI, Docker
-action, release engine and consumer publisher pins are unchanged by this control
-plane. Other tool families require separate reviewed adapters.
+It changes only Rust compiler and image references in the maintained files. It does
+not touch documentation, other tool versions, or the publisher pins in the
+repositories.
 
 ## Discovery and rollout
 
-[Policy Discovery](../workflows/org-rust-policy.yml) reads the official stable
+[Policy Discovery](../workflows/org-rust-policy.yml) runs daily at 08:23 UTC. It reads the official stable
 channel and its SHA256 sidecar, confirms the stable GitHub release, and resolves
 each official image index, both architecture manifests and their configuration
 digests. Missing images, different compiler metadata, wrong architectures and
 digest/size mismatches stop the proposal. A same-compiler official image rebuild
 may propose new image digests when the compiler metadata stays exactly unchanged.
-A reviewed policy PR must merge before target repository updates are possible.
-While `writes_enabled` is false, a run that finds a newer compiler or image opens
-no PR. It shows a warning with both versions and keeps the proposed policy in the
-`org-rust-discovery` artifact, so a maintainer can open the policy PR.
-After activation, scheduled discovery may open that central policy PR. Its merge
-starts a read-only rollout plan; operators explicitly dispatch the pilot subset
-and, after reviewing its hosted results, the remaining targets.
+When it finds a newer compiler or image and `writes_enabled` is true, the scheduled
+run opens a PR that updates the policy. That PR must merge before any target
+repository can be updated. Its merge starts a read-only rollout plan; operators
+explicitly dispatch a pilot subset and, after reviewing its hosted results, the
+remaining targets.
+While `writes_enabled` is false, the run opens no PR. It shows a warning with both
+versions and keeps the proposed policy in the `org-rust-discovery` artifact, so a
+maintainer can open the policy PR.
 
 [Rust Rollout](../workflows/org-rust-rollout.yml) emits a read-only plan containing
 actual repository IDs, current default-branch commits/trees, selected old/new blob
 identities and precise proposed bytes. It accepts `organization` (currently only
 `ThreatFlux`), an optional comma-separated subset of public allowlist repository
-names, and `dry_run` (default true). The plan job uses only the read-only
+names, and `dry_run` (default true). It also plans every Monday at 09:41 UTC. The plan job uses only the read-only
 `GITHUB_TOKEN`; it never mints the App key or checks out or executes target code.
 The source plan's `complete` field describes verified repository inputs and
 proposed bytes. Its separate `installed_capability.status` stays `UNVERIFIED`:
@@ -41,8 +41,8 @@ read-only planning does not query private App metadata or claim permission grant
 Each declared adapter binds one value span to its exact literal context and
 workflow field/job scope. Only those spans change. Compiler and image references
 are updated together; a FROM tag and its index digest form one image span.
-Accepted previous states let the same adapters process 1.100 to 1.101 to 1.102
-and recognize repeated runs. Cargo `rust-version`, MSRV, beta/nightly, vendor,
+Accepted previous states (`accepted_states`) let the same adapters move a repository
+that is several versions behind and recognize repeated runs. Cargo `rust-version`, MSRV, beta/nightly, vendor,
 legacy, fuzz and historical fixture inputs are preserved. A missing/ambiguous
 context, changed file mode or unrecognized newer selector stops the rollout
 instead of guessing. Layout changes require a reviewed adapter change.
@@ -54,7 +54,7 @@ whole comment lines, so a selector stays bound to the key above it when a note
 between them changes. `@@OPTIONAL_NIGHTLY_BRANCH@@` accepts a dated nightly in a
 matrix selector, or none, while the rest of the expression must match.
 
-## Credentials and activation
+## Credentials
 
 Credentialed execution runs only from reviewed, exact-current `main`. The existing
 `TF_AUTOMATION_APP_ID` variable and `TF_AUTOMATION_APP_PRIVATE_KEY` secret mint
@@ -73,33 +73,30 @@ explicit permission request, together with provider/scope readback, is the
 installed-capability evidence; a profile alone cannot grant that evidence.
 Policy-discovery PRs request no workflow permission and are scoped only here.
 
-The owner-verified App profile at initial deployment did not grant Workflows write.
-Actual compiler updates
-that modify workflow selectors are therefore blocked until a maintainer grants
-that repository permission and approves it for the installation. This program
-never changes App permissions, organization settings or token scopes itself.
-The profile alone does not prove installation approval. After an approved grant,
-dispatch Rust Rollout on `main` with a representative public subset and
+Compiler updates change workflow files, so the App needs the Workflows write
+repository permission, approved for the installation. Without it they are blocked.
+This program never changes App permissions, organization settings or token scopes
+itself. To check the grant, dispatch Rust Rollout on `main` with a representative public subset and
 `probe_workflows_permission: true`. The separate probe must successfully mint a
 token explicitly requesting Workflows write and complete the provider/scope/source
 readback. It creates no commits, refs, tags or PRs. A failed mint remains a blocker.
 
-Activation follows these steps:
+## Rolling out a new compiler
 
-1. Merge this control plane after its exact-head hosted checks and source review.
-2. Run the main read-only plan. Initial current Rust 1.100.0 targets should be
-   genuine no-ops once their independently reviewed upgrades are accepted.
-3. Review that source-bound plan, then enable `writes_enabled` in a normal policy
-   PR. Rust Rollout's policy pushes and scheduled runs remain read-only. Only an
-   explicit main dispatch with `dry_run: false` invokes the scoped write path.
-4. Prove repeated current-target write-mode no-ops with zero mutations. Do not
-   create empty/canary PRs or bump a compiler merely to demonstrate the writer.
-5. Verify the installed Workflows capability as above before claiming future
-   changed-compiler fanout is fully operational. Start changed rollouts with a
-   representative library and SDK by supplying `repositories`, review their
-   diffs/full hosted results, then explicitly dispatch the remaining subset or
-   the full allowlist. Merging a changed target policy does not fan out PRs
-   before this pilot review.
+1. Review and merge the policy PR that discovery opened. The merge starts a
+   read-only plan; policy pushes and scheduled runs never write to other
+   repositories.
+2. Review the plan in the `org-rust-plan` artifact. A repository that already has
+   the target compiler is a no-op.
+3. Dispatch Rust Rollout on `main` with `dry_run: false` and `repositories` set to a
+   representative library and SDK. Review their diffs and full hosted results.
+4. Dispatch it again for the remaining repositories, or with `repositories` empty
+   for the whole allowlist. A repeated run changes nothing where an unchanged proposal is
+   already open or merged.
+5. Update version numbers in the repositories' documentation by hand, where any are
+   left.
+
+Set `writes_enabled` to false in a policy PR to stop both workflows from writing.
 
 ## Branch ownership, signing and recovery
 
@@ -121,8 +118,9 @@ recover it through normal policy; the updater does not force-reset or delete it.
 
 Both target PR checks and post-merge release/no-release behavior stay owned by
 each repository. A generated PR is a proposal, not evidence of successful CI or
-publication. The configured workflows retain actual source-bound JSON reports;
-the control-plane regression suite runs on GitHub, not as a local publishing gate.
+publication. The workflows retain source-bound JSON reports as artifacts. Run the
+regression suite with
+`python3 -m unittest discover -s .github/org-rust/tests -p 'test_*.py'`.
 
 Primary boundaries: [GitHub App permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps),
 [official Docker CDN allowlist](https://docs.docker.com/desktop/enterprise/allow-list/).

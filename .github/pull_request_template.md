@@ -12,4 +12,4 @@
 
 - [ ] Docs updated if needed
 - [ ] Security impact considered
-- [ ] Template bootstrap docs updated if setup changed
+- [ ] Existing action and workflow callers keep working

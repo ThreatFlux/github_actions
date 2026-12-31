@@ -117,25 +117,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated Docker and CI toolchains to Rust 1.97.1
 - Updated pinned GitHub Actions and security tooling
 
-## [0.5.0] - 2025-03-24
-
-### Added
-
-- Initial public template release
-- GitHub Actions workflows: ci.yml, security.yml, release.yml, auto-release.yml, docker.yml
-- Makefile with full build, test, lint, security, and release targets
-- Dockerfile with multi-stage build, Trivy scan, Cosign signing
-- Template placeholder validation via `make template-check`
-- Repository governance files: CODEOWNERS, issue templates, PR template
-- CONTRIBUTING.md, SECURITY.md, CODE_OF_CONDUCT.md
-- README_TEMPLATE.md starter for generated projects
-- Bootstrap checklist and README standards documentation
-- Rust 2024 edition default with 1.96.0 MSRV baseline
-
 [Unreleased]: https://github.com/ThreatFlux/github_actions/compare/v0.4.2...HEAD
 [0.4.2]: https://github.com/ThreatFlux/github_actions/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/ThreatFlux/github_actions/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ThreatFlux/github_actions/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ThreatFlux/github_actions/compare/v0.2.2...v0.3.0
 [0.2.3]: https://github.com/ThreatFlux/github_actions/compare/v0.2.2...v0.3.0
-[0.5.0]: https://github.com/ThreatFlux/rust-cicd-template/releases/tag/v0.5.0

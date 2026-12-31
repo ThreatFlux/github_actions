@@ -19,7 +19,7 @@ That keeps the original intent visible while making the executed dependency immu
 
 ## Module Layout
 
-- `src/github.rs`: blocking GitHub API client used to resolve refs, discover latest releases, retry through rate limits, and perform remote repository mutations (branches, tags, commits, releases)
+- `src/github.rs`, `src/github_source.rs`: blocking GitHub API client used to resolve refs, discover latest releases, retry through rate limits, and perform remote repository mutations (branches, tags, commits, releases)
 - `src/workflow.rs`: workflow discovery, `uses:` scanning, and line-oriented rewrites
 - `src/model.rs`: shared domain types for scanned actions, script findings, policy findings, and rewrite reports
 - `src/pinning.rs`: orchestration layer for conservative pinning of the existing ref
@@ -27,14 +27,23 @@ That keeps the original intent visible while making the executed dependency immu
 - `src/update.rs`: version-aware update and status orchestration
 - `src/cargo.rs`: Cargo manifest scanning and registry-backed dependency updates
 - `src/crates_io.rs`: blocking crates.io API client with retry handling
-- `src/version_pins.rs`, `src/version_pins_cli.rs`: declared version pins: configuration, lookup, comparison and rewrites
+- `src/version_pins.rs`, `src/version_pin_config.rs`, `src/version_pins_cli.rs`: declared version pins: configuration, lookup, comparison and rewrites
 - `src/apt.rs`: read-only apt package index lookup
 - `src/conventional.rs`: conventional-commit classification and semver bump computation
-- `src/versioning.rs`: release version rewriting across workspace manifests and `Cargo.lock`
+- `src/versioning.rs`, `src/versioning_nested.rs`: release version rewriting across workspace manifests, `Cargo.lock`, and separately locked consumers such as `fuzz/`
+- `src/release_cli.rs`: arguments and outputs of the `release` command
 - `src/release.rs`: release orchestration — commit range analysis, race-guarded commit/tag/release publishing, and notes generation
 - `src/remote.rs`: remote branch, commit, and pull request publishing for update mode
 - `src/input_env.rs`: normalizes the container action's `INPUT_<NAME>` variables and empty flag values before clap parses the command line
 - `src/main.rs`: Clap-based CLI entrypoint
+
+The Python and shell files in `scripts/` belong to the workflows, not to the CLI. Their unit tests are the `test_*.py` files next to them (`make script-tests`).
+
+## Container Image
+
+The CLI works through HTTP APIs and needs no native libraries. The only program it runs is `cargo`, to refresh lockfiles after it applies cargo updates to a local checkout, which the image does not support. The root `Dockerfile` therefore builds a fully static musl binary and ships only it, a static `tini`, CA certificates and account data on `distroless/static`. That keeps glibc, the GCC runtime and zlib, and their advisories, out of the image. The build links Alpine's maintained `libc.a` instead of the older copy bundled with Rust, and fails if the result has a dynamic dependency. `docker.yml` fails on a Trivy finding of any severity, fixed or not.
+
+The image runs as uid 65532. `runtime/Dockerfile` and `release/Dockerfile` pin a published image by digest and switch to root, because GitHub mounts the workspace and the command files with the runner's ownership.
 
 ## Intentional Boundaries
 

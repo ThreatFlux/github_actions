@@ -1,18 +1,29 @@
 # GitHub Actions Maintainer
 
-[![CI](https://github.com/ThreatFlux/github-actions-maintainer/actions/workflows/ci.yml/badge.svg)](https://github.com/ThreatFlux/github_actions/actions/workflows/ci.yml)
-[![Security](https://github.com/ThreatFlux/github-actions-maintainer/actions/workflows/security.yml/badge.svg)](https://github.com/ThreatFlux/github_actions/actions/workflows/security.yml)
+[![CI](https://github.com/ThreatFlux/github_actions/actions/workflows/ci.yml/badge.svg)](https://github.com/ThreatFlux/github_actions/actions/workflows/ci.yml)
+[![Security](https://github.com/ThreatFlux/github_actions/actions/workflows/security.yml/badge.svg)](https://github.com/ThreatFlux/github_actions/actions/workflows/security.yml)
+[![Crates.io](https://img.shields.io/crates/v/github-actions-maintainer.svg)](https://crates.io/crates/github-actions-maintainer)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.101.0-orange.svg)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/rust-1.97.1%2B-orange.svg)](https://www.rust-lang.org)
 
-General-purpose dependency maintenance in Rust, built from the ThreatFlux Rust CI/CD template. The shipped capabilities cover secure GitHub Action pinning plus latest-version reporting and updates for both GitHub Actions and cargo packages.
+A Rust CLI and a container action that keep GitHub Actions and cargo dependencies current. It pins action refs to commit SHAs, reports and updates action and cargo versions, scans workflows against a baseline policy, and cuts releases from conventional commits. This repository also holds the reusable release workflows that ThreatFlux repositories call.
 
-Development and stable CI use Rust 1.101.0; the minimum supported compiler remains
-1.97.1. See [the modernization evidence](docs/MODERNIZATION.md) for dependency,
-workflow and compatibility validation.
+## Table of Contents
 
-The Docker builder uses the official Rust 1.101.0 image pinned by digest. It
-installs and verifies 1.101.0 before building the project.
+- [What It Does](#what-it-does)
+- [Installation](#installation)
+- [Current Features](#current-features)
+- [CLI](#cli)
+- [Token Permissions](#token-permissions)
+- [Rate Limits](#rate-limits)
+- [GitHub Action Usage](#github-action-usage)
+- [Release flow](#release-flow)
+- [Reusable Auto Release Workflow](#reusable-auto-release-workflow)
+- [Reusable Crate Chain Workflow](#reusable-crate-chain-workflow)
+- [Migrating to the Unified Action](#migrating-to-the-unified-action)
+- [Development](#development)
+- [Security](#security)
+- [License](#license)
 
 ## What It Does
 
@@ -29,6 +40,15 @@ and rewrites them to immutable commit SHAs while keeping the original ref as a c
 ```
 
 That preserves operator intent while eliminating runtime drift from moving tags and branches.
+
+## Installation
+
+```bash
+cargo install github-actions-maintainer --locked
+github-actions-maintainer pin --dry-run
+```
+
+Prebuilt archives are attached to each [GitHub release](https://github.com/ThreatFlux/github_actions/releases), and the same CLI ships as a container image, `ghcr.io/threatflux/github_actions`. In a workflow, use the [action](#github-action-usage) instead.
 
 ## Current Features
 
@@ -49,6 +69,8 @@ That preserves operator intent while eliminating runtime drift from moving tags 
 
 ## CLI
 
+The examples run the tool from a checkout of this repository. With an installed binary, replace `cargo run --` with `github-actions-maintainer`.
+
 ```bash
 cargo run -- pin --dry-run
 cargo run -- update --dry-run
@@ -62,7 +84,7 @@ cargo run -- policy --fail-on-findings
 cargo run -- pin --repo /path/to/repo --workflows-path .github/workflows
 ```
 
-Options:
+Options for `pin`, `update`, `status` and `policy` (`github-actions-maintainer <command> --help` lists them all):
 
 - `--repo`: repository root to scan, defaults to `.`
 - `--workflows-path`: relative workflow directory, defaults to `.github/workflows`
@@ -79,6 +101,18 @@ Options:
 - `--labels`, `--title`, `--commit-message`, `--base-branch`, `--branch-name`: control remote PR creation
 - `--check-scripts` / `--check-policies`: enable or disable the `policy` script and policy scans, both enabled by default
 - `--fail-on-findings`: make `policy` exit non-zero when it finds script usage or policy violations
+
+Options for `release`, which also takes `--repo`, `--token`, `--owner`, `--repo-name`, `--base-branch`, `--commit-message` and `--dry-run`:
+
+- `--bump`: `auto` (default, from conventional commits), `major`, `minor` or `patch`
+- `--minimum-bump`: lowest bump to release with `--bump auto`; requires `--create-pr`
+- `--pre-v1-breaking-minor`: infer a minor bump for breaking changes before 1.0
+- `--tag-prefix`: prefix for release tags, defaults to `v`
+- `--tag-style`: `annotated` (default) or `lightweight`
+- `--update-major-alias`: also move the major alias tag, such as `v0`, forward
+- `--notes-file`: where release notes are written, defaults to `release_notes.md`
+- `--create-pr`: stage the release on a pull request instead of publishing directly
+- `--release-branch`: branch for that pull request, defaults to `automation/release`
 - `--extra-files`: comma-separated files to stage into the release commit alongside the version rewrites
 - `--phase`: `all` (default), `bump` to commit the version bump without tagging it, or `tag` to release the version the manifest already holds
 - `--draft-release`: leave a new release unpublished for separately verified native assets; defaults to `false`
@@ -102,6 +136,8 @@ Cargo update support currently manages registry-backed dependencies that declare
 - `regex = { version = "~1.10.0" }`
 
 The updater preserves the existing requirement operator where possible and skips unsupported forms such as multi-range requirements, `path` dependencies, `git` dependencies, and `workspace = true` references.
+
+Applying cargo updates to a checkout also runs `cargo update --workspace` for each `Cargo.lock`, so `cargo` must be on the `PATH`. The container action has no `cargo`: use `create-pr` or `dry-run` for cargo updates there. A pull request opened with `--create-pr` changes the manifests only, so refresh `Cargo.lock` on its branch before you merge it.
 
 Policy scanning reports:
 
@@ -213,7 +249,7 @@ cargo run -- update \
   --cargo \
   --create-pr \
   --owner ThreatFlux \
-  --repo-name githubWorkFlowChecker \
+  --repo-name github_actions \
   --token "$GITHUB_TOKEN"
 ```
 
@@ -276,7 +312,7 @@ Nested consumers are selected through actual in-repository path dependencies, in
 
 #### Splitting a release across two runs
 
-`--phase` exists for one problem: an artifact that has to be built *from* the released version cannot be referenced *by* that release, because the version-tagged artifact only exists once the tag does. A container action pinning its own runtime image is the canonical case — and releasing in one pass is why `v0.7.0` shipped a `0.6.2` binary.
+`--phase` exists for one problem: an artifact that has to be built *from* the released version cannot be referenced *by* that release, because the version-tagged artifact only exists once the tag does. A container action pinning its own runtime image is the canonical case — releasing in one pass would tag a tree that still pins the previous binary.
 
 Splitting the release breaks the cycle:
 
@@ -386,6 +422,7 @@ the other commands.
 | `release-pr-number` | Number of the created or updated release pull request. |
 | `release-pr-url` | URL of the created or updated release pull request. |
 | `release-branch` | Branch used for the release pull request. |
+| `analysis-sha` | Commit a dry run with the `analysis-sha` input analyzed. Empty otherwise. |
 
 ### `command: pin`
 
@@ -464,9 +501,8 @@ jobs:
 checkout, so the job itself needs no write permission — but the *token* does.
 Updating files under `.github/workflows/` requires the `workflow` scope, which
 the default `GITHUB_TOKEN` does not have; use a PAT or GitHub App token there.
-Without `create-pr`, `update` edits the checked-out files and you commit them.
-`create-pr` is one of the inputs affected by the
-[version skew note](#version-skew-during-upgrades) below.
+Without `create-pr`, `update` edits the checked-out workflow files and you commit
+them; cargo updates need `create-pr` here, because the image has no `cargo`.
 
 ### `command: release`
 
@@ -631,8 +667,7 @@ trigger. The `release-token` and `GITHUB_TOKEN` paths keep dispatching. With
 This repository releases itself, and it is a container action, so its runtime
 image has to be pinned to an image built from the release being cut. That is
 circular in a single pass — `docker.yml` derives version tags from the git tag,
-so `ghcr.io/threatflux/github_actions:0.7.2` cannot exist before `v0.7.2` does.
-`v0.7.0` shipped a `0.6.2` binary for exactly this reason.
+so `ghcr.io/threatflux/github_actions:X.Y.Z` cannot exist before `vX.Y.Z` does.
 
 `auto-release.yml` therefore releases in two phases:
 
@@ -864,6 +899,13 @@ version at or below one already tagged, and every later run would propose it
 again. Set `Cargo.toml` to the highest tag's version, or delete the tag if it
 was created by mistake, then re-run.
 
+## Reusable Crate Chain Workflow
+
+[`reusable-crate-chain.yml`](.github/workflows/reusable-crate-chain.yml) moves a
+repository to new versions of the ThreatFlux crates it uses once they are live on
+crates.io. [docs/CRATE_CHAIN.md](docs/CRATE_CHAIN.md) has its inputs, an example,
+and the update order it belongs to.
+
 ## Migrating to the Unified Action
 
 This repository used to ship two actions. It now ships one; `release/` is
@@ -875,36 +917,11 @@ deprecated.
 | `uses: ThreatFlux/github_actions@v0` (maintainer) | unchanged, but state `command:` explicitly — it defaults to `pin` |
 
 Every `release/` input keeps its name and default on the unified action, and
-all eight release outputs are unchanged, so migrating is the two-line edit
-above. Root-action users who were already passing inputs such as
-`workflows-path`, `all`, `labels`, or `title` should read the version-skew note
-below: those inputs now travel to the binary as environment variables and need
-runtime image 0.6.1 or newer to take effect.
+every `release/` output is unchanged, so migrating is the two-line edit above.
 
-### Version skew during upgrades
-
-Only the flags every published binary accepts are passed as container
-arguments (`command`, `repo`, `token`, `owner`, `repo-name`, `base-branch`,
-`dry-run`). Every other input reaches the binary through the `INPUT_<NAME>`
-environment variables GitHub sets for container actions. That keeps the action
-working while [`runtime/Dockerfile`](runtime/Dockerfile) still pins a pre-0.6.0
-image — but that older binary ignores `INPUT_*` variables entirely.
-
-Until the first post-merge release (0.6.0) publishes and Dependabot bumps the
-`/runtime` pin (yielding 0.6.1), these inputs silently fall back to their
-built-in defaults:
-
-- `pin`, `update`, `status`: `workflows-path`, `github-actions`, `cargo`,
-  `all`, `branch-name`, `labels`, `title`, `commit-message`, `create-pr`
-- `release`: `bump`, `tag-prefix`, `tag-style`, `update-major-alias`,
-  `notes-file`, `release-branch`, `commit-message`, `create-pr`
-
-Most notably, **`create-pr: "true"` on `release` performs a direct release
-instead of opening a release pull request** during that window, and
-`create-pr: "true"` on `update` rewrites the checkout instead of opening a
-dependency pull request. Pin the action
-to a ref whose `runtime/Dockerfile` holds 0.6.1 or newer before relying on any
-of these inputs. The skew self-heals once that pin lands.
+Pin the unified action to `v0.7.0` or newer. Earlier refs pin a runtime image
+that ignores most inputs, including `create-pr`: `command: release` with
+`create-pr: "true"` would then publish directly instead of opening a pull request.
 
 ### Deprecation timeline
 
@@ -913,23 +930,24 @@ inputs, but it is deprecated as of the unified action and will be **removed in
 the next major version**. New workflows should use `command: release` on the
 root action; existing ones have the whole `v0` line to migrate.
 
-Roadmap: the release engine is manifest-driven (`src/versioning.rs`), with Cargo supported today; npm (`package.json`) and Python (`pyproject.toml`) manifest adapters are planned next so the same action covers the whole ThreatFlux org.
-
 ## Development
 
 ```bash
 make dev-setup
-cargo fmt --all
-cargo clippy --all-features --all-targets -- -D warnings
-cargo test --all-features
+make ci
 ```
 
-## Architecture
+Development and CI use the toolchain in [`rust-toolchain.toml`](rust-toolchain.toml).
+The minimum supported Rust version is `rust-version` in [`Cargo.toml`](Cargo.toml).
 
-The Go-based `githubWorkFlowChecker` concept was narrowed for the initial Rust implementation:
+- [CONTRIBUTING.md](CONTRIBUTING.md): development setup and pull request guidelines
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): module layout and design decisions
+- [docs/README.md](docs/README.md): all documentation
 
-- keep the repo general-purpose for future GitHub Actions maintenance features
-- ship secure pinning first, then add version-aware updates and authenticated PR publishing
-- separate scanning, GitHub resolution, and rewrite orchestration into small modules
+## Security
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the current design.
+Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).

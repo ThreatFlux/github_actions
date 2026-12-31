@@ -1,6 +1,6 @@
-# Contributing to ThreatFlux Projects
+# Contributing to GitHub Actions Maintainer
 
-This repository is the canonical Rust CI/CD template used across ThreatFlux projects. Changes here should improve the reusable template surface rather than one downstream application.
+This repository holds the `github-actions-maintainer` CLI, the container action built from it, and the reusable workflows that ThreatFlux repositories call. A change to an action input, an output or a reusable workflow reaches every repository that uses it, so keep existing callers working.
 
 ## Getting Started
 
@@ -35,21 +35,20 @@ We use [Conventional Commits](https://www.conventionalcommits.org/):
 - Use a conventional-commit title
 - Explain what changed and why
 - Add tests or validation where applicable
-- Update template bootstrap docs when setup requirements change
+- When you add or change a CLI option, an action input or a reusable workflow input, update its description in the YAML and its row in the README tables
 
 ### PR Checklist
 
 - [ ] Code follows project style (`make fmt`)
-- [ ] All tests pass (`make test`)
+- [ ] All tests pass (`make test` and `make script-tests`)
 - [ ] Linting passes (`make lint`)
-- [ ] Bootstrap docs updated if needed
+- [ ] Documentation updated if needed
 - [ ] Commit messages follow conventions
 
 ## Documentation
 
-- Keep [README.md](README.md) accurate for the template repo
-- Keep [README_TEMPLATE.md](README_TEMPLATE.md) accurate for generated repos
-- Keep [docs/TEMPLATE_BOOTSTRAP_CHECKLIST.md](docs/TEMPLATE_BOOTSTRAP_CHECKLIST.md) aligned with required setup
+- [docs/README.md](docs/README.md) lists every document
+- Do not commit plans, dated reviews or evidence dumps; see the [README standards](https://github.com/ThreatFlux/rust-cicd-template/blob/main/docs/README_STANDARDS.md)
 
 ## Security Issues
 

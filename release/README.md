@@ -4,8 +4,7 @@
 > `ThreatFlux/github_actions@v0` with `command: release` instead — same inputs,
 > same outputs, same behavior. See
 > [Migrating to the Unified Action](../README.md#migrating-to-the-unified-action)
-> in the root README, including the version-skew note that applies while the
-> runtime image pin still holds a pre-0.6.0 binary.
+> in the root README.
 >
 > `ThreatFlux/github_actions/release@<ref>` keeps working for the whole `v0`
 > line and will be removed in the next major version. The rest of this document
@@ -136,6 +135,28 @@ that passed its checks even when main has moved on since. See
 A queued manual write request fails if main advanced or its required checks are
 not successful; it does not report an unperformed requested bump as a green skip.
 
+| Input | Default | Description |
+|---|---|---|
+| `bump` | `auto` | `auto`, `major`, `minor`, or `patch`. |
+| `release-on-dependency-change` | `false` | With `bump: auto`, release at least a patch when a requirement that the published crate ships changed since the last tag. Lockfile-only and development updates release nothing. Needs `create-pr`. |
+| `pre-v1-breaking-minor` | `false` | Use a minor bump for breaking changes while the major version is zero. |
+| `tag-prefix` | `v` | Prefix for release tags. |
+| `update-major-alias` | `false` | Also move the major alias tag forward. |
+| `notes-file` | `release_notes.md` | Where generated release notes are written. |
+| `create-pr` | `false` | Create or update a release pull request instead of publishing directly. |
+| `release-branch` | `automation/release` | Automation-owned branch; must be `automation/release` or start with `automation/release/`. |
+| `draft-release` | `false` | Create a draft release that the caller completes and publishes. |
+| `dry-run` | `false` | Report the would-be release without writing anything. See [Dry runs](../README.md#dry-runs). |
+| `required-workflows` | empty | Comma-separated workflow names that must pass for the target commit. |
+| `dispatch-workflows` | empty | Comma-separated workflow files to dispatch on the new tag. |
+| `dispatch-version-workflow` | empty | The one of those workflow files that takes the released version as a `version` input. |
+| `dispatch-on-app-token` | `false` | Also dispatch when the GitHub App token cut the release. Leave `false` when those workflows trigger on `push: tags`, or they run twice. |
+| `github-app-id` | empty | App ID or client ID; needs the `github-app-private-key` secret. |
+
+Both secrets, `github-app-private-key` and `release-token`, are optional. The
+outputs are those [listed below](#outputs) except `notes-file`, plus
+`analysis-sha`, the commit a dry run analyzed.
+
 Whether `dispatch-workflows` run depends on the token that cut the release
 (`scripts/dispatch_release_workflows.py` makes the decision and is unit tested):
 
@@ -244,6 +265,8 @@ re-run. Dry runs fail the same way.
 
 ## Inputs
 
+These are the inputs of the action. The reusable workflow has [its own](#reusable-workflow-inputs).
+
 | Input | Default | Description |
 |---|---|---|
 | `token` | `${{ github.token }}` | Token used for analysis and release creation. Analysis needs read access; writes need `contents: write`. |
@@ -257,9 +280,7 @@ re-run. Dry runs fail the same way.
 | `commit-message` | `chore: release v{version}` | Release commit message template. |
 | `create-pr` | `false` | Create or update an automated release pull request instead of publishing directly. |
 | `draft-release` | `false` | Create an unpublished draft object for a separate verified native-asset publication step. |
-| `release-branch` | `automation/release` | Automation-owned branch; must use the `automation/release` prefix. |
-| `github-app-id` | empty | Optional App ID (or client ID) used with the `github-app-private-key` secret. |
-| `dispatch-on-app-token` | `false` | Reusable workflow only: also dispatch `dispatch-workflows` when the GitHub App token cut the release. Leave `false` when they trigger on `push: tags`, or they run twice. |
+| `release-branch` | `automation/release` | Automation-owned branch; must be `automation/release` or start with `automation/release/`. |
 | `dry-run` | `false` | Analyze and report the would-be version and tag without writing anything to the repository. See [Dry runs](../README.md#dry-runs) for what each mode computes. |
 
 ## Outputs
@@ -306,7 +327,8 @@ tag-triggered (`on: push: tags:`) workflows. Pick one of:
 The action pushes the release commit directly to the base branch
 (fast-forward only). On a protected branch, add a bypass for the identity the
 token represents — for rulesets, add the GitHub Actions app (or your GitHub
-App) to the bypass list. A PR-based fallback mode is on the roadmap.
+App) to the bypass list, or set `create-pr: true` to
+[release through a pull request](#automated-release-pull-requests).
 
 ## Concurrency and Races
 

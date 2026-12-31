@@ -4,9 +4,7 @@ This repository ships security tooling and workflow hardening logic, so reports 
 
 ## Supported Versions
 
-| Version | Supported |
-| ------- | --------- |
-| 0.1.x   | :white_check_mark: |
+Security fixes go into the latest release. The moving `v0` tag follows it; a workflow pinned to a commit SHA has to be updated to receive a fix.
 
 ## Reporting a Vulnerability
 

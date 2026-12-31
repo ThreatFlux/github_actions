@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a defect in the template or generated project behavior
+description: Report a defect in the CLI, the action or a reusable workflow
 title: "fix: "
 labels: ["bug"]
 body:
@@ -14,7 +14,7 @@ body:
     id: reproduction
     attributes:
       label: Reproduction
-      description: Include steps, commands, and repo shape.
+      description: Include the version or ref, the command or workflow, and the repository layout.
     validations:
       required: true
   - type: textarea
