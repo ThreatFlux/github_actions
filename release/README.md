@@ -353,8 +353,9 @@ waits for the next other push.
 Run the job under a `concurrency` group (see Quick Start). Independently of
 that, the action pins its analysis to the branch head it first observes and
 publishes with a fast-forward-only ref update. A guarded `expected-head`
-request fails if the branch advances mid-run, unless `allow-advanced-base` is
-set and the run only tags a merged release; legacy unguarded calls retain
+request fails if the branch advances mid-run, unless `create-pr` and the root
+action's `allow-advanced-base` are both set and the run only tags a merged
+release; legacy unguarded calls retain
 their `released=false` race result. A manual workflow request also fails when
 its queued source is stale or its required checks are not successful. An
 already-existing computed tag remains an idempotent skip, without editing the

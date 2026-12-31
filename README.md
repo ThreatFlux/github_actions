@@ -625,7 +625,8 @@ branch protection: it never writes to the protected branch directly.
 The action pins its analysis to the branch head it first observes and publishes
 with a fast-forward-only ref update. When the branch advances mid-run, the run
 skips cleanly with `released=false` instead of releasing a stale commit. With
-`expected-head` it fails instead, except for a
+`expected-head` it fails instead. The one exception needs `create-pr` and
+`allow-advanced-base`, which is `false` by default: the run can then still tag a
 [merged release when main moves on](#a-merged-release-when-main-moves-on). If
 the computed tag already exists, the run skips as well. Run release jobs under a
 `concurrency` group regardless. [Concurrency and Races](release/README.md#concurrency-and-races)
@@ -796,6 +797,11 @@ matches whatever workflow ref you pinned. Its inputs, outputs, and the
 [release/README.md](release/README.md#reusable-workflow-inputs).
 
 ### A merged release when main moves on
+
+This section describes the reusable workflow, which sets `allow-advanced-base`
+itself on automatic `create-pr` runs. If you call the action or the CLI directly
+with `expected-head` and `create-pr`, set `allow-advanced-base` too. Without it
+the run fails when main has moved on.
 
 In `create-pr` mode the tag goes on the validated commit: the commit on main
 that a run started for and that passed every required workflow. That commit has
