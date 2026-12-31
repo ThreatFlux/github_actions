@@ -41,7 +41,7 @@ inputs:
     required: false
     default: "v"
   update-major-alias:
-    description: Also move the moving major alias tag (for example v1) to the new release.
+    description: Also move the major alias tag (for example v1) forward to the new release. An alias on a later commit stays, and one that can't move forward stays with a warning on the run.
     required: false
     default: "false"
   notes-file:

@@ -25,7 +25,8 @@ Releases are driven by [Conventional Commits](https://www.conventionalcommits.or
 
 1. Review and merge the version-bump PR for `Cargo.toml` and `Cargo.lock`. Chore- and docs-only changes do not normally warrant a bump.
 2. Review and merge the PR pinning both container action Dockerfiles to the signed runtime built for that version.
-3. After validation on `main`, automation creates the `v*` tag and GitHub Release, updates the major alias, and promotes the verified runtime digest.
+3. After validation on `main`, automation creates the `v*` tag and GitHub Release, moves the major alias forward, and promotes the verified runtime digest.
+   If the alias can't move forward, the release still succeeds and the run shows a warning. The [recovery steps](../release/README.md#recover-a-tag-without-a-release) say when it is safe to move it by hand.
 4. Automation explicitly dispatches `release.yml` on the new tag to build and publish the release assets.
 
 A manual `auto-release.yml` dispatch with a `version_bump` choice can propose a release when no commit qualifies. Both PRs use the usual review rules.

@@ -109,7 +109,7 @@ Options for `release`, which also takes `--repo`, `--token`, `--owner`, `--repo-
 - `--pre-v1-breaking-minor`: infer a minor bump for breaking changes before 1.0
 - `--tag-prefix`: prefix for release tags, defaults to `v`
 - `--tag-style`: `annotated` (default) or `lightweight`
-- `--update-major-alias`: also move the major alias tag, such as `v0`, forward
+- `--update-major-alias`: also move the major alias tag, such as `v0`, forward. An alias on a later commit stays, and one that can't move forward stays with a warning
 - `--notes-file`: where release notes are written, defaults to `release_notes.md`. A dry run writes them too, and a file already there is replaced
 - `--create-pr`: stage the release on a pull request instead of publishing directly
 - `--release-branch`: branch for that pull request, defaults to `automation/release`
@@ -280,7 +280,7 @@ cargo run -- release \
 1. Reads the current version from `Cargo.toml` (`[package].version`, falling back to `[workspace.package].version`).
 2. Finds the latest `--tag-prefix` semver tag and classifies the conventional commits since it (`feat:` → minor, `fix:` → patch, `!`/`BREAKING CHANGE` → major). Merge commits are skipped, except that with `--create-pr` a breaking-change marker on one counts. When no commit warrants a release it exits successfully with `released=false`; `--bump major|minor|patch` forces a release.
 3. Rewrites the version across workspace member manifests, internal dependency pins, and `Cargo.lock`. Independently locked tracked consumers such as `fuzz/` also update the owned path package and its explicit lock references; their own package versions remain unchanged.
-4. Creates the release commit directly on the base branch (fast-forward only — if the branch advanced past the analyzed head, the run skips cleanly), the `vX.Y.Z` tag (annotated by default so provenance checks like `git cat-file -t` pass; `--tag-style lightweight` opts out), an optional moving major alias tag (`--update-major-alias`), and the GitHub Release with grouped release notes: Breaking Changes, Features, and Bug Fixes. A release with none of those (for example `--bump patch` over `ci:`, `build:`, `chore:`, and `docs:` commits) lists its other conventional commits under Maintenance instead, leaving out the tool's own `chore: release vX.Y.Z` bump commit.
+4. Creates the release commit directly on the base branch (fast-forward only — if the branch advanced past the analyzed head, the run skips cleanly), the `vX.Y.Z` tag (annotated by default so provenance checks like `git cat-file -t` pass; `--tag-style lightweight` opts out), an optional major alias tag that only moves forward (`--update-major-alias`), and the GitHub Release with grouped release notes: Breaking Changes, Features, and Bug Fixes. A release with none of those (for example `--bump patch` over `ci:`, `build:`, `chore:`, and `docs:` commits) lists its other conventional commits under Maintenance instead, leaving out the tool's own `chore: release vX.Y.Z` bump commit.
 5. Writes release notes to `--notes-file` and `released`/`version`/`tag`/`commit`/`release-url`/`notes-file` outputs to `$GITHUB_OUTPUT` when set.
 
 Automation that gates a specific commit should pass `--expected-head <full-commit-sha>` (action input `expected-head`). A different head or a later publication race fails the guarded request, except that `--allow-advanced-base` with `--create-pr` can still tag a merged version on that commit (see [A merged release when main moves on](#a-merged-release-when-main-moves-on)). Read-only reusable previews instead pass `analysis-sha`, binding history and all consulted Cargo data to the requested immutable commit. That input requires `--dry-run` and cannot be combined with `--expected-head`. Library callers can use `preview_at_commit` or `release_at_head` without changing `ReleaseOptions`. Legacy direct dry runs without an analysis SHA retain their local-data behavior.
@@ -623,10 +623,13 @@ App to the bypass list. `create-pr: "true"` is the alternative that respects
 branch protection: it never writes to the protected branch directly.
 
 The action pins its analysis to the branch head it first observes and publishes
-with a fast-forward-only ref update, so a branch that advances mid-run makes the
-run skip cleanly with `released=false` instead of releasing a stale commit. If
+with a fast-forward-only ref update. When the branch advances mid-run, the run
+skips cleanly with `released=false` instead of releasing a stale commit. With
+`expected-head` it fails instead, except for a
+[merged release when main moves on](#a-merged-release-when-main-moves-on). If
 the computed tag already exists, the run skips as well. Run release jobs under a
-`concurrency` group regardless.
+`concurrency` group regardless. [Concurrency and Races](release/README.md#concurrency-and-races)
+has the details for several runs at once.
 
 ### GitHub App authentication
 
@@ -951,7 +954,7 @@ What the computed version means depends on the mode:
 | Mode | Repository state | Version a dry run reports | What the real run would do |
 |---|---|---|---|
 | either | Manifest version is lower than the highest tag | None: the run fails with `Cargo.toml version <manifest> is lower than the latest release tag <tag>` | Nothing; it fails the same way |
-| push (`create-pr: false`) | Any other state | Manifest version bumped by the strongest conventional commit since the highest tag (or by `bump`) | Commit the manifest and lockfile rewrite to the base branch (fast-forward only), create the annotated tag (and the major alias when enabled), publish the GitHub Release, and run `dispatch-workflows` |
+| push (`create-pr: false`) | Any other state | Manifest version bumped by the strongest conventional commit since the highest tag (or by `bump`) | Commit the manifest and lockfile rewrite to the base branch (fast-forward only), create the annotated tag (and move the major alias forward when enabled and possible), publish the GitHub Release, and run `dispatch-workflows` |
 | `create-pr: true` | An untagged manifest version covers the commits since the highest tag, or this is the first release | The existing manifest version | Tag the validated commit, publish its GitHub Release, and run `dispatch-workflows` |
 | `create-pr: true` | Later commits require a larger bump than the untagged manifest version | The corrected version computed from the highest tag, with a higher open proposal retained in automatic mode | Open or refresh a release pull request and wait for it to merge |
 | `create-pr: true` | Manifest version equals the highest tag | The version computed from the manifest, with a higher open proposal retained in automatic mode | Open or refresh a release pull request and wait for it to merge |

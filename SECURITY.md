@@ -4,7 +4,17 @@ This repository ships security tooling and workflow hardening logic, so reports 
 
 ## Supported Versions
 
-Security fixes go into the latest release. The moving `v0` tag follows it; a workflow pinned to a full commit has to be updated to receive a fix.
+Security fixes go into the latest release. A workflow pinned to a full commit has to be updated to receive a fix.
+
+The moving `v0` tag normally moves to each new release. It only moves forward, and a release can succeed without moving it. If you use `v0` and rely on a fix, check which commit it resolves to:
+
+```bash
+git ls-remote https://github.com/ThreatFlux/github_actions 'refs/tags/v0' 'refs/tags/vX.Y.Z*'
+```
+
+- Use the version that contains the fix for `vX.Y.Z`. The line that ends in `^{}` shows its commit.
+- If `v0` shows the same commit, your workflow gets the fix.
+- If it shows another commit, pin the full commit of the fixed version or a later one.
 
 ## Reporting a Vulnerability
 

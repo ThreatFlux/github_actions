@@ -145,7 +145,7 @@ not successful; it does not report an unperformed requested bump as a green skip
 | `release-on-dependency-change` | `false` | With `bump: auto`, release at least a patch when a requirement that the published crate ships changed since the last tag. Lockfile-only and development updates release nothing. Needs `create-pr`. |
 | `pre-v1-breaking-minor` | `false` | Use a minor bump for breaking changes while the major version is zero. |
 | `tag-prefix` | `v` | Prefix for release tags. |
-| `update-major-alias` | `false` | Also move the major alias tag forward. |
+| `update-major-alias` | `false` | Also move the major alias tag forward. One that can't move forward stays with a warning on the run. |
 | `notes-file` | `release_notes.md` | Where generated release notes are written, also on dry runs. Replaces a file that is already there. |
 | `create-pr` | `false` | Create or update a release pull request instead of publishing directly. |
 | `release-branch` | `automation/release` | Automation-owned branch; must be `automation/release` or start with `automation/release/`. |
@@ -461,7 +461,9 @@ uses: ThreatFlux/github_actions/release@<40-char-sha> # vX.Y.Z
 ```
 
 The moving `v0` (later `v1`) alias tag is maintained by this repository's own
-release automation and is the convenience alternative.
+release automation and is the convenience alternative. It only moves forward, and
+a release can succeed without moving it. To be sure that you run a given fix,
+see [Supported Versions](../SECURITY.md#supported-versions).
 
 The reusable workflow needs no separate action pin: it checks out and runs the
 root action (with `command: release`) at its own commit (`job.workflow_sha`),
