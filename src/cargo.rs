@@ -3,7 +3,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -592,10 +591,10 @@ fn refresh_in_copy(
     manifests: &[PathBuf],
 ) -> Result<Vec<FileUpdate>> {
     ensure!(cargo_runs(repo_root), "`cargo` could not be run");
-    let copy = TemporaryDirectory::create()?;
-    copy_resolver_inputs(repo_root, &copy.0)?;
+    let copy = tempfile::tempdir().context("failed to create a temporary directory")?;
+    copy_resolver_inputs(repo_root, copy.path())?;
     let in_copy = |file: &Path| -> Result<PathBuf> {
-        Ok(copy.0.join(relative_repository_path(repo_root, file)?))
+        Ok(copy.path().join(relative_repository_path(repo_root, file)?))
     };
     for update in manifest_updates {
         fs::write(in_copy(&update.file)?, &update.updated_content)
@@ -653,27 +652,6 @@ fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
             .with_context(|| format!("failed to copy '{}'", path.display()))?;
     }
     Ok(())
-}
-
-/// A new directory that is removed again when the value is dropped.
-struct TemporaryDirectory(PathBuf);
-
-impl TemporaryDirectory {
-    fn create() -> Result<Self> {
-        let nanos =
-            SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos());
-        let name = format!("github-actions-maintainer-{}-{nanos}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        // This fails when the path exists, so nothing of others is used.
-        fs::create_dir(&path).with_context(|| format!("failed to create '{}'", path.display()))?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for TemporaryDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 fn cargo_runs(directory: &Path) -> bool {

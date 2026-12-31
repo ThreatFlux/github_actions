@@ -83,39 +83,8 @@ impl RemoteUpdatePublisher {
 
         self.github.create_branch(&options.owner, &options.repo, &branch_name, &base_commit_sha)?;
 
-        let mut tree_entries = Vec::new();
-        let grouped_updates = file_updates.iter().fold(
-            BTreeMap::<&Path, &FileUpdate>::new(),
-            |mut grouped, update| {
-                grouped.insert(update.file.as_path(), update);
-                grouped
-            },
-        );
-
-        for (file, file_update) in grouped_updates {
-            let relative_path = relative_repository_path(&options.repo_root, file)?;
-            let blob_sha = self.github.create_blob(
-                &options.owner,
-                &options.repo,
-                &file_update.updated_content,
-            )?;
-
-            tree_entries.push(TreeEntry { path: relative_path, sha: blob_sha });
-        }
-
-        let tree_sha = self.github.create_tree(
-            &options.owner,
-            &options.repo,
-            &base_tree_sha,
-            &tree_entries,
-        )?;
-        let commit_sha = self.github.create_commit(
-            &options.owner,
-            &options.repo,
-            &options.commit_message,
-            &tree_sha,
-            &base_commit_sha,
-        )?;
+        let commit_sha =
+            self.commit_updates(file_updates, &base_commit_sha, &base_tree_sha, options)?;
         self.github.update_branch(&options.owner, &options.repo, &branch_name, &commit_sha)?;
 
         let pull_request = self.github.create_pull_request(
@@ -141,6 +110,45 @@ impl RemoteUpdatePublisher {
             number: pull_request.number,
             url: pull_request.url,
         }))
+    }
+
+    /// Create a commit with the updates on the base commit, and return its SHA.
+    fn commit_updates(
+        &self,
+        file_updates: &[FileUpdate],
+        base_commit_sha: &str,
+        base_tree_sha: &str,
+        options: &PullRequestOptions,
+    ) -> Result<String> {
+        let mut tree_entries = Vec::new();
+        let grouped_updates = file_updates.iter().fold(
+            BTreeMap::<&Path, &FileUpdate>::new(),
+            |mut grouped, update| {
+                grouped.insert(update.file.as_path(), update);
+                grouped
+            },
+        );
+
+        for (file, file_update) in grouped_updates {
+            let relative_path = relative_repository_path(&options.repo_root, file)?;
+            let blob_sha = self.github.create_blob(
+                &options.owner,
+                &options.repo,
+                &file_update.updated_content,
+            )?;
+
+            tree_entries.push(TreeEntry { path: relative_path, sha: blob_sha });
+        }
+
+        let tree_sha =
+            self.github.create_tree(&options.owner, &options.repo, base_tree_sha, &tree_entries)?;
+        self.github.create_commit(
+            &options.owner,
+            &options.repo,
+            &options.commit_message,
+            &tree_sha,
+            base_commit_sha,
+        )
     }
 
     /// Fail if the named branch exists, and name its open pull request.
