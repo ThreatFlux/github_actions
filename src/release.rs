@@ -30,6 +30,9 @@ const MAX_COMPARE_PAGES: u32 = 10;
 /// How many later states of the branch a run reads before it tags a validated
 /// commit that the branch has moved past.
 const MAX_LATER_HEADS: usize = 100;
+
+/// How often a run reads them again because the branch moved in the meantime.
+const MAX_HISTORY_SCANS: usize = 3;
 const MAX_FIRST_RELEASE_PAGES: u32 = 3;
 const AUTOMATED_RELEASE_BRANCH_PREFIX: &str = "automation/release";
 
@@ -115,8 +118,9 @@ pub enum AdvancedBaseSkip {
     /// release. A later commit can hold the same version again, with changes
     /// that a tag on the older commit would miss.
     Withdrawn,
-    /// The history of the branch after that commit does not show whether the
-    /// release was withdrawn.
+    /// The run could not confirm that the release was not withdrawn: a later
+    /// state of the branch could not be read, there were too many, its history
+    /// does not lead back to the commit, or it kept moving.
     HistoryUnclear,
 }
 
@@ -474,7 +478,13 @@ impl ReleasePublisher {
             // A real run checks this right before it writes the tag.
             let head =
                 self.github.branch_head_sha(&options.owner, &options.repo, &analysis.branch)?;
-            self.superseded(options, &analysis.head_sha, &analysis.current, &head)?
+            self.superseded_at_tip(
+                options,
+                &analysis.branch,
+                &analysis.head_sha,
+                &analysis.current,
+                head,
+            )?
         } else {
             None
         };
@@ -484,6 +494,31 @@ impl ReleasePublisher {
         let mut report = initial_report(&analysis, None);
         report.outcome = ReleaseOutcome::SkippedAdvancedBase(skip);
         Ok(report)
+    }
+
+    /// [`Self::superseded`] for the branch as it is once the check is done.
+    /// Reading the history takes many requests, and a revert can land during
+    /// them, so the result only counts when the branch is still at `head`.
+    fn superseded_at_tip(
+        &self,
+        options: &ReleaseOptions,
+        branch: &str,
+        validated: &str,
+        version: &Version,
+        mut head: String,
+    ) -> Result<Option<AdvancedBaseSkip>> {
+        for _ in 0..MAX_HISTORY_SCANS {
+            let skip = self.superseded(options, validated, version, &head)?;
+            if skip.is_some() {
+                return Ok(skip);
+            }
+            let tip = self.github.branch_head_sha(&options.owner, &options.repo, branch)?;
+            if tip == head {
+                return Ok(None);
+            }
+            head = tip;
+        }
+        Ok(Some(AdvancedBaseSkip::HistoryUnclear))
     }
 
     /// Why the release of `version` at `validated` no longer stands at `head`,
@@ -998,9 +1033,16 @@ impl ReleasePublisher {
             report.outcome = ReleaseOutcome::SkippedRace;
             return Ok(());
         }
+        // Nothing may come between this check and the tag: GitHub has no way to
+        // create a tag only if a branch has not moved.
         if tag_still_valid
-            && let Some(skip) =
-                self.superseded(options, &prepared.head_sha, &prepared.next_version, &current_head)?
+            && let Some(skip) = self.superseded_at_tip(
+                options,
+                &prepared.branch,
+                &prepared.head_sha,
+                &prepared.next_version,
+                current_head,
+            )?
         {
             report.outcome = ReleaseOutcome::SkippedAdvancedBase(skip);
             return Ok(());
@@ -1448,13 +1490,13 @@ fn without_release_commits(
     commits.iter().filter(|commit| !release_commit.is_match(&commit.subject)).cloned().collect()
 }
 
-/// A report that releases nothing yet; callers fill in what the run decides.
 fn version_in_manifest(raw: &[u8]) -> Result<Version> {
     let source = std::str::from_utf8(raw).context("Cargo.toml is not UTF-8")?;
     let version = versioning::current_version_from_source(source)?;
     Version::parse(&version).with_context(|| format!("invalid version '{version}'"))
 }
 
+/// A report that releases nothing yet; callers fill in what the run decides.
 fn initial_report(analysis: &Analysis, bump: Option<BumpLevel>) -> ReleaseReport {
     ReleaseReport {
         outcome: ReleaseOutcome::SkippedNoReleasableChanges,

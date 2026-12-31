@@ -159,7 +159,7 @@ fn assert_all(mocks: &[Mock]) {
 fn a_merged_version_is_tagged_on_its_validated_commit_after_the_branch_moved() {
     let temp_dir = write_fixture_repo();
     let mut server = Server::new();
-    let head = mock_head_ref(&mut server, "advancedsha", 2);
+    let head = mock_head_ref(&mut server, "advancedsha", 3);
     let relation = mock_relation(&mut server, "ahead", 2);
     let manifest = mock_manifest(&mut server, "0.2.3");
     let range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE);
@@ -185,7 +185,7 @@ fn a_later_commit_that_still_holds_the_merged_version_is_tagged_itself() {
     const FIX_THEN_MERGED_RELEASE_THEN_DOCS: &str = r#"{"total_commits":3,"commits":[{"sha":"fixbbbbbbbb","commit":{"message":"fix(testkit): stop log capture racing"},"parents":[{}]},{"sha":"mergeaaaaaa","commit":{"message":"chore: release v0.2.3 (#86)"},"parents":[{}]},{"sha":"validatedsha","commit":{"message":"docs: explain the testkit"},"parents":[{}]}]}"#;
     let temp_dir = write_fixture_repo();
     let mut server = Server::new();
-    let head = mock_head_ref(&mut server, "advancedsha", 2);
+    let head = mock_head_ref(&mut server, "advancedsha", 3);
     let relation = mock_relation(&mut server, "ahead", 2);
     let manifest = mock_manifest(&mut server, "0.2.3");
     let range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE_THEN_DOCS);
@@ -255,7 +255,7 @@ fn a_merge_during_the_run_does_not_stop_the_tag() {
     let temp_dir = write_fixture_repo();
     let mut server = Server::new();
     let first = mock_head_ref(&mut server, "validatedsha", 1);
-    let second = mock_head_ref(&mut server, "advancedsha", 1);
+    let second = mock_head_ref(&mut server, "advancedsha", 2);
     let relation = mock_relation(&mut server, "ahead", 1);
     let _manifest = mock_manifest(&mut server, "0.2.3");
     let range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE);
@@ -298,11 +298,12 @@ fn a_run_without_an_expected_head_cannot_use_the_exception() {
 /// whether the merge shows on the last read of the branch or comes after it.
 #[test]
 fn a_merge_released_during_the_run_stays_ahead() {
-    for last_read in ["advancedsha", "validatedsha"] {
+    // A branch that moved is read once more after its history.
+    for (last_read, reads) in [("advancedsha", 2), ("validatedsha", 1)] {
         let temp_dir = write_fixture_repo();
         let mut server = Server::new();
         let first = mock_head_ref(&mut server, "validatedsha", 1);
-        let second = mock_head_ref(&mut server, last_read, 1);
+        let second = mock_head_ref(&mut server, last_read, reads);
         let _relation = mock_relation(&mut server, "ahead", 1);
         let _manifest = mock_manifest(&mut server, "0.2.3");
         let _range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE);

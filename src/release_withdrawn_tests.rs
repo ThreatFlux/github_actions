@@ -1,6 +1,11 @@
 //! A release that the branch took back, or may have, is not tagged.
 
-use mockito::Server;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use mockito::{Matcher, Mock, Request, Server, ServerGuard};
 
 use super::{
     FIX_THEN_MERGED_RELEASE, NOT_FOUND, ReleaseOutcome, TAGS_V022, assert_all, create_pr_options,
@@ -169,4 +174,121 @@ fn a_commit_far_behind_the_branch_is_left_to_the_current_run() {
     );
     history.assert();
     assert_all(&no_writes);
+}
+
+/// A branch that gets a new commit whenever the run reads a manifest, up to
+/// `tip{last}`. `versions` holds the version at `tip0`, `tip1` and so on; the
+/// last one repeats.
+fn mock_moving_branch(
+    server: &mut ServerGuard,
+    last: usize,
+    versions: &'static [&'static str],
+) -> Vec<Mock> {
+    fn tip(request: &Request) -> usize {
+        let name = request.path_and_query().split("tip").nth(1).expect("a tip in the path");
+        name.split(|letter: char| !letter.is_ascii_digit()).next().unwrap().parse().unwrap()
+    }
+    let moves = Arc::new(AtomicUsize::new(0));
+    let at = Arc::clone(&moves);
+    vec![
+        server
+            .mock("GET", "/repos/acme/demo/git/ref/heads/main")
+            .with_body_from_request(move |_| {
+                let tip = at.load(Ordering::SeqCst).min(last);
+                format!(r#"{{"ref":"refs/heads/main","object":{{"sha":"tip{tip}"}}}}"#).into()
+            })
+            .create(),
+        server
+            .mock("GET", Matcher::Regex(String::from(r"/compare/validatedsha\.\.\.tip\d+\?")))
+            .with_body_from_request(|request| {
+                let commits: Vec<String> = (0..=tip(request))
+                    .map(|index| {
+                        let parent = index
+                            .checked_sub(1)
+                            .map_or_else(|| String::from("validatedsha"), |index| format!("tip{index}"));
+                        format!(
+                            r#"{{"sha":"tip{index}","commit":{{"message":"chore: later"}},"parents":[{{"sha":"{parent}"}}]}}"#
+                        )
+                    })
+                    .collect();
+                format!(
+                    r#"{{"status":"ahead","total_commits":{},"commits":[{}]}}"#,
+                    commits.len(),
+                    commits.join(",")
+                )
+                .into()
+            })
+            .create(),
+        server
+            .mock("GET", Matcher::Regex(String::from(r"/git/trees/tip\d+$")))
+            .with_body_from_request(move |request| {
+                moves.fetch_add(1, Ordering::SeqCst);
+                let tip = tip(request);
+                format!(
+                    r#"{{"tree":[{{"path":"Cargo.toml","type":"blob","mode":"100644","sha":"manifest-tip{tip}"}}],"truncated":false}}"#
+                )
+                .into()
+            })
+            .create(),
+        server
+            .mock("GET", Matcher::Regex(String::from(r"/git/blobs/manifest-tip\d+$")))
+            .with_body_from_request(move |request| {
+                let version = versions[tip(request).min(versions.len() - 1)];
+                format!("[package]\nname = \"demo\"\nversion = \"{version}\"\n").into()
+            })
+            .create(),
+    ]
+}
+
+/// Reading the history takes many requests. What lands on the branch during
+/// them counts as well.
+#[test]
+fn a_branch_that_moves_during_the_check_is_checked_again() {
+    for (name, last, versions, skip) in [
+        (
+            "reverted during the check",
+            1,
+            &["0.2.3", "0.2.2"][..],
+            Some(AdvancedBaseSkip::Withdrawn),
+        ),
+        (
+            "reverted and merged again during the check",
+            2,
+            &["0.2.3", "0.2.2", "0.2.3"],
+            Some(AdvancedBaseSkip::Withdrawn),
+        ),
+        ("another merge during the check", 1, &["0.2.3"], None),
+        (
+            "a merge during every check",
+            usize::MAX,
+            &["0.2.3"],
+            Some(AdvancedBaseSkip::HistoryUnclear),
+        ),
+    ] {
+        for dry_run in [false, true] {
+            let temp_dir = write_fixture_repo();
+            let mut server = Server::new();
+            let _branch = mock_moving_branch(&mut server, last, versions);
+            let _validated = mock_manifest_at(&mut server, "validatedsha", "0.2.3");
+            let _range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE);
+            let _lookup = mock_tag_lookup(&mut server, "v0.2.3", 404, NOT_FOUND);
+            let expected = match skip {
+                Some(skip) => ReleaseOutcome::SkippedAdvancedBase(skip),
+                None if dry_run => ReleaseOutcome::DryRun,
+                None => ReleaseOutcome::Released,
+            };
+            let writes = if expected == ReleaseOutcome::Released {
+                mock_tagging(&mut server)
+            } else {
+                mock_no_writes(&mut server)
+            };
+            let mut release_options = create_pr_options(temp_dir.path());
+            release_options.dry_run = dry_run;
+
+            let report = run(&server, &release_options).expect("a decided run");
+
+            assert_eq!(report.outcome, expected, "{name}, {dry_run}");
+            assert_all(&writes);
+        }
+    }
 }

@@ -52,9 +52,10 @@ pub struct ReleaseArgs {
     /// that commit holds after the branch has moved past it. Works only with
     /// `--phase all` and without `--extra-files`. Nothing else is written from
     /// an older commit: no bump, no commit, no pull request. The version is not
-    /// tagged when it is too low for its commits, or when the branch went to a
-    /// lower one after that commit. Fails when `--expected-head` is missing or
-    /// blank.
+    /// tagged when it is too low for its commits, when the branch went to a
+    /// lower one after that commit, or when the run can't confirm that it did
+    /// not: it reads up to 100 later states of the branch, and each needs a
+    /// readable Cargo.toml. Fails when `--expected-head` is missing or blank.
     #[arg(long, env = "INPUT_ALLOW-ADVANCED-BASE", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
     pub allow_advanced_base: bool,
 
@@ -438,7 +439,7 @@ fn advanced_base_skip_line(skip: AdvancedBaseSkip, version: &str) -> String {
             "Version {version} is not tagged: the branch has moved past the validated commit and went to a lower version after it, which withdrew this release."
         ),
         AdvancedBaseSkip::HistoryUnclear => format!(
-            "Version {version} is not tagged: the branch has moved past the validated commit, and its history after it does not show whether this release was withdrawn."
+            "Version {version} is not tagged: the branch has moved past the validated commit, and this run could not confirm that the release was not withdrawn after it."
         ),
     };
     format!("{reason} The run for the current head decides.")
@@ -551,7 +552,7 @@ mod tests {
             ),
             (
                 AdvancedBaseSkip::HistoryUnclear,
-                "Version 0.2.3 is not tagged: the branch has moved past the validated commit, and its history after it does not show whether this release was withdrawn. The run for the current head decides.",
+                "Version 0.2.3 is not tagged: the branch has moved past the validated commit, and this run could not confirm that the release was not withdrawn after it. The run for the current head decides.",
             ),
         ] {
             assert_eq!(advanced_base_skip_line(skip, "0.2.3"), expected);
