@@ -176,6 +176,15 @@ class ReleaseGateTests(unittest.TestCase):
             self.gate(version="0.7.5", FAKE_MAIN_SHA="b" * 40, FAKE_TAGS="unreadable", expected_returncode=1), ""
         )
 
+    def test_an_unreadable_manifest_fails_the_gate_instead_of_dropping_the_version(self):
+        for version in ["next", '0.7.5" is not closed']:
+            with self.subTest(version=version):
+                self.assertEqual(self.gate(version=version, FAKE_MAIN_SHA="b" * 40, expected_returncode=1), "")
+                self.assertEqual(
+                    self.gate(version=version, FAKE_CONCLUSION="failure", expected_returncode=1),
+                    "should-release=false",
+                )
+
     def test_failed_check_on_an_untagged_merged_version_is_not_a_green_run(self):
         for overrides in [
             {"FAKE_CONCLUSION": "failure"},

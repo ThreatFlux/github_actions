@@ -23,7 +23,7 @@ class PendingReleaseTests(unittest.TestCase):
                 expected = case["version"] if case["pending"] else ""
                 self.assertEqual(PENDING.pending(case["version"], set(case["tags"]), case["prefix"]), expected)
 
-    def test_a_missing_or_unreadable_version_is_not_pending(self):
+    def test_a_version_the_release_tool_cannot_parse_is_never_pending(self):
         for version in ["next", None]:
             with self.subTest(version=version):
                 self.assertEqual(PENDING.pending(version, {"v0.7.4"}, "v"), "")
@@ -74,7 +74,8 @@ class PendingReleaseTests(unittest.TestCase):
             ('[package]\nname = "a"\nversion.workspace = true\n[workspace.package]\nversion = "1.2.3"\n', "1.2.3"),
             ('[workspace]\nmembers = []\n[workspace.package]\nversion = "1.2.3"\n', "1.2.3"),
             ('[workspace]\nmembers = []\n', None),
-            ("not toml", None),
+            ('\ufeff[package]\nname = "a"\nversion = "1.2.3"\n', "1.2.3"),
+            ('[package]\nname = "a"\n', None),
             (None, None),
         ]:
             with self.subTest(text=text), tempfile.TemporaryDirectory() as directory:
@@ -82,6 +83,57 @@ class PendingReleaseTests(unittest.TestCase):
                 if text is not None:
                     (root / "Cargo.toml").write_text(text, encoding="utf-8")
                 self.assertEqual(PENDING.manifest_version(root), expected)
+
+    def run_main(self, root):
+        """Return the exit code, output and errors of the helper, and whether it asked for the tags."""
+        arguments = ["", "--repo", str(root), "--repository", "acme/demo"]
+        with (
+            mock.patch.object(PENDING.sys, "argv", arguments),
+            mock.patch.object(PENDING, "release_tags", return_value={"v0.7.4"}) as listed,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            code = PENDING.main()
+        return code, output.getvalue(), errors.getvalue(), listed.called
+
+    def test_a_repository_without_a_version_is_a_quiet_success(self):
+        for text in [None, "[workspace]\nmembers = []\n"]:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as directory:
+                if text is not None:
+                    (Path(directory) / "Cargo.toml").write_text(text, encoding="utf-8")
+                self.assertEqual(self.run_main(directory), (0, "", "", False))
+
+    def test_a_manifest_that_cannot_be_read_is_an_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "Cargo.toml"
+            manifest.write_text('[package]\nversion = "0.7.5"\n', encoding="utf-8")
+            self.assertEqual(self.run_main(directory), (0, "0.7.5\n", "", True))
+            for failure in [PermissionError(13, "Permission denied"), OSError(5, "Input/output error")]:
+                with self.subTest(failure=failure), mock.patch.object(Path, "read_text", side_effect=failure):
+                    code, output, errors, listed = self.run_main(directory)
+                    self.assertEqual((code, output, listed), (1, "", False))
+                    self.assertIn(f"could not read Cargo.toml: {failure}", errors)
+            # A real failed read, which holds for every user the tests may run as.
+            manifest.unlink()
+            manifest.mkdir()
+            code, output, errors, listed = self.run_main(directory)
+            self.assertEqual((code, output, listed), (1, "", False))
+            self.assertIn("could not read Cargo.toml", errors)
+
+    def test_a_manifest_with_an_unusable_version_is_an_error(self):
+        for content in [
+            b"not toml",
+            b'[package]\nversion = "0.7.5"\n# \xff\n',
+            b'[package]\nversion = "next"\n',
+            f'[package]\nversion = "{2**64}.0.0"\n'.encode(),
+            b"[package]\nversion = 1\n",
+            b"[package]\nversion.workspace = true\n",
+        ]:
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as directory:
+                (Path(directory) / "Cargo.toml").write_bytes(content)
+                code, output, errors, listed = self.run_main(directory)
+                self.assertEqual((code, output, listed), (1, "", False))
+                self.assertIn("could not read", errors)
 
 
 if __name__ == "__main__":

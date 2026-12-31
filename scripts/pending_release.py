@@ -7,8 +7,10 @@ pending version on a commit that main has moved past can still be tagged, and a
 pending version whose checks failed must not end in a green run.
 
 The manifest is read as data from the checked-out commit. Prints nothing when
-no version is pending. This matches how the release tool decides: the manifest
-is ahead of the highest version tag, and its own tag does not exist.
+no version is pending, which includes a repository without a manifest or whose
+manifest names no version. This matches how the release tool decides: the
+manifest is ahead of the highest version tag, and its own tag does not exist.
+A manifest or tag list that cannot be read is an error, never "not pending".
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
 class PendingError(RuntimeError):
-    """The tags could not be read, so nothing can be said about the version."""
+    """The manifest or the tags could not be read, so nothing can be said about the version."""
 
 
 def identifiers(text: str) -> tuple[tuple[int, int, int, str], ...]:
@@ -63,15 +65,22 @@ def precedence(version: str) -> tuple | None:
 
 
 def manifest_version(root: Path) -> str | None:
-    """Return the version the release tool would read, or None if there is none to read."""
+    """Return the version the release tool would read, or None if the repository names none."""
     try:
-        top = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        top = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
         return None
-    for table in (top.get("package"), (top.get("workspace") or {}).get("package")):
-        if isinstance(table, dict) and isinstance(table.get("version"), str):
-            return table["version"]
-    return None
+    except (OSError, ValueError) as error:
+        raise PendingError(f"could not read Cargo.toml: {error}") from error
+    workspace = top.get("workspace")
+    tables = (top.get("package"), workspace.get("package") if isinstance(workspace, dict) else None)
+    named = [table["version"] for table in tables if isinstance(table, dict) and "version" in table]
+    if not named:
+        return None
+    version = next((value for value in named if isinstance(value, str)), None)
+    if version is None or precedence(version) is None:
+        raise PendingError(f"could not read the version in Cargo.toml: {named[0] if version is None else version!r}")
+    return version
 
 
 def release_tags(repository: str, prefix: str) -> set[str]:
@@ -106,12 +115,12 @@ def main() -> int:
     arguments = parser.parse_args()
     if not REPOSITORY.fullmatch(arguments.repository):
         parser.error("invalid repository")
-    version = manifest_version(arguments.repo)
-    if version is None:
-        return 0
     # The release tool takes a blank input as not given and uses its default.
     prefix = arguments.tag_prefix if arguments.tag_prefix.strip() else parser.get_default("tag_prefix")
     try:
+        version = manifest_version(arguments.repo)
+        if version is None:
+            return 0
         tags = release_tags(arguments.repository, prefix)
     except PendingError as error:
         print(error, file=sys.stderr)
