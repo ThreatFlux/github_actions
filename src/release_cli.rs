@@ -86,7 +86,9 @@ pub struct ReleaseArgs {
     #[arg(long, env = "INPUT_TAG-STYLE", value_enum, default_value_t = TagStyleArg::Annotated)]
     pub tag_style: TagStyleArg,
 
-    /// Also move the moving major alias tag (e.g. v1) to the new release.
+    /// Also move the major alias tag (e.g. v1) forward to the new release. An
+    /// alias on a later commit stays, and one that can't move forward stays
+    /// with a warning.
     #[arg(long, env = "INPUT_UPDATE-MAJOR-ALIAS", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
     pub update_major_alias: bool,
 

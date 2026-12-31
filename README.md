@@ -397,7 +397,7 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `pre-v1-breaking-minor` | `release` | `false` | Infer a minor bump for breaking changes before 1.0. |
 | `tag-prefix` | `release` | `v` | Prefix for release tags. |
 | `tag-style` | `release` | `annotated` | `annotated` or `lightweight`. |
-| `update-major-alias` | `release` | `false` | Also move the moving major alias tag (for example `v0`). It only moves forward. |
+| `update-major-alias` | `release` | `false` | Also move the major alias tag (for example `v0`) forward to the new release. An alias on a later commit stays, and one that can't move forward stays with a warning on the run. |
 | `notes-file` | `release` | `release_notes.md` | Where generated release notes are written, including on dry runs. |
 | `release-branch` | `release` | `automation/release` | Automation-owned branch used with `create-pr`; must use the `automation/release` prefix. |
 | `extra-files` | `release` | none | Comma-separated repository-relative files to stage into the release commit, for values that can only be resolved at release time. |
@@ -822,25 +822,30 @@ even if the version is valid:
 - main moved during each of the three checks that the run makes.
 
 The log says why a version was not tagged. The version then belongs to the run
-for current main, which tags it on its own commit. To see whether that run did,
-look at the latest runs of the calling workflow and at the tag:
+for current main. Once every required workflow has passed there, that run either
+tags the version on its own commit or, when later commits need a higher version,
+opens or updates a release pull request with that version instead. To see which
+one happened, look at the latest runs of the calling workflow, the tag and the
+open release pull request:
 
 ```bash
 gh run list --workflow <calling-workflow>.yml --branch main --limit 5
 git ls-remote --tags origin '<tag>'
+gh pr list --head automation/release --base main
 ```
 
 If current main started no such run, for example because of a path filter, the
-next commit on main that starts every required workflow tags the version.
+same holds for the next commit on main that starts every required workflow.
 
 A required workflow that fails or is cancelled on current main no longer ends
 in a green run while a merged version waits for its tag. The run fails and
 names the version. Rerun the check or merge a fix; the next successful run on
-main tags it. Checks that are still running are not an error. When main has
-moved past the commit, the run only warns if every required workflow also
-started for current main, because the run there decides. Check that run instead.
-If one did not start there, for example because a path filter skipped it for a
-docs-only commit, this run fails.
+main tags it, or proposes a higher version if newer commits need one. Checks
+that are still running are not an error. When main has moved past the commit,
+the run only warns if every required workflow also started for current main,
+because the run there decides. Check that run instead. If one did not start
+there, for example because a path filter skipped it for a docs-only commit, this
+run fails.
 
 Two conditions in the calling workflow get in the way of this. Remove them when
 you adopt a release that has this behavior:

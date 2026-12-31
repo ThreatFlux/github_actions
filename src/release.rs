@@ -1357,17 +1357,11 @@ impl ReleasePublisher {
     ) -> Result<()> {
         let owner = &options.owner;
         let repo = &options.repo;
-        let tag_target = match options.tag_style {
-            TagStyle::Annotated => self.github.create_annotated_tag(
-                owner,
-                repo,
-                &prepared.tag,
-                &format!("Release {}", prepared.tag),
-                commit_sha,
-            )?,
-            TagStyle::Lightweight => commit_sha.to_owned(),
-        };
-        self.github.create_ref(owner, repo, &format!("tags/{}", prepared.tag), &tag_target)?;
+        if !self.create_version_tag(options, prepared, commit_sha)? {
+            report.outcome = ReleaseOutcome::SkippedTagExists;
+            report.commit_sha = None;
+            return Ok(());
+        }
 
         let notes = report.notes.clone().unwrap_or_default();
         let name = format!("Release {}", prepared.tag);
@@ -1416,6 +1410,56 @@ impl ReleasePublisher {
         }
         report.outcome = ReleaseOutcome::Released;
         Ok(())
+    }
+
+    /// Create the version tag. `false` means that another run tagged the same
+    /// merged version first, so that run also publishes its release.
+    ///
+    /// Two commits on the branch can hold the same untagged version, and their
+    /// runs can overlap after both found no tag. The loser only gives way to a
+    /// tag that is there now and on the same line of history. Any other failure
+    /// stays an error.
+    fn create_version_tag(
+        &self,
+        options: &ReleaseOptions,
+        prepared: &PreparedRelease,
+        commit_sha: &str,
+    ) -> Result<bool> {
+        let (owner, repo) = (&options.owner, &options.repo);
+        let tag_target = match options.tag_style {
+            TagStyle::Annotated => self.github.create_annotated_tag(
+                owner,
+                repo,
+                &prepared.tag,
+                &format!("Release {}", prepared.tag),
+                commit_sha,
+            )?,
+            TagStyle::Lightweight => commit_sha.to_owned(),
+        };
+        let tag_ref = format!("tags/{}", prepared.tag);
+        let Err(error) = self.github.create_ref(owner, repo, &tag_ref, &tag_target) else {
+            return Ok(true);
+        };
+        // A run that committed something first cannot leave that untagged.
+        let only_tags = prepared.file_updates.is_empty()
+            && matches!(prepared.action, ReleaseAction::TagManifestVersion { .. });
+        let Ok(Some(existing)) = self.github.reference_sha(owner, repo, &tag_ref) else {
+            return Err(error);
+        };
+        // No other run can have this tag object. An attempt of this run got
+        // through although its answer was lost, and the retry then failed.
+        if options.tag_style == TagStyle::Annotated && existing == tag_target {
+            return Ok(true);
+        }
+        let full_ref = format!("refs/{tag_ref}");
+        let on_same_line = |ancestor: &str, descendant: &str| {
+            self.github.is_ancestor(owner, repo, ancestor, descendant).unwrap_or(false)
+        };
+        if only_tags && (on_same_line(commit_sha, &full_ref) || on_same_line(&full_ref, commit_sha))
+        {
+            return Ok(false);
+        }
+        Err(error)
     }
 
     /// Point the alias tag at `commit_sha`, unless it already points there or

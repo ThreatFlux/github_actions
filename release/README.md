@@ -355,7 +355,9 @@ set and the run only tags a merged release; legacy unguarded calls retain
 their `released=false` race result. A manual workflow request also fails when
 its queued source is stale or its required checks are not successful. An
 already-existing computed tag remains an idempotent skip, without editing the
-existing release.
+existing release. That includes a tag for the same merged version that another
+run creates while this one checks, as long as both commits are on the same line
+of history.
 
 ## Pinning This Action
 

@@ -45,7 +45,7 @@ on:
         default: v
         type: string
       update-major-alias:
-        description: Also move the moving major alias tag to the new release.
+        description: Also move the major alias tag (for example v1) forward to the new release. An alias on a later commit stays, and one that can't move forward stays with a warning on the run.
         required: false
         default: false
         type: boolean
@@ -245,7 +245,7 @@ jobs:
               echo "::warning::Version $version was merged but not tagged at $TARGET_SHA. $1. The run for current main decides now."
               return 0
             fi
-            echo "::error::Version $version is merged but not tagged. $1. Rerun the check or merge a fix; the next successful run on main tags it."
+            echo "::error::Version $version is merged but not tagged. $1. Rerun the check or merge a fix; the next successful run on main tags it, or proposes a higher version if newer commits need one."
             return 1
           }
           if [[ "$DRY_RUN" != true && ( "$EVENT_NAME" == pull_request || "$EVENT_NAME" == pull_request_target ) ]]; then

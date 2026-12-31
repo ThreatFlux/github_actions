@@ -11,6 +11,8 @@ use super::{
 };
 use crate::{AdvancedBaseSkip, ReleaseReport};
 
+#[path = "release_tag_race_tests.rs"]
+mod tag_race;
 #[path = "release_withdrawn_tests.rs"]
 mod withdrawn;
 
