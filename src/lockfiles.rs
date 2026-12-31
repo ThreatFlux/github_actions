@@ -60,7 +60,7 @@ pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Resu
             }
         }
     }
-    match refresh_in_copy(&repo_root, manifest_updates, &manifests) {
+    match refresh_in_copy(repo_root.parent(), &repo_root, manifest_updates, &manifests) {
         Ok(updates) => plan.updates = updates,
         Err(error) => {
             reasons.push(format!("{error:#}"));
@@ -98,7 +98,7 @@ pub fn refresh_lockfiles(
         manifests.is_empty() || cargo_runs(&repo_root),
         "cargo updates also refresh Cargo.lock, and `cargo` could not be run; no file was changed. Install cargo, or open a pull request (`create-pr`) instead. The container action has no cargo"
     );
-    refresh_in_copy(&repo_root, manifest_updates, &manifests)
+    refresh_in_copy(repo_root.parent(), &repo_root, manifest_updates, &manifests)
         .context("Cargo.lock could not be refreshed; no file was changed")
 }
 
@@ -131,7 +131,11 @@ fn tracking(repo_root: &Path, lockfile: &Path) -> Tracking {
     }
 }
 
+/// Refresh the lockfiles in a copy below `parent`, or else in the temporary directory.
+/// Next to the checkout, Cargo finds the same path dependencies and settings outside of
+/// it. That directory can be read-only or part of a workspace.
 fn refresh_in_copy(
+    parent: Option<&Path>,
     repo_root: &Path,
     manifest_updates: &[FileUpdate],
     manifests: &[PathBuf],
@@ -140,13 +144,15 @@ fn refresh_in_copy(
         return Ok(Vec::new());
     }
     ensure!(cargo_runs(repo_root), "`cargo` could not be run");
-    // Next to the checkout, Cargo finds the same path dependencies and settings
-    // outside of it. That directory can be read-only or part of a workspace.
-    refresh_in_copy_below(repo_root.parent(), repo_root, manifest_updates, manifests).or_else(
-        |error| {
-            refresh_in_copy_below(None, repo_root, manifest_updates, manifests).map_err(|_| error)
-        },
-    )
+    refresh_in_copy_below(parent, repo_root, manifest_updates, manifests).or_else(|first| {
+        refresh_in_copy_below(None, repo_root, manifest_updates, manifests).map_err(|last| {
+            let (first, last) = (format!("{first:#}"), format!("{last:#}"));
+            if first == last {
+                return anyhow!(last);
+            }
+            anyhow!("{last}\nBefore that, a copy next to the checkout failed: {first}")
+        })
+    })
 }
 
 fn refresh_in_copy_below(
@@ -235,7 +241,14 @@ fn temporary_resolver_directory(parent: Option<&Path>) -> Result<tempfile::TempD
     }
     parent
         .map_or_else(|| builder.tempdir(), |parent| builder.tempdir_in(parent))
-        .context("failed to create a temporary resolver directory")
+        // The error itself names the directory that does not exist.
+        .map_err(|error| {
+            let parent = parent.map_or_else(
+                || String::from("the system's temporary directory"),
+                |parent| format!("'{}'", parent.display()),
+            );
+            anyhow!("failed to create a temporary directory in {parent}: {}", error.kind())
+        })
 }
 
 /// A path as Cargo prints it. On Windows, a canonical path starts with `\\?\`, which
@@ -281,6 +294,37 @@ fn discover_lockfile_manifests(repo_root: &Path) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use crate::FileUpdate;
+
+    #[test]
+    fn a_failure_in_both_places_names_both_causes() {
+        let checkout = tempfile::tempdir().expect("tempdir");
+        let root = checkout.path().canonicalize().expect("canonical path");
+        let manifest = root.join("Cargo.toml");
+        let content =
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[dependencies]\nleaf = \"1.1.0\"\n";
+        fs::write(&manifest, content).expect("manifest");
+        fs::write(root.join("Cargo.lock"), "version = 4\n").expect("lockfile");
+        fs::create_dir_all(root.join("src")).expect("directory");
+        fs::write(root.join("src/lib.rs"), "").expect("library");
+        // An empty source: Cargo finds no version, without a network.
+        fs::create_dir_all(root.join(".cargo")).expect("directory");
+        let source = "[source.crates-io]\nreplace-with = \"local\"\n[source.local]\ndirectory = \"vendor\"\n";
+        fs::write(root.join(".cargo/config.toml"), source).expect("configuration");
+        let update = FileUpdate { file: manifest.clone(), updated_content: content.to_owned() };
+
+        let missing = root.join("missing");
+        let error = super::refresh_in_copy(Some(&missing), &root, &[update], &[manifest])
+            .expect_err("no directory and no version")
+            .to_string();
+        assert!(error.starts_with("cargo update failed for 'Cargo.toml'"), "{error}");
+        assert!(error.contains("`leaf`"), "{error}");
+        assert!(error.contains("failed to create a temporary directory in"), "{error}");
+        assert!(!error.contains(".github-actions-maintainer-"), "{error}");
+    }
+
     #[test]
     fn canonical_windows_paths_are_named_as_cargo_prints_them() {
         assert_eq!(super::as_printed(r"\\?\C:\work\demo"), r"C:\work\demo");

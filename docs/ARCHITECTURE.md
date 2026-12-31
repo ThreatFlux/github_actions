@@ -13,7 +13,7 @@
 - `policy`: reports explicit Bash/Python script usage and baseline workflow policy findings without modifying files
 - `release`: computes the next version from conventional commits, then publishes the release commit, tag, and GitHub Release, or stages them on a release pull request
 - one container action (root `action.yml`) exposes all five commands through its `command` input
-- remote PR mode: stages updated workflow content into GitHub blobs, trees, commits, branch refs, and a pull request. This publishing goes through the API only, without shelling out to `git`. Planning cargo updates before it runs `git ls-files` and `cargo update` on the local checkout, where they are installed
+- remote PR mode: stages updated workflow content into GitHub blobs, trees, commits, branch refs, and a pull request. This publishing goes through the API only, without shelling out to `git`. Planning cargo updates before it uses local programs where they are installed: `git ls-files` reads which lockfiles the checkout tracks, and `cargo update` resolves the dependencies in a temporary copy. Neither changes a file of the checkout
 
 That keeps the original intent visible while making the executed dependency immutable.
 
