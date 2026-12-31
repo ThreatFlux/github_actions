@@ -591,7 +591,7 @@ fn refresh_in_copy(
     manifests: &[PathBuf],
 ) -> Result<Vec<FileUpdate>> {
     ensure!(cargo_runs(repo_root), "`cargo` could not be run");
-    let copy = tempfile::tempdir().context("failed to create a temporary directory")?;
+    let copy = temporary_resolver_directory()?;
     copy_resolver_inputs(repo_root, copy.path())?;
     let in_copy = |file: &Path| -> Result<PathBuf> {
         Ok(copy.path().join(relative_repository_path(repo_root, file)?))
@@ -652,6 +652,20 @@ fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
             .with_context(|| format!("failed to copy '{}'", path.display()))?;
     }
     Ok(())
+}
+
+/// A private scratch directory for resolver inputs, including Cargo configuration.
+fn temporary_resolver_directory() -> Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("github-actions-maintainer-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Create atomically with owner-only permissions: a copied manifest or Cargo
+        // config can be readable even when its original parent directory is private.
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir().context("failed to create a temporary resolver directory")
 }
 
 fn cargo_runs(directory: &Path) -> bool {
@@ -729,6 +743,19 @@ mod tests {
 
     use super::{CargoUpdateOptions, CargoUpdater};
     use crate::{CratesIoClient, UpdateMode};
+
+    #[cfg(unix)]
+    #[test]
+    fn resolver_directory_is_private_and_removed_on_drop() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = super::temporary_resolver_directory().expect("resolver directory");
+        let path = directory.path().to_path_buf();
+        let mode = directory.path().metadata().expect("metadata").permissions().mode();
+        assert_eq!(mode & 0o077, 0, "resolver inputs must not be visible to other users");
+        drop(directory);
+        assert!(!path.exists());
+    }
 
     #[test]
     fn status_reports_registry_dependencies_and_skips_unmanaged_entries() {
