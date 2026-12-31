@@ -806,16 +806,27 @@ The run also prints it as `release commit`.
 Main often moves on before the checks finish. The run for the validated commit
 then still tags it. From a commit that main has moved past, the run does
 nothing else: it opens no pull request, changes no version, and leaves a version
-that is too low for its commits to the run for current main. A manual run still
-has to target current main.
+that is too low for its commits to the run for current main. If main has gone
+back to a lower version in the meantime, for example with a revert, the release
+was withdrawn and nothing is tagged. A manual run still has to target current
+main.
 
 A required workflow that fails or is cancelled on current main no longer ends
 in a green run while a merged version waits for its tag. The run fails and
 names the version. Rerun the check or merge a fix; the next successful run on
-main tags it. Checks that are still running are not an error.
+main tags it. Checks that are still running are not an error. When main has
+moved past the commit, the run only warns if every required workflow also
+started for current main, because the run there decides. It fails if one did
+not, for example because a path filter skipped it for a docs-only commit.
 
-A guard in the calling workflow that stops when main has moved also stops this.
-Remove it when you adopt a release that has this behavior.
+Two conditions in the calling workflow get in the way of this. Remove them when
+you adopt a release that has this behavior:
+
+- a guard that stops when main has moved, because the merged version then stays
+  untagged;
+- a job condition that requires `github.event.workflow_run.conclusion` to be
+  `success`, because a failed check then never reaches the gate. The gate checks
+  the conclusion itself.
 
 ### Dry runs
 

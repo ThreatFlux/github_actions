@@ -37,7 +37,7 @@ class ReleaseGateTests(unittest.TestCase):
         gh.write_text(
             "#!/usr/bin/env bash\n"
             'if [[ "$1 $2" == "api --paginate" ]]; then\n'
-            '  [[ "$3" == repos/ThreatFlux/example/git/matching-refs/tags/v ]] || exit 28\n'
+            '  [[ "$3" == repos/ThreatFlux/example/git/matching-refs/tags/$TAG_PREFIX ]] || exit 28\n'
             '  [[ "$FAKE_TAGS" != unreadable ]] || exit 29\n'
             '  for tag in $FAKE_TAGS; do echo "refs/tags/$tag"; done; exit 0\n'
             "fi\n"
@@ -48,6 +48,12 @@ class ReleaseGateTests(unittest.TestCase):
             "fi\n"
             '[[ "$1 $2" == "run list" ]] || exit 22\n'
             '[[ " $* " == *" --repo=ThreatFlux/example "* ]] || exit 23\n'
+            # Current main, once it has moved past the target, holds only a count of runs.
+            'if [[ "$FAKE_MAIN_SHA" != "$TARGET_SHA" && " $* " == *" --commit=$FAKE_MAIN_SHA "* ]]; then\n'
+            '  [[ " $* " == *" --branch=main --event=push "* && " $* " == *" --jq length "* ]] || exit 30\n'
+            '  [[ " $* " != *" --workflow=${FAKE_SKIPPED_ON_MAIN:-none} "* ]] || { echo 0; exit 0; }\n'
+            "  echo 1; exit 0\n"
+            "fi\n"
             'query_sha="$TARGET_SHA"\n'
             'if [[ "$DRY_RUN" == true && "$EVENT_NAME" == pull_request ]]; then query_sha="$PR_HEAD_SHA"; fi\n'
             '[[ " $* " == *" --commit=$query_sha "* ]] || exit 24\n'
@@ -161,6 +167,20 @@ class ReleaseGateTests(unittest.TestCase):
                 self.assertEqual(outputs, "base-advanced=true\nshould-release=false")
                 self.assertIn("::warning::Version 0.7.5 was merged but not tagged", log)
 
+    def test_main_advance_reports_a_failed_merged_version_that_current_main_never_checks(self):
+        # A docs-only commit on main can skip a required workflow with a path filter.
+        for overrides in [
+            {"FAKE_SKIPPED_ON_MAIN": "CI"},
+            {"FAKE_SKIPPED_ON_MAIN": "Security"},
+            {"REQUIRED_WORKFLOWS": ""},
+        ]:
+            with self.subTest(overrides=overrides):
+                outputs, log = self.gate_log(
+                    version="0.7.5", FAKE_MAIN_SHA="b" * 40, TRIGGER_CONCLUSION="failure", expected_returncode=1, **overrides
+                )
+                self.assertEqual(outputs, "base-advanced=true\nshould-release=false")
+                self.assertIn("::error::Version 0.7.5 is merged but not tagged.", log)
+
     def test_main_advance_ignores_a_version_that_no_release_pull_request_left_behind(self):
         for overrides in [
             {"version": "0.7.5", "CREATE_PR": "false"},
@@ -170,6 +190,17 @@ class ReleaseGateTests(unittest.TestCase):
         ]:
             with self.subTest(overrides=overrides):
                 self.assertEqual(self.gate(FAKE_MAIN_SHA="b" * 40, **overrides), "should-release=false")
+
+    def test_a_tag_prefix_that_looks_like_an_option_is_still_the_prefix(self):
+        for prefix in ["-v", "--repo"]:
+            for tags, outputs in [
+                (f"{prefix}0.7.4", "base-advanced=true\nshould-release=true"),
+                (f"{prefix}0.7.4 {prefix}0.7.5", "should-release=false"),
+            ]:
+                with self.subTest(tags=tags):
+                    self.assertEqual(
+                        self.gate(version="0.7.5", FAKE_MAIN_SHA="b" * 40, TAG_PREFIX=prefix, FAKE_TAGS=tags), outputs
+                    )
 
     def test_unreadable_tags_fail_the_gate_instead_of_dropping_the_version(self):
         self.assertEqual(

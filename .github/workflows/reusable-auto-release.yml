@@ -214,9 +214,24 @@ jobs:
           # Only a release pull request leaves one behind on purpose.
           pending_version() {
             [[ "$CREATE_PR" == true ]] || return 0
-            python3 -I "$HELPERS/pending_release.py" --repo . --repository "$GITHUB_REPOSITORY" --tag-prefix "$TAG_PREFIX"
+            python3 -I "$HELPERS/pending_release.py" --repo . --repository "$GITHUB_REPOSITORY" --tag-prefix="$TAG_PREFIX"
           }
           base_advanced=false
+          # Whether every required workflow also started for current main. A
+          # path filter can skip one, and then no run decides there.
+          current_main_decides() {
+            local workflow count workflows decided=false
+            IFS=',' read -ra workflows <<< "$REQUIRED_WORKFLOWS"
+            for workflow in "${workflows[@]}"; do
+              workflow="$(xargs <<< "$workflow")"
+              [[ -n "$workflow" ]] || continue
+              count="$(gh run list --repo="$GITHUB_REPOSITORY" --workflow="$workflow" --branch=main --event=push \
+                --commit="$main_sha" --limit=1 --json databaseId --jq length)" || return 1
+              [[ "$count" == 1 ]] || return 1
+              decided=true
+            done
+            [[ "$decided" == true ]]
+          }
           # Stop without releasing because a check ended without success. A
           # merged version must not wait behind a green run that skipped it.
           stop_on_failed_check() {
@@ -226,7 +241,7 @@ jobs:
             local version
             version="$(pending_version)"
             [[ -n "$version" ]] || return 0
-            if [[ "$base_advanced" == true ]]; then
+            if [[ "$base_advanced" == true ]] && current_main_decides; then
               echo "::warning::Version $version was merged but not tagged at $TARGET_SHA. $1. The run for current main decides now."
               return 0
             fi
@@ -358,7 +373,7 @@ jobs:
         if: inputs.release-on-dependency-change && steps.gate.outputs.should-release == 'true'
         env:
           TAG_PREFIX: ${{ inputs.tag-prefix }}
-        run: python3 -I .release-action/scripts/dependency_release_gate.py --repo . --tag-prefix "$TAG_PREFIX"
+        run: python3 -I .release-action/scripts/dependency_release_gate.py --repo . --tag-prefix="$TAG_PREFIX"
   preview:
     name: Preview release without writes
     needs: check
@@ -463,8 +478,8 @@ jobs:
           echo "Plan only: assuming complete write credentials. An App ID selects the App policy; release-token and GITHUB_TOKEN use the same dispatch policy. No write credentials are read, validated or minted by this preview."
           python3 scripts/dispatch_release_workflows.py --plan-only \
             --repository "${GITHUB_REPOSITORY}" --released-by "${RELEASED_BY}" \
-            --dispatch-for-app-release "${DISPATCH_FOR_APP_RELEASE}" --tag "${TAG}" --version "${VERSION}" \
-            --workflows "${DISPATCH_WORKFLOWS}" --version-workflow "${VERSION_WORKFLOW}"
+            --dispatch-for-app-release "${DISPATCH_FOR_APP_RELEASE}" --tag="${TAG}" --version="${VERSION}" \
+            --workflows="${DISPATCH_WORKFLOWS}" --version-workflow="${VERSION_WORKFLOW}"
   release:
     name: Auto Release
     needs: check
@@ -616,5 +631,5 @@ jobs:
         run: >-
           python3 .release-action/scripts/dispatch_release_workflows.py
           --repository "${GITHUB_REPOSITORY}" --released-by "${RELEASED_BY}"
-          --dispatch-for-app-release "${DISPATCH_FOR_APP_RELEASE}" --tag "${TAG}" --version "${VERSION}"
-          --workflows "${DISPATCH_WORKFLOWS}" --version-workflow "${VERSION_WORKFLOW}"
+          --dispatch-for-app-release "${DISPATCH_FOR_APP_RELEASE}" --tag="${TAG}" --version="${VERSION}"
+          --workflows="${DISPATCH_WORKFLOWS}" --version-workflow="${VERSION_WORKFLOW}"

@@ -30,18 +30,24 @@ fn mock_relation(server: &mut ServerGuard, status: &str, hits: usize) -> Mock {
         .create()
 }
 
-/// The root manifest as `validatedsha` holds it.
+/// The root manifest, with the same version at `validatedsha` and at the head.
 fn mock_manifest(server: &mut ServerGuard, version: &str) -> Vec<Mock> {
+    let mut mocks = mock_manifest_at(server, "advancedsha", version);
+    mocks.extend(mock_manifest_at(server, "validatedsha", version));
+    mocks
+}
+
+fn mock_manifest_at(server: &mut ServerGuard, sha: &str, version: &str) -> Vec<Mock> {
     vec![
         server
-            .mock("GET", "/repos/acme/demo/git/trees/validatedsha?recursive=1")
+            .mock("GET", format!("/repos/acme/demo/git/trees/{sha}?recursive=1").as_str())
             .with_status(200)
-            .with_body(
-                r#"{"tree":[{"path":"Cargo.toml","type":"blob","mode":"100644","sha":"manifestsha"}],"truncated":false}"#,
-            )
+            .with_body(format!(
+                r#"{{"tree":[{{"path":"Cargo.toml","type":"blob","mode":"100644","sha":"manifest-{sha}"}}],"truncated":false}}"#
+            ))
             .create(),
         server
-            .mock("GET", "/repos/acme/demo/git/blobs/manifestsha")
+            .mock("GET", format!("/repos/acme/demo/git/blobs/manifest-{sha}").as_str())
             .match_header("accept", "application/vnd.github.raw+json")
             .with_status(200)
             .with_body(format!("[package]\nname = \"demo\"\nversion = \"{version}\"\n"))
@@ -167,7 +173,7 @@ fn a_checkout_of_another_commit_cannot_choose_the_version() {
     let mut server = Server::new();
     let _head = mock_head_ref(&mut server, "advancedsha", 1);
     let _relation = mock_relation(&mut server, "ahead", 1);
-    let manifest = mock_manifest(&mut server, "0.2.2");
+    let manifest = mock_manifest_at(&mut server, "validatedsha", "0.2.2");
     let no_writes = mock_no_writes(&mut server);
 
     let error = run(&server, &create_pr_options(temp_dir.path()))
@@ -224,6 +230,39 @@ fn a_merge_during_the_run_does_not_stop_the_tag() {
     assert_all(&range);
     assert_all(&tagging);
     assert_all(&[first, second, relation]);
+}
+
+/// The release was reverted while its checks ran, before or during the run.
+/// Tagging it would publish a withdrawn version and leave the branch behind
+/// its own latest tag.
+#[test]
+fn a_version_the_branch_took_back_is_not_tagged() {
+    for (first_read, head_version, outcome) in [
+        ("advancedsha", "0.2.2", ReleaseOutcome::SkippedAdvancedBase),
+        ("validatedsha", "0.2.2", ReleaseOutcome::SkippedAdvancedBase),
+        ("advancedsha", "0.2.4", ReleaseOutcome::Released),
+    ] {
+        let temp_dir = write_fixture_repo();
+        let mut server = Server::new();
+        let _first = mock_head_ref(&mut server, first_read, 1);
+        let _last = mock_head_ref(&mut server, "advancedsha", 1);
+        let _relation = mock_relation(&mut server, "ahead", 2);
+        let _validated = mock_manifest_at(&mut server, "validatedsha", "0.2.3");
+        let head = mock_manifest_at(&mut server, "advancedsha", head_version);
+        let _range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE);
+        let _lookup = mock_tag_lookup(&mut server, "v0.2.3", 404, NOT_FOUND);
+        let writes = if outcome == ReleaseOutcome::Released {
+            mock_tagging(&mut server)
+        } else {
+            mock_no_writes(&mut server)
+        };
+
+        let report = run(&server, &create_pr_options(temp_dir.path())).expect("a decided run");
+
+        assert_eq!(report.outcome, outcome, "{first_read} {head_version}");
+        assert_all(&head);
+        assert_all(&writes);
+    }
 }
 
 /// The same timing, but nobody named a validated commit. The exception must
@@ -292,7 +331,7 @@ fn a_merge_during_the_run_cannot_let_another_checkout_choose_the_version() {
     let first = mock_head_ref(&mut server, "validatedsha", 1);
     let _second = mock_head_ref(&mut server, "advancedsha", 1);
     let _relation = mock_relation(&mut server, "ahead", 1);
-    let manifest = mock_manifest(&mut server, "0.2.2");
+    let manifest = mock_manifest_at(&mut server, "validatedsha", "0.2.2");
     let _range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE);
     let _lookup = mock_tag_lookup(&mut server, "v0.2.3", 404, NOT_FOUND);
     let no_writes = mock_no_writes(&mut server);

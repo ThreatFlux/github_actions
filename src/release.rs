@@ -96,8 +96,8 @@ pub enum ReleaseOutcome {
     SkippedRace,
     SkippedTagExists,
     /// The base branch moved past the validated commit, and that commit holds
-    /// no merged version that can be tagged as it is. The run for the current
-    /// head decides instead.
+    /// no merged version that can be tagged as it is, or the branch went back
+    /// to a lower version since. The run for the current head decides instead.
     SkippedAdvancedBase,
 }
 
@@ -322,7 +322,8 @@ impl ReleasePublisher {
     /// with [`ReleasePhase::All`] and no extra files uses it. On a commit that
     /// is no longer the head such a run only tags the version its manifest
     /// already holds: it never commits, bumps, or proposes anything there, and
-    /// it refuses a commit that is not part of the base branch's history.
+    /// it refuses a commit that is not part of the base branch's history. It
+    /// tags nothing when the branch has gone back to a lower version.
     #[must_use]
     pub const fn with_advanced_base(mut self, allowed: bool) -> Self {
         self.allow_advanced_base = allowed;
@@ -550,14 +551,23 @@ impl ReleasePublisher {
         {
             return Ok(None);
         }
-        let tracked = self.github.regular_files_at_commit(owner, repo, head)?;
-        let blob = tracked.get("Cargo.toml").context("open release proposal has no Cargo.toml")?;
+        Ok(Some(self.version_at_commit(options, head).context("invalid open release proposal")?))
+    }
+
+    /// The version in the root manifest of a commit, read from GitHub.
+    fn version_at_commit(&self, options: &ReleaseOptions, sha: &str) -> Result<Version> {
+        let owner = &options.owner;
+        let repo = &options.repo;
+        let tracked = self.github.regular_files_at_commit(owner, repo, sha)?;
+        let blob =
+            tracked.get("Cargo.toml").with_context(|| format!("commit {sha} has no Cargo.toml"))?;
         let raw = self.github.release_source_blob(owner, repo, "Cargo.toml", blob)?;
         let version = versioning::current_version_from_source(
             std::str::from_utf8(raw.as_ref())
-                .context("open release proposal manifest is not UTF-8")?,
+                .with_context(|| format!("Cargo.toml at {sha} is not UTF-8"))?,
         )?;
-        Ok(Some(Version::parse(&version).context("open release proposal has an invalid version")?))
+        Version::parse(&version)
+            .with_context(|| format!("invalid version '{version}' in Cargo.toml at {sha}"))
     }
 
     /// Whether the latest closed release pull request was closed by a
@@ -911,6 +921,14 @@ impl ReleasePublisher {
             )?;
         if current_head != prepared.head_sha && !tag_still_valid {
             report.outcome = ReleaseOutcome::SkippedRace;
+            return Ok(());
+        }
+        // A head that went back to a lower version withdrew this release, for
+        // example with a revert while the checks ran.
+        if tag_still_valid
+            && self.version_at_commit(options, &current_head)? < prepared.next_version
+        {
+            report.outcome = ReleaseOutcome::SkippedAdvancedBase;
             return Ok(());
         }
         report.commit_sha = Some(commit_sha.clone());

@@ -52,7 +52,7 @@ def git(root: Path, *arguments: str) -> str:
 def latest_tag(root: Path, prefix: str) -> tuple[str, str] | None:
     """Return the highest stable release tag merged into HEAD, and its version."""
     found = []
-    for tag in git(root, "tag", "--merged", "HEAD", "--list", f"{prefix}*").split():
+    for tag in git(root, "tag", "--merged", "HEAD", "--list", "--", f"{prefix}*").split():
         match = VERSION.fullmatch(tag.removeprefix(prefix))
         if match:
             found.append((tuple(int(part) for part in match.groups()), tag))
@@ -209,7 +209,8 @@ def decide(root: Path, prefix: str) -> tuple[str, str]:
     current = manifests(root, "HEAD")
     if package_version(current["Cargo.toml"]) != released:
         return "", f"the manifest already moved past {tag}"
-    before, after = shipped_requirements(manifests(root, tag)), shipped_requirements(current)
+    # The full name, so that Git never reads a tag that starts with "-" as an option.
+    before, after = shipped_requirements(manifests(root, f"refs/tags/{tag}")), shipped_requirements(current)
     changed = sorted({key[2] for key in before.keys() | after.keys() if before.get(key) != after.get(key)})
     if not changed:
         return "", f"no published requirement changed since {tag}"
@@ -222,7 +223,9 @@ def main() -> int:
     parser.add_argument("--repo", type=Path, default=Path("."))
     parser.add_argument("--tag-prefix", default="v")
     arguments = parser.parse_args()
-    minimum, reason = decide(arguments.repo, arguments.tag_prefix)
+    # The release tool takes a blank input as not given and uses its default.
+    prefix = arguments.tag_prefix if arguments.tag_prefix.strip() else parser.get_default("tag_prefix")
+    minimum, reason = decide(arguments.repo, prefix)
     print(f"minimum bump: {minimum or 'none'} ({reason})")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as handle:

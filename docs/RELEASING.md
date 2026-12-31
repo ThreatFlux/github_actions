@@ -104,7 +104,7 @@ If a release is defective:
 1. Delete the GitHub Release (draft state or full delete).
 2. Leave the Git tag in place. While `Cargo.toml` still holds 1.2.3, automation takes an untagged version for an unfinished release, and would tag and publish the defective one again.
 3. Yank from crates.io if published: `cargo yank --version 1.2.3 github-actions-maintainer`
-4. Merge the fix as a `fix:` commit. Automation then proposes the next patch version.
+4. Merge the fix as a `fix:` commit. Automation then proposes the next patch version. After a defective pre-release it cannot, because automated runs fail while `main` holds a pre-release version: set the next version in the fix by hand and release it with the [Manual Release](#manual-release) steps.
 
 ### Setting up crates.io trusted publishing
 

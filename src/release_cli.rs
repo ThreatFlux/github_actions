@@ -448,7 +448,7 @@ fn print_release_report(report: &ReleaseReport, notes_file: &Path, draft_release
         }
         ReleaseOutcome::SkippedAdvancedBase => {
             println!(
-                "Nothing to tag here: the branch has moved past the validated commit, which holds no merged version ready to tag. The run for the current head decides."
+                "Nothing to tag here: the branch has moved past the validated commit, and that commit holds no merged version that is still to be tagged. The run for the current head decides."
             );
         }
         ReleaseOutcome::SkippedTagExists => {

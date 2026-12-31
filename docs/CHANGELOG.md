@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `reusable-auto-release.yml` with `create-pr` tags a merged release on the commit that passed its checks even when main has moved on since, instead of skipping it. Versions could be merged and never published, because the checks often took longer than the next merge. The release tool does this with the new `--allow-advanced-base` option
+- `reusable-auto-release.yml` with `create-pr` tags a merged release on the commit that passed its checks even when main has moved on since, instead of skipping it. Versions could be merged and never published, because the checks often took longer than the next merge. A version that main has gone back from since is not tagged. The release tool does this with the new `--allow-advanced-base` option
 - `reusable-auto-release.yml` with `create-pr` fails and names the version when a required workflow fails or is cancelled on main while a merged version is not tagged yet, instead of ending in a green run
 - `release --update-major-alias` only moves the alias forward, instead of always forcing it. A release that finishes after a newer one no longer moves `v1` back to older code. An alias on a separate history stays, with a warning on the run
 - `release` no longer makes a merged version it tags the latest release on GitHub when a newer one came out first

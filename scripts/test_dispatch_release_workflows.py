@@ -5,7 +5,7 @@ import io
 import os
 import re
 
-# B404: only CalledProcessError is referenced; the script under test runs gh.
+# B404: runs only the checked-in workflow steps, with a fake gh.
 import subprocess  # nosec B404
 import sys
 import tempfile
@@ -214,9 +214,36 @@ class WorkflowWiringTests(unittest.TestCase):
         self.assertIn("python3 .release-action/scripts/dispatch_release_workflows.py\n", step)
         self.assertNotIn("dispatch_release_workflows.py --plan-only", step)
         for flag in ('--released-by "${RELEASED_BY}"', '--dispatch-for-app-release "${DISPATCH_FOR_APP_RELEASE}"',
-                     '--tag "${TAG}"', '--workflows "${DISPATCH_WORKFLOWS}"'):
+                     '--tag="${TAG}"', '--workflows="${DISPATCH_WORKFLOWS}"'):
             self.assertIn(flag, step)
         self.assertNotIn("gh workflow run", step)
+
+    def test_both_steps_take_a_tag_that_starts_with_a_dash(self) -> None:
+        """A tag from a prefix such as ``-v`` reaches the script as the tag, not as an option."""
+        for name, helpers in [("Dispatch downstream release workflows", ".release-action/scripts"),
+                              ("Show the downstream dispatch plan (dry run)", "scripts")]:
+            with self.subTest(step=name), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                gh = root / "gh"
+                gh.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$GH_LOG"\n', encoding="utf-8")
+                gh.chmod(0o755)
+                (root / helpers).parent.mkdir(exist_ok=True)
+                (root / helpers).symlink_to(Path(__file__).resolve().parent)
+                run = re.split(r"        run: (?:\||>-)\n", self.step(name), maxsplit=1)[1]
+                lines = [line[10:] for line in run.splitlines() if line.startswith(" " * 10)]
+                script = ("\n" if "--plan-only" in run else " ").join(lines)
+                result = subprocess.run(  # nosec B603 B607: the checked-in step with a fake gh
+                    ["bash", "-c", script], cwd=root, capture_output=True, text=True, check=False,
+                    env={"PATH": f"{root}{os.pathsep}{os.environ['PATH']}", "GH_LOG": str(root / "log"),
+                         "GITHUB_REPOSITORY": "acme/demo", "RELEASED_BY": "github-token",
+                         "DISPATCH_FOR_APP_RELEASE": "false", "TAG": "-v1.2.3", "VERSION": "1.2.3",
+                         "DISPATCH_WORKFLOWS": "release.yml", "VERSION_WORKFLOW": "release.yml"},
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                call = "workflow run release.yml --repo acme/demo --ref -v1.2.3 -f version=1.2.3"
+                self.assertIn(f"gh {call}", result.stdout)
+                logged = (root / "log").read_text(encoding="utf-8") if (root / "log").exists() else ""
+                self.assertEqual(logged, "" if "--plan-only" in run else f"{call}\n")
 
     def test_dry_run_only_plans(self) -> None:
         """The dry-run step runs the script with --plan-only and has no token to dispatch with."""
