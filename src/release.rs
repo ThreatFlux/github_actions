@@ -9,7 +9,7 @@
 //! not auto-healed and requires a manual `gh release create` for the tag.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -26,6 +26,10 @@ use crate::{
 };
 
 const MAX_COMPARE_PAGES: u32 = 10;
+
+/// How many later states of the branch a run reads before it tags a validated
+/// commit that the branch has moved past.
+const MAX_LATER_HEADS: usize = 100;
 const MAX_FIRST_RELEASE_PAGES: u32 = 3;
 const AUTOMATED_RELEASE_BRANCH_PREFIX: &str = "automation/release";
 
@@ -107,9 +111,13 @@ pub enum AdvancedBaseSkip {
     NothingPending,
     /// The version there is too low for the commits since the last release.
     VersionTooLow,
-    /// The branch went back to a lower version since, which withdrew the
-    /// release.
+    /// The branch went to a lower version after that commit, which withdrew the
+    /// release. A later commit can hold the same version again, with changes
+    /// that a tag on the older commit would miss.
     Withdrawn,
+    /// The history of the branch after that commit does not show whether the
+    /// release was withdrawn.
+    HistoryUnclear,
 }
 
 /// What a run does once its analysis finds a version to release, or on a dry
@@ -334,7 +342,7 @@ impl ReleasePublisher {
     /// is no longer the head such a run only tags the version its manifest
     /// already holds: it never commits, bumps, or proposes anything there, and
     /// it refuses a commit that is not part of the base branch's history. It
-    /// tags nothing when the branch has gone back to a lower version.
+    /// tags nothing when the branch went to a lower version after that commit.
     #[must_use]
     pub const fn with_advanced_base(mut self, allowed: bool) -> Self {
         self.allow_advanced_base = allowed;
@@ -347,11 +355,16 @@ impl ReleasePublisher {
     /// Fails when [`Self::with_advanced_base`] is set: nobody named the commit
     /// that passed validation, so a branch that moves on must end the run.
     pub fn release(&self, options: &ReleaseOptions) -> Result<ReleaseReport> {
+        self.refuse_advanced_base()?;
+        self.release_with_expected_head(options, None, None)
+    }
+
+    fn refuse_advanced_base(&self) -> Result<()> {
         anyhow::ensure!(
             !self.allow_advanced_base,
             "an advanced base requires the expected head that was validated"
         );
-        self.release_with_expected_head(options, None, None)
+        Ok(())
     }
 
     /// Release only if the branch still points at the exact commit validated
@@ -371,13 +384,15 @@ impl ReleasePublisher {
 
     /// Preview an immutable candidate commit instead of the current base head.
     /// Every manifest and lockfile consulted must match that commit. This API
-    /// cannot publish or relax the validated-head guard used by real releases.
+    /// cannot publish or relax the validated-head guard used by real releases,
+    /// so like [`Self::release`] it fails with [`Self::with_advanced_base`] set.
     pub fn preview_at_commit(
         &self,
         options: &ReleaseOptions,
         analysis_sha: &str,
     ) -> Result<ReleaseReport> {
         anyhow::ensure!(options.dry_run, "analysis SHA is only supported for dry-run previews");
+        self.refuse_advanced_base()?;
         anyhow::ensure!(
             analysis_sha.len() == 40 && analysis_sha.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "analysis SHA must be a full immutable 40-character commit SHA"
@@ -452,13 +467,18 @@ impl ReleasePublisher {
         analysis: Analysis,
     ) -> Result<ReleaseReport> {
         let skip = if !analysis.manifest_unreleased() {
-            AdvancedBaseSkip::NothingPending
+            Some(AdvancedBaseSkip::NothingPending)
         } else if analysis.release_pr_correction(self.pre_v1_breaking_minor)?.is_some() {
-            AdvancedBaseSkip::VersionTooLow
-        } else if options.dry_run && self.withdrawn_at_head(options, &analysis)? {
+            Some(AdvancedBaseSkip::VersionTooLow)
+        } else if options.dry_run {
             // A real run checks this right before it writes the tag.
-            AdvancedBaseSkip::Withdrawn
+            let head =
+                self.github.branch_head_sha(&options.owner, &options.repo, &analysis.branch)?;
+            self.superseded(options, &analysis.head_sha, &analysis.current, &head)?
         } else {
+            None
+        };
+        let Some(skip) = skip else {
             return self.release_manifest_version(options, analysis);
         };
         let mut report = initial_report(&analysis, None);
@@ -466,9 +486,47 @@ impl ReleasePublisher {
         Ok(report)
     }
 
-    fn withdrawn_at_head(&self, options: &ReleaseOptions, analysis: &Analysis) -> Result<bool> {
-        let head = self.github.branch_head_sha(&options.owner, &options.repo, &analysis.branch)?;
-        Ok(self.version_at_commit(options, &head)? < analysis.current)
+    /// Why the release of `version` at `validated` no longer stands at `head`,
+    /// a later state of the branch, or `None` when it does.
+    ///
+    /// Comparing with the version at `head` alone would miss a release that was
+    /// reverted and then merged again with a fix, so every state in between
+    /// counts. Commits a merge brought in do not: a pull request opened before
+    /// the release holds the older version without withdrawing anything.
+    fn superseded(
+        &self,
+        options: &ReleaseOptions,
+        validated: &str,
+        version: &Version,
+        head: &str,
+    ) -> Result<Option<AdvancedBaseSkip>> {
+        let (owner, repo) = (&options.owner, &options.repo);
+        let history =
+            self.github.compare_commit_history(owner, repo, validated, head, MAX_COMPARE_PAGES)?;
+        let later = match history.first_parent_path(validated, head) {
+            Some(later) if later.len() <= MAX_LATER_HEADS => later,
+            _ => return Ok(Some(AdvancedBaseSkip::HistoryUnclear)),
+        };
+        let mut unclear = false;
+        let mut read = BTreeSet::new();
+        for sha in later {
+            let mut files = self.github.regular_root_files_at_commit(owner, repo, sha)?;
+            let Some(blob) = files.remove("Cargo.toml") else {
+                unclear = true;
+                continue;
+            };
+            if read.contains(&blob) {
+                continue;
+            }
+            let raw = self.github.release_source_blob(owner, repo, "Cargo.toml", &blob)?;
+            match version_in_manifest(raw.as_ref()) {
+                Ok(later) if later < *version => return Ok(Some(AdvancedBaseSkip::Withdrawn)),
+                Ok(_) => {}
+                Err(_) => unclear = true,
+            }
+            read.insert(blob);
+        }
+        Ok(unclear.then_some(AdvancedBaseSkip::HistoryUnclear))
     }
 
     /// Whether this run may finish on a commit the base branch has moved past.
@@ -583,12 +641,8 @@ impl ReleasePublisher {
         let blob =
             tracked.get("Cargo.toml").with_context(|| format!("commit {sha} has no Cargo.toml"))?;
         let raw = self.github.release_source_blob(owner, repo, "Cargo.toml", blob)?;
-        let version = versioning::current_version_from_source(
-            std::str::from_utf8(raw.as_ref())
-                .with_context(|| format!("Cargo.toml at {sha} is not UTF-8"))?,
-        )?;
-        Version::parse(&version)
-            .with_context(|| format!("invalid version '{version}' in Cargo.toml at {sha}"))
+        version_in_manifest(raw.as_ref())
+            .with_context(|| format!("could not read the version in Cargo.toml at {sha}"))
     }
 
     /// Whether the latest closed release pull request was closed by a
@@ -944,12 +998,11 @@ impl ReleasePublisher {
             report.outcome = ReleaseOutcome::SkippedRace;
             return Ok(());
         }
-        // A head that went back to a lower version withdrew this release, for
-        // example with a revert while the checks ran.
         if tag_still_valid
-            && self.version_at_commit(options, &current_head)? < prepared.next_version
+            && let Some(skip) =
+                self.superseded(options, &prepared.head_sha, &prepared.next_version, &current_head)?
         {
-            report.outcome = ReleaseOutcome::SkippedAdvancedBase(AdvancedBaseSkip::Withdrawn);
+            report.outcome = ReleaseOutcome::SkippedAdvancedBase(skip);
             return Ok(());
         }
         report.commit_sha = Some(commit_sha.clone());
@@ -1396,6 +1449,12 @@ fn without_release_commits(
 }
 
 /// A report that releases nothing yet; callers fill in what the run decides.
+fn version_in_manifest(raw: &[u8]) -> Result<Version> {
+    let source = std::str::from_utf8(raw).context("Cargo.toml is not UTF-8")?;
+    let version = versioning::current_version_from_source(source)?;
+    Version::parse(&version).with_context(|| format!("invalid version '{version}'"))
+}
+
 fn initial_report(analysis: &Analysis, bump: Option<BumpLevel>) -> ReleaseReport {
     ReleaseReport {
         outcome: ReleaseOutcome::SkippedNoReleasableChanges,

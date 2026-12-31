@@ -117,7 +117,7 @@ inputs:
     required: false
     default: ""
   allow-advanced-base:
-    description: With expected-head and create-pr, still tag the merged version that commit holds after the branch has moved past it. Nothing else is written from an older commit. The version is not tagged when it is too low for its commits, or when the branch has gone back to a lower one since. Fails when expected-head is missing or blank. (release only)
+    description: With expected-head and create-pr, still tag the merged version that commit holds after the branch has moved past it. Works only with phase all and without extra-files. Nothing else is written from an older commit. The version is not tagged when it is too low for its commits, or when the branch went to a lower one after that commit. Fails when expected-head is missing or blank. (release only)
     required: false
     default: "false"
   analysis-sha:

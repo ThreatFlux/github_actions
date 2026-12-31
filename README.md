@@ -117,7 +117,7 @@ Options for `release`, which also takes `--repo`, `--token`, `--owner`, `--repo-
 - `--phase`: `all` (default), `bump` to commit the version bump without tagging it, or `tag` to release the version the manifest already holds
 - `--draft-release`: leave a new release unpublished for separately verified native assets; defaults to `false`
 - `--expected-head`: optional exact branch commit that passed validation; fail before release analysis or writes if the branch head differs
-- `--allow-advanced-base`: with `--expected-head` and `--create-pr`, still tag the merged version that commit holds after the branch has moved past it, unless it is too low for its commits or the branch has gone back to a lower one; defaults to `false`, and fails without a nonempty `--expected-head`
+- `--allow-advanced-base`: with `--expected-head`, `--create-pr` and `--phase all`, and without `--extra-files`, still tag the merged version that commit holds after the branch has moved past it, unless it is too low for its commits or the branch went to a lower one after that commit; defaults to `false`, and fails without a nonempty `--expected-head`
 - `--analysis-sha`: immutable candidate commit for a read-only preview; bind commit history and consulted Cargo data to this source, never the moving main head
 
 Command behavior:
@@ -390,7 +390,7 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `check-policies` | `policy` | `true` | Report unpinned actions, permission, and job timeout findings. |
 | `fail-on-findings` | `policy` | `false` | Fail the action when the scan reports any finding. |
 | `expected-head` | `release` | none | Exact validated branch commit; reject a different branch head before release analysis or writes. |
-| `allow-advanced-base` | `release` | `false` | With `expected-head` and `create-pr`, still tag the merged version that commit holds after the branch has moved past it. Nothing else is written from an older commit. The version is not tagged when it is too low for its commits, or when the branch has gone back to a lower one since. Fails when `expected-head` is missing or blank. |
+| `allow-advanced-base` | `release` | `false` | With `expected-head` and `create-pr`, still tag the merged version that commit holds after the branch has moved past it. Works only with `phase: all` and without `extra-files`. Nothing else is written from an older commit. The version is not tagged when it is too low for its commits, or when the branch went to a lower one after that commit. Fails when `expected-head` is missing or blank. |
 | `analysis-sha` | `release` | none | Immutable commit for a dry-run preview; cannot enable writes or be combined with `expected-head`. |
 | `bump` | `release` | `auto` | `auto`, `major`, `minor`, or `patch`. |
 | `minimum-bump` | `release` | none | Lowest bump to release with `auto`: `major`, `minor`, or `patch`. Requires `create-pr`. |
@@ -795,9 +795,9 @@ that a run started for and that passed every required workflow. That commit has
 to hold the merged version, still untagged, and the version has to cover every
 commit since the last release. It is often the commit that merged the release
 pull request, but it does not have to be. When a docs commit follows that merge
-and its checks finish first, the tag and the release notes include the docs
-commit. The first run that gets there tags the version, and later runs find it
-tagged.
+and its checks finish first, the tag includes the docs commit. The release notes
+list such a commit only when the release has no feature, fix or breaking change.
+The first run that gets there tags the version, and later runs find it tagged.
 
 To build or verify a release, use the commit that its tag points to
 (`git rev-list -n 1 <tag>`), not the merge commit of the release pull request.
@@ -806,10 +806,13 @@ The run also prints it as `release commit`.
 Main often moves on before the checks finish. The run for the validated commit
 then still tags it. From a commit that main has moved past, the run does
 nothing else: it opens no pull request, changes no version, and leaves a version
-that is too low for its commits to the run for current main. If main has gone
-back to a lower version in the meantime, for example with a revert, the release
-was withdrawn and nothing is tagged. The log says which of these applies. A
-manual run still has to target current main.
+that is too low for its commits to the run for current main. If main went back
+to a lower version in the meantime, for example with a revert, the release was
+withdrawn and nothing is tagged. That holds even when a later commit brought the
+same version back, because it can hold a fix that the older commit lacks; the
+run for that commit tags it. The run also tags nothing when it can't follow main
+back to the validated commit. The log says which of these applies. A manual run
+still has to target current main.
 
 A required workflow that fails or is cancelled on current main no longer ends
 in a green run while a merged version waits for its tag. The run fails and

@@ -1,4 +1,4 @@
-use std::{thread, time::Duration};
+use std::{collections::BTreeMap, thread, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::{
@@ -283,7 +283,7 @@ impl HistoryCommit {
         Self {
             sha: "0123456789abcdef".to_owned(),
             commit: RepoCommitDetail { message: message.to_owned() },
-            parents: (0..parent_count).map(|_| CommitParent {}).collect(),
+            parents: (0..parent_count).map(|_| CommitParent { sha: String::new() }).collect(),
         }
     }
 
@@ -305,6 +305,27 @@ pub(crate) struct CommitHistory {
     pub(crate) truncated: bool,
 }
 
+impl CommitHistory {
+    /// The commits a branch pointed at after `base` up to `head`, newest first:
+    /// from `head` along the first parents. Commits that a merge brought in
+    /// from another branch are not on it. `None` when it does not reach `base`.
+    pub(crate) fn first_parent_path(&self, base: &str, head: &str) -> Option<Vec<&str>> {
+        let commits: BTreeMap<&str, &HistoryCommit> =
+            self.commits.iter().map(|commit| (commit.sha(), commit)).collect();
+        let mut path = Vec::new();
+        let mut current = head;
+        while current != base {
+            let (sha, commit) = commits.get_key_value(current)?;
+            if path.len() == commits.len() {
+                return None;
+            }
+            path.push(*sha);
+            current = &commit.parents.first()?.sha;
+        }
+        Some(path)
+    }
+}
+
 impl From<CommitHistory> for CommitRange {
     fn from(history: CommitHistory) -> Self {
         Self {
@@ -320,7 +341,10 @@ struct RepoCommitDetail {
 }
 
 #[derive(Debug, Deserialize)]
-struct CommitParent {}
+struct CommitParent {
+    #[serde(default)]
+    sha: String,
+}
 
 #[derive(Debug, Deserialize)]
 struct CreatedReleaseResponse {
