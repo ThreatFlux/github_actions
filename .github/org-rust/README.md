@@ -24,9 +24,9 @@ run opens a PR that updates the policy. That PR must merge before any target
 repository can be updated. Its merge starts a read-only rollout plan; operators
 explicitly dispatch a pilot subset and, after reviewing its hosted results, the
 remaining targets.
-While `writes_enabled` is false, the run opens no PR. It shows a warning with both
-versions and keeps the proposed policy in the `org-rust-discovery` artifact, so a
-maintainer can open the policy PR.
+While `writes_enabled` is false, the run opens no PR. If it finds a newer compiler
+or a rebuilt image, it shows a warning that says which, and keeps the proposed
+policy in the `org-rust-discovery` artifact, so a maintainer can open the policy PR.
 
 [Rust Rollout](../workflows/org-rust-rollout.yml) emits a read-only plan containing
 actual repository IDs, current default-branch commits/trees, selected old/new blob
@@ -86,8 +86,10 @@ readback. It creates no commits, refs, tags or PRs. A failed mint remains a bloc
 1. Review and merge the policy PR that discovery opened. The merge starts a
    read-only plan; policy pushes and scheduled runs never write to other
    repositories.
-2. Review the plan in the `org-rust-plan` artifact. A repository that already has
-   the target compiler is a no-op.
+2. Review the plan in the `org-rust-plan` artifact. A repository is a no-op
+   only when its compiler version and every maintained image digest match the
+   target. After an image rebuild, a repository with the current compiler still
+   shows as a change.
 3. Dispatch Rust Rollout on `main` with `dry_run: false` and `repositories` set to a
    representative library and SDK. Review their diffs and full hosted results.
 4. Dispatch it again for the remaining repositories, or with `repositories` empty
