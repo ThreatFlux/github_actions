@@ -137,9 +137,9 @@ Cargo update support currently manages registry-backed dependencies that declare
 
 The updater preserves the existing requirement operator where possible and skips unsupported forms such as multi-range requirements, `path` dependencies, `git` dependencies, and `workspace = true` references.
 
-Applying cargo updates to a checkout also runs `cargo update --workspace` for each `Cargo.lock`, so `cargo` must be on the `PATH`. Without it the run fails before it changes any file. The container action has no `cargo`: use `create-pr` or `dry-run` for cargo updates there.
+Applying cargo updates to a checkout also refreshes each `Cargo.lock` with `cargo update --workspace`. `cargo` must be on the `PATH` only when a manifest changes and there is such a lockfile. All updates are planned before the first file is written, so a run without `cargo`, or one that fails to resolve a version, changes nothing. The container action has no `cargo`: use `create-pr` or `dry-run` for cargo updates there.
 
-A pull request opened with `--create-pr` contains the refreshed `Cargo.lock` files that Git tracks. They are made in a temporary copy, so the checkout stays as it is. When `cargo` is missing or fails, the pull request changes the manifests only. The run then prints a warning, and the pull request names each lockfile that needs `cargo update --workspace` before builds with `--locked` pass. This is always the case in the container action.
+A pull request opened with `--create-pr` contains the refreshed `Cargo.lock` files that Git tracks, and a warning names each one that it does not. The lockfiles are refreshed in a temporary copy next to the checkout, which stays as it is. They and the changed manifests must be the same as on the base branch; otherwise the run fails before it creates a branch. When `cargo` or `git` is missing or fails, the pull request changes the manifests only. The run then prints a warning, and the pull request names each lockfile that needs `cargo update --workspace` before builds with `--locked` pass. This is always the case in the container action.
 
 Policy scanning reports:
 
@@ -507,7 +507,7 @@ Updating files under `.github/workflows/` requires the `workflow` scope, which
 the default `GITHUB_TOKEN` does not have; use a PAT or GitHub App token there.
 Without `create-pr`, `update` edits the checked-out workflow files and you commit
 them. Cargo updates need `create-pr` here when the repository has a `Cargo.lock`,
-because the image has no `cargo`; without `create-pr` the run fails and changes
+because the image has no `cargo`; without `create-pr` such a run fails and changes
 nothing. For the same reason the pull request does not update `Cargo.lock`, and
 says so: run `cargo update --workspace` on its branch before you merge it.
 

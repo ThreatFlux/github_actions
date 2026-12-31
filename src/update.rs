@@ -166,10 +166,26 @@ fn build_file_updates(changes: &[PinChange]) -> Result<Vec<FileUpdate>> {
     Ok(file_updates)
 }
 
-fn write_file_updates(file_updates: &[FileUpdate]) -> Result<()> {
-    for update in file_updates {
-        fs::write(&update.file, &update.updated_content)
-            .with_context(|| format!("failed to write workflow '{}'", update.file.display()))?;
+/// Write every update. If one file cannot be written, put the others back.
+pub fn write_file_updates(file_updates: &[FileUpdate]) -> Result<()> {
+    let originals = file_updates
+        .iter()
+        .map(|update| {
+            fs::read(&update.file)
+                .with_context(|| format!("failed to read '{}'", update.file.display()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for (index, update) in file_updates.iter().enumerate() {
+        let Err(error) = fs::write(&update.file, &update.updated_content) else {
+            continue;
+        };
+        let mut message = format!("failed to write '{}'", update.file.display());
+        for (written, original) in file_updates[..index].iter().zip(&originals) {
+            if let Err(error) = fs::write(&written.file, original) {
+                message += &format!("; '{}' stays changed: {error}", written.file.display());
+            }
+        }
+        return Err(error).context(message);
     }
 
     Ok(())
@@ -316,5 +332,22 @@ mod tests {
         assert!(report.entries[0].pinned);
         assert!(report.entries[0].update_needed);
         assert_eq!(report.changes, [] as [crate::model::UpdateChange; 0]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_write_puts_the_other_files_back() {
+        let directory = tempdir().expect("tempdir");
+        let first = directory.path().join("Cargo.toml");
+        fs::write(&first, "old").expect("write");
+        let update = |file: &std::path::Path| crate::FileUpdate {
+            file: file.to_path_buf(),
+            updated_content: String::from("new"),
+        };
+        // The kernel lets nobody write to this file.
+        let updates = [update(&first), update(std::path::Path::new("/proc/version"))];
+        let error = super::write_file_updates(&updates).expect_err("a file without write access");
+        assert!(error.to_string().contains("/proc/version"), "{error:#}");
+        assert_eq!(fs::read_to_string(&first).expect("read"), "old");
     }
 }

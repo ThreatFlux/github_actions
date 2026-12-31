@@ -1,0 +1,275 @@
+//! Refreshes `Cargo.lock` files for changed manifests. Cargo works in a copy, so
+//! the checkout stays as it is until every update is known.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use walkdir::WalkDir;
+
+use crate::{cargo::should_scan_entry, model::FileUpdate, remote::relative_repository_path};
+
+/// What a pull request with manifest updates does with the lockfiles. The
+/// lockfiles that it does not change are named relative to the repository.
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
+pub struct LockfilePlan {
+    /// The new contents of the lockfiles that change.
+    pub updates: Vec<FileUpdate>,
+    /// The lockfiles and manifests that `updates` was made from, as they are in
+    /// the checkout. The base branch must have the same contents.
+    pub sources: BTreeMap<PathBuf, String>,
+    /// Lockfiles that Git does not track.
+    pub untracked: Vec<PathBuf>,
+    /// Lockfiles that need a refresh by hand.
+    pub stale: Vec<PathBuf>,
+    /// Why there are stale lockfiles.
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum Tracking {
+    Tracked,
+    Untracked,
+    Unknown,
+}
+
+/// Refresh the lockfiles for `manifest_updates` without a change to the checkout.
+/// Only lockfiles that Git tracks are part of the result.
+pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Result<LockfilePlan> {
+    let repo_root = canonical_root(repo_root)?;
+    let mut plan = LockfilePlan::default();
+    if manifest_updates.is_empty() {
+        return Ok(plan);
+    }
+    let mut manifests = Vec::new();
+    let mut reasons = Vec::new();
+    for manifest in discover_lockfile_manifests(&repo_root) {
+        let lockfile = relative_lockfile(&repo_root, &manifest)?;
+        match tracking(&repo_root, &lockfile) {
+            Tracking::Tracked => manifests.push(manifest),
+            Tracking::Untracked => plan.untracked.push(lockfile),
+            Tracking::Unknown => {
+                reasons
+                    .push(format!("Git could not say whether it tracks '{}'", lockfile.display()));
+                plan.stale.push(lockfile);
+            }
+        }
+    }
+    match refresh_in_copy(&repo_root, manifest_updates, &manifests) {
+        Ok(updates) => plan.updates = updates,
+        Err(error) => {
+            reasons.push(format!("{error:#}"));
+            for manifest in &manifests {
+                plan.stale.push(relative_lockfile(&repo_root, manifest)?);
+            }
+        }
+    }
+    if !plan.updates.is_empty() {
+        for update in plan.updates.iter().chain(manifest_updates) {
+            plan.sources.insert(update.file.clone(), read(&update.file)?);
+        }
+    }
+    plan.reason = reasons.join("; ");
+    Ok(plan)
+}
+
+/// The new contents of all lockfiles in the checkout, tracked or not. An error
+/// means that no file may be written.
+pub fn refresh_lockfiles(
+    repo_root: &Path,
+    manifest_updates: &[FileUpdate],
+) -> Result<Vec<FileUpdate>> {
+    let repo_root = canonical_root(repo_root)?;
+    if manifest_updates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let manifests = discover_lockfile_manifests(&repo_root);
+    ensure!(
+        manifests.is_empty() || cargo_runs(&repo_root),
+        "cargo updates also refresh Cargo.lock, and `cargo` could not be run; no file was changed. Install cargo, or open a pull request (`create-pr`) instead. The container action has no cargo"
+    );
+    refresh_in_copy(&repo_root, manifest_updates, &manifests)
+        .context("Cargo.lock could not be refreshed; no file was changed")
+}
+
+fn canonical_root(repo_root: &Path) -> Result<PathBuf> {
+    repo_root
+        .canonicalize()
+        .with_context(|| format!("failed to resolve repository root '{}'", repo_root.display()))
+}
+
+fn relative_lockfile(repo_root: &Path, manifest: &Path) -> Result<PathBuf> {
+    relative_repository_path(repo_root, &manifest.with_file_name("Cargo.lock")).map(PathBuf::from)
+}
+
+fn read(file: &Path) -> Result<String> {
+    fs::read_to_string(file).with_context(|| format!("failed to read '{}'", file.display()))
+}
+
+fn tracking(repo_root: &Path, lockfile: &Path) -> Tracking {
+    let code = Command::new("git")
+        .args(["--literal-pathspecs", "ls-files", "--error-unmatch", "--"])
+        .arg(lockfile)
+        .current_dir(repo_root)
+        .output()
+        .ok()
+        .and_then(|output| output.status.code());
+    match code {
+        Some(0) => Tracking::Tracked,
+        Some(1) => Tracking::Untracked,
+        _ => Tracking::Unknown,
+    }
+}
+
+fn refresh_in_copy(
+    repo_root: &Path,
+    manifest_updates: &[FileUpdate],
+    manifests: &[PathBuf],
+) -> Result<Vec<FileUpdate>> {
+    if manifests.is_empty() {
+        return Ok(Vec::new());
+    }
+    ensure!(cargo_runs(repo_root), "`cargo` could not be run");
+    // Next to the checkout, Cargo finds the same path dependencies and settings
+    // outside of it. That directory can be read-only or part of a workspace.
+    let temporary = std::env::temp_dir();
+    let beside = repo_root.parent().unwrap_or(&temporary);
+    refresh_in_copy_below(beside, repo_root, manifest_updates, manifests).or_else(|error| {
+        refresh_in_copy_below(&temporary, repo_root, manifest_updates, manifests).map_err(|_| error)
+    })
+}
+
+fn refresh_in_copy_below(
+    parent: &Path,
+    repo_root: &Path,
+    manifest_updates: &[FileUpdate],
+    manifests: &[PathBuf],
+) -> Result<Vec<FileUpdate>> {
+    let copy = temporary_resolver_directory(parent)?;
+    copy_resolver_inputs(repo_root, copy.path())?;
+    let in_copy = |file: &Path| -> Result<PathBuf> {
+        Ok(copy.path().join(relative_repository_path(repo_root, file)?))
+    };
+    for update in manifest_updates {
+        fs::write(in_copy(&update.file)?, &update.updated_content)
+            .context("failed to write an updated Cargo manifest")?;
+    }
+
+    let mut updates = Vec::new();
+    for manifest in manifests {
+        let copied = in_copy(manifest)?;
+        run_cargo_update(&copied)?;
+        let file = manifest.with_file_name("Cargo.lock");
+        let updated_content = read(&copied.with_file_name("Cargo.lock"))?;
+        if updated_content != read(&file)? {
+            updates.push(FileUpdate { file, updated_content });
+        }
+    }
+    Ok(updates)
+}
+
+/// Copy what `cargo update` reads. It looks only at the names of Rust files, to
+/// find the targets of each package, so those are created empty.
+fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
+    for entry in WalkDir::new(repo_root).into_iter().filter_entry(should_scan_entry) {
+        let entry = entry.context("failed to list the repository")?;
+        let path = entry.path();
+        let in_cargo_directory =
+            path.parent().and_then(Path::file_name).is_some_and(|name| name == ".cargo");
+        let has_contents = match entry.file_name().to_str() {
+            Some(
+                "Cargo.toml"
+                | "Cargo.lock"
+                | ".cargo-checksum.json"
+                | "rust-toolchain"
+                | "rust-toolchain.toml",
+            ) => true,
+            Some("config" | "config.toml") => in_cargo_directory,
+            _ => false,
+        };
+        let is_rust = path.extension().is_some_and(|extension| extension == "rs");
+        if !entry.file_type().is_file() || !(has_contents || is_rust) {
+            continue;
+        }
+        let target = copy.join(path.strip_prefix(repo_root)?);
+        fs::create_dir_all(target.parent().unwrap_or(copy))
+            .and_then(|()| {
+                if has_contents {
+                    fs::copy(path, &target).map(drop)
+                } else {
+                    fs::write(&target, "")
+                }
+            })
+            .with_context(|| format!("failed to copy '{}'", path.display()))?;
+    }
+    Ok(())
+}
+
+/// A private scratch directory for resolver inputs, including Cargo configuration.
+fn temporary_resolver_directory(parent: &Path) -> Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".github-actions-maintainer-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Create atomically with owner-only permissions: a copied manifest or Cargo
+        // config can be readable even when its original parent directory is private.
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir_in(parent).context("failed to create a temporary resolver directory")
+}
+
+fn cargo_runs(directory: &Path) -> bool {
+    Command::new("cargo")
+        .arg("--version")
+        .current_dir(directory)
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+fn run_cargo_update(manifest: &Path) -> Result<()> {
+    let directory = manifest.parent().context("manifest has no parent directory")?;
+    let output = Command::new("cargo")
+        .args(["update", "--workspace", "--manifest-path"])
+        .arg(manifest)
+        .current_dir(directory)
+        .output()
+        .context("failed to run `cargo update`")?;
+    if !output.status.success() {
+        bail!("cargo update failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(())
+}
+
+fn discover_lockfile_manifests(repo_root: &Path) -> Vec<PathBuf> {
+    WalkDir::new(repo_root)
+        .into_iter()
+        .filter_entry(should_scan_entry)
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| entry.file_type().is_file() && entry.file_name() == "Cargo.lock")
+        .map(|entry| entry.path().with_file_name("Cargo.toml"))
+        .filter(|manifest| manifest.exists())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn resolver_directory_is_private_and_removed_on_drop() {
+        let directory =
+            super::temporary_resolver_directory(&std::env::temp_dir()).expect("resolver directory");
+        let path = directory.path().to_path_buf();
+        let mode = directory.path().metadata().expect("metadata").permissions().mode();
+        assert_eq!(mode & 0o077, 0, "resolver inputs must not be visible to other users");
+        drop(directory);
+        assert!(!path.exists());
+    }
+}

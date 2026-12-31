@@ -65,6 +65,15 @@ fn checkout() -> TempDir {
     dir
 }
 
+/// Let Git track the files of a checkout, without the `ignored` one.
+fn track(dir: &TempDir, ignored: &str) {
+    fs::write(dir.path().join(".gitignore"), ignored).expect("gitignore");
+    for args in [&["init", "--quiet"][..], &["add", "."]] {
+        let git = Command::new("git").args(args).current_dir(dir.path()).status().expect("git");
+        assert!(git.success());
+    }
+}
+
 fn read(dir: &TempDir, file: &str) -> String {
     fs::read_to_string(dir.path().join(file)).expect(file)
 }
@@ -97,6 +106,30 @@ fn blob(server: &mut ServerGuard, content: &str, uploads: usize) -> Mock {
         .with_body(r#"{"sha":"blob"}"#)
         .expect(uploads)
         .create()
+}
+
+/// The files on the base branch of the repository.
+fn base(server: &mut ServerGuard, files: &[(&str, &str)]) -> Vec<Mock> {
+    let entries = files
+        .iter()
+        .map(|(file, _)| {
+            format!(r#"{{"path":"{file}","mode":"100644","type":"blob","sha":"on-base-{file}"}}"#)
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut mocks = vec![
+        server
+            .mock("GET", "/repos/acme/demo/git/trees/basetree")
+            .with_body(format!(r#"{{"tree":[{entries}],"truncated":false}}"#))
+            .create(),
+    ];
+    mocks.extend(files.iter().map(|(file, content)| {
+        server
+            .mock("GET", format!("/repos/acme/demo/git/blobs/on-base-{file}").as_str())
+            .with_body(content)
+            .create()
+    }));
+    mocks
 }
 
 fn pull_request(server: &mut ServerGuard, body: Matcher) -> Mock {
@@ -199,7 +232,9 @@ fn applying_with_cargo_updates_every_file() {
 #[test]
 fn a_pull_request_contains_the_refreshed_lockfile() {
     let dir = checkout();
+    track(&dir, "");
     let (mut server, _mocks) = server();
+    let _base = base(&mut server, &[("Cargo.toml", MANIFEST), ("Cargo.lock", LOCKFILE)]);
     let manifest = blob(&mut server, r#"leaf = \\"1\.1\.0"#, 1);
     let lockfile = blob(&mut server, NEW_CHECKSUM, 1);
     let _pull = pull_request(&mut server, Matcher::Any);
@@ -233,16 +268,101 @@ fn a_pull_request_without_cargo_names_the_stale_lockfile() {
 #[test]
 fn a_pull_request_leaves_an_ignored_lockfile_out() {
     let dir = checkout();
-    fs::write(dir.path().join(".gitignore"), "Cargo.lock\n").expect("gitignore");
-    for args in [&["init", "--quiet"][..], &["add", "."]] {
-        let git = Command::new("git").args(args).current_dir(dir.path()).status().expect("git");
-        assert!(git.success());
-    }
+    track(&dir, "Cargo.lock\n");
     let (mut server, _mocks) = server();
     let manifest = blob(&mut server, r#"leaf = \\"1\.1\.0"#, 1);
-    let _pull = pull_request(&mut server, Matcher::Any);
+    let _pull = pull_request(&mut server, Matcher::Regex(String::from(r"1\.1\.0\\n\\n---")));
     let output = update(dir.path(), &server, None, &[&PROPOSE[..], &["--cargo"]].concat());
     let printed = text(&output);
-    assert!(output.status.success() && !printed.contains("::warning::"), "{printed}");
+    assert!(output.status.success(), "{printed}");
+    assert!(printed.contains("::warning::This pull request leaves `Cargo.lock` out"), "{printed}");
     manifest.assert();
+}
+
+#[test]
+fn a_pull_request_needs_git_to_confirm_a_lockfile() {
+    let dir = checkout();
+    let (mut server, _mocks) = server();
+    let manifest = blob(&mut server, r#"leaf = \\"1\.1\.0"#, 1);
+    let pull = pull_request(&mut server, Matcher::Regex(String::from("not update `Cargo.lock`")));
+    let output = update(dir.path(), &server, None, &[&PROPOSE[..], &["--cargo"]].concat());
+    let printed = text(&output);
+    assert!(output.status.success(), "{printed}");
+    assert!(printed.contains("Reason: Git could not say"), "{printed}");
+    manifest.assert();
+    pull.assert();
+}
+
+#[test]
+fn a_stale_checkout_publishes_nothing() {
+    let (other_lock, other_manifest) = (format!("{LOCKFILE}\n"), format!("{MANIFEST}\n"));
+    let lock = ("Cargo.lock", LOCKFILE);
+    let manifest = ("Cargo.toml", MANIFEST);
+    for (case, checked_out, on_base, message) in [
+        ("changed base", LOCKFILE, vec![manifest, ("Cargo.lock", &other_lock)], "'Cargo.lock' on"),
+        ("dirty lockfile", &other_lock, vec![manifest, lock], "'Cargo.lock' on"),
+        ("new lockfile", LOCKFILE, vec![manifest], "'Cargo.lock' is not on the base branch"),
+        (
+            "changed manifest",
+            LOCKFILE,
+            vec![("Cargo.toml", &other_manifest), lock],
+            "'Cargo.toml' on",
+        ),
+    ] {
+        let dir = checkout();
+        fs::write(dir.path().join("Cargo.lock"), checked_out).expect("lockfile");
+        track(&dir, "");
+        let (mut server, _mocks) = server();
+        let _base = base(&mut server, &on_base);
+        let branch = server.mock("POST", "/repos/acme/demo/git/refs").expect(0).create();
+        let output = update(dir.path(), &server, None, &[&PROPOSE[..], &["--cargo"]].concat());
+        let printed = text(&output);
+        assert!(!output.status.success() && printed.contains(message), "{case}: {printed}");
+        branch.assert();
+    }
+}
+
+#[test]
+fn a_failed_plan_changes_no_file() {
+    let (server, _mocks) = server();
+    for args in [&["--all", "--workflows-path", "missing"][..], &["--all"]] {
+        let dir = checkout();
+        if args.len() == 1 {
+            // Cargo cannot find the new version of the dependency.
+            fs::remove_dir_all(dir.path().join("vendor/leaf")).expect("remove dependency");
+        }
+        let output = update(dir.path(), &server, None, args);
+        assert!(!output.status.success(), "{args:?}: {}", text(&output));
+        assert_eq!(read(&dir, "Cargo.toml"), MANIFEST, "{args:?}");
+        assert_eq!(read(&dir, "Cargo.lock"), LOCKFILE, "{args:?}");
+        assert_eq!(read(&dir, ".github/workflows/ci.yml"), WORKFLOW, "{args:?}");
+    }
+}
+
+#[test]
+fn a_path_dependency_can_be_outside_the_checkout() {
+    let dir = checkout();
+    for (file, content) in [
+        ("app/Cargo.toml", format!("{MANIFEST}leaf-tools = {{ path = \"../tools\" }}\n")),
+        ("app/Cargo.lock", LOCKFILE.to_owned()),
+        ("app/src/lib.rs", String::new()),
+        (
+            "tools/Cargo.toml",
+            String::from("[package]\nname = \"leaf-tools\"\nversion = \"0.1.0\"\n"),
+        ),
+        ("tools/src/lib.rs", String::new()),
+    ] {
+        let path = dir.path().join(file);
+        fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+        fs::write(path, content).expect(file);
+    }
+    let (server, _mocks) = server();
+    let output = update(&dir.path().join("app"), &server, None, &["--cargo"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(read(&dir, "app/Cargo.lock").contains(NEW_CHECKSUM));
+    let copies = fs::read_dir(dir.path()).expect("list").filter(|entry| {
+        let name = entry.as_ref().expect("entry").file_name();
+        name.to_string_lossy().starts_with(".github-actions-maintainer-")
+    });
+    assert_eq!(copies.count(), 0, "the copy is removed");
 }
