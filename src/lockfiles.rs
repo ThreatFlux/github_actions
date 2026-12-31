@@ -8,7 +8,7 @@ use std::{
     process::Command,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use walkdir::WalkDir;
 
 use crate::{cargo::should_scan_entry, model::FileUpdate, remote::relative_repository_path};
@@ -19,8 +19,9 @@ use crate::{cargo::should_scan_entry, model::FileUpdate, remote::relative_reposi
 pub struct LockfilePlan {
     /// The new contents of the lockfiles that change.
     pub updates: Vec<FileUpdate>,
-    /// The lockfiles and manifests that `updates` was made from, as they are in
-    /// the checkout. The base branch must have the same contents.
+    /// The changed manifests and the lockfiles in `updates`, as they are in the
+    /// checkout. The base branch must have the same contents, because the pull
+    /// request replaces whole files.
     pub sources: BTreeMap<PathBuf, String>,
     /// Lockfiles that Git does not track.
     pub untracked: Vec<PathBuf>,
@@ -68,13 +69,18 @@ pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Resu
             }
         }
     }
-    if !plan.updates.is_empty() {
-        for update in plan.updates.iter().chain(manifest_updates) {
-            plan.sources.insert(update.file.clone(), read(&update.file)?);
-        }
+    for update in plan.updates.iter().chain(manifest_updates) {
+        plan.sources.insert(update.file.clone(), read(&update.file)?);
     }
     plan.reason = reasons.join("; ");
     Ok(plan)
+}
+
+/// The lockfiles that [`refresh_lockfiles`] handles, relative to the repository.
+pub fn find_lockfiles(repo_root: &Path) -> Result<Vec<PathBuf>> {
+    let repo_root = canonical_root(repo_root)?;
+    let manifests = discover_lockfile_manifests(&repo_root);
+    manifests.iter().map(|manifest| relative_lockfile(&repo_root, manifest)).collect()
 }
 
 /// The new contents of all lockfiles in the checkout, tracked or not. An error
@@ -162,7 +168,13 @@ fn refresh_in_copy_below(
     let mut updates = Vec::new();
     for manifest in manifests {
         let copied = in_copy(manifest)?;
-        run_cargo_update(&copied)?;
+        run_cargo_update(&copied).map_err(|error| {
+            // The copy is gone when the message is read.
+            let [copy, root] = [copy.path(), repo_root].map(|path| path.display().to_string());
+            let manifest = manifest.strip_prefix(repo_root).unwrap_or(manifest).display();
+            let error = format!("{error:#}").replace(&copy, &root);
+            anyhow!("cargo update failed for '{manifest}': {error}")
+        })?;
         let file = manifest.with_file_name("Cargo.lock");
         let updated_content = read(&copied.with_file_name("Cargo.lock"))?;
         if updated_content != read(&file)? {
@@ -241,9 +253,9 @@ fn run_cargo_update(manifest: &Path) -> Result<()> {
         .arg(manifest)
         .current_dir(directory)
         .output()
-        .context("failed to run `cargo update`")?;
+        .context("failed to run it")?;
     if !output.status.success() {
-        bail!("cargo update failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
     Ok(())
 }

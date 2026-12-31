@@ -19,7 +19,7 @@ use github_actions_maintainer::{
     CargoUpdateOptions, CargoUpdater, CratesIoClient, FileUpdate, GitHubClient, LockfilePlan,
     PinMode, PinOptions, PolicyOptions, PolicyReport, PolicyScanner, PullRequestOptions,
     RemoteUpdatePublisher, UpdateChange, UpdateMode, UpdateOptions, WorkflowPinner,
-    WorkflowUpdater, plan_lockfiles, refresh_lockfiles, write_file_updates,
+    WorkflowUpdater, find_lockfiles, plan_lockfiles, refresh_lockfiles, write_file_updates,
 };
 use release_cli::{ReleaseArgs, run_release};
 
@@ -500,17 +500,26 @@ struct PlannedUpdates {
 }
 
 fn apply_updates(plan: &PlannedUpdates, repo_root: &Path, dry_run: bool) -> Result<()> {
+    let mut files = plan.files.clone();
     if !dry_run {
-        let mut files = refresh_lockfiles(repo_root, &plan.manifests)?;
-        files.extend_from_slice(&plan.files);
+        files.extend(refresh_lockfiles(repo_root, &plan.manifests)?);
         write_file_updates(&files)?;
     }
     println!(
         "{} {} dependency updates across {} files.",
         if dry_run { "Would apply" } else { "Applied" },
         plan.changes.len(),
-        count_changed_files(&plan.files)
+        count_changed_files(&files)
     );
+    if dry_run && !plan.manifests.is_empty() {
+        let lockfiles = find_lockfiles(repo_root)?;
+        if !lockfiles.is_empty() {
+            println!(
+                "Not counted or checked: applying them also refreshes {} with cargo.",
+                names_of(&lockfiles)
+            );
+        }
+    }
     print_update_changes(&plan.changes);
     Ok(())
 }
@@ -555,17 +564,18 @@ fn propose_updates(
     Ok(())
 }
 
+fn names_of(lockfiles: &[PathBuf]) -> String {
+    let names = lockfiles.iter().map(|lockfile| format!("`{}`", lockfile.display()));
+    names.collect::<Vec<_>>().join(", ")
+}
+
 /// Warn about the lockfiles that a pull request does not update, and return a
 /// note for its description when that breaks builds with `--locked`.
 fn lockfile_note(plan: &LockfilePlan) -> Option<String> {
-    let names = |lockfiles: &[PathBuf]| {
-        let names = lockfiles.iter().map(|lockfile| format!("`{}`", lockfile.display()));
-        names.collect::<Vec<_>>().join(", ")
-    };
     if !plan.untracked.is_empty() {
         println!(
             "::warning::This pull request leaves {} out, because Git does not track it.",
-            names(&plan.untracked)
+            names_of(&plan.untracked)
         );
     }
     if plan.stale.is_empty() {
@@ -573,7 +583,7 @@ fn lockfile_note(plan: &LockfilePlan) -> Option<String> {
     }
     let note = format!(
         "This pull request does not update {}. Builds with `--locked` can fail until you run `cargo update --workspace` next to each lockfile on this branch.",
-        names(&plan.stale)
+        names_of(&plan.stale)
     );
     // A workflow command ends at the end of the line.
     let reason = plan.reason.split_whitespace().collect::<Vec<_>>().join(" ");

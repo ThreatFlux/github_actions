@@ -32,7 +32,7 @@ pub use cargo::{CargoDependencyEntry, CargoUpdateOptions, CargoUpdateReport, Car
 pub use conventional::{BumpLevel, CommitKind, ConventionalCommit};
 pub use crates_io::CratesIoClient;
 pub use github::{CommitInfo, CommitRange, GitHubClient, ReleaseInfo, TagInfo};
-pub use lockfiles::{LockfilePlan, plan_lockfiles, refresh_lockfiles};
+pub use lockfiles::{LockfilePlan, find_lockfiles, plan_lockfiles, refresh_lockfiles};
 pub use model::{
     FileUpdate, PinChange, PinReport, PolicySeverity, PolicyViolation, PolicyViolationType,
     ScriptType, ScriptUsage, UpdateChange, UpdateChangeKind, WorkflowAction,

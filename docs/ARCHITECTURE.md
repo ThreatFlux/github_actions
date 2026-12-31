@@ -13,7 +13,7 @@
 - `policy`: reports explicit Bash/Python script usage and baseline workflow policy findings without modifying files
 - `release`: computes the next version from conventional commits, then publishes the release commit, tag, and GitHub Release, or stages them on a release pull request
 - one container action (root `action.yml`) exposes all five commands through its `command` input
-- remote PR mode: stages updated workflow content into GitHub blobs, trees, commits, branch refs, and a pull request without shelling out to `git`
+- remote PR mode: stages updated workflow content into GitHub blobs, trees, commits, branch refs, and a pull request. This publishing goes through the API only, without shelling out to `git`. Planning cargo updates before it runs `git ls-files` and `cargo update` on the local checkout, where they are installed
 
 That keeps the original intent visible while making the executed dependency immutable.
 
@@ -26,6 +26,7 @@ That keeps the original intent visible while making the executed dependency immu
 - `src/policy.rs`: read-only workflow policy and script-usage scanning
 - `src/update.rs`: version-aware update and status orchestration
 - `src/cargo.rs`: Cargo manifest scanning and registry-backed dependency updates
+- `src/lockfiles.rs`: refreshes `Cargo.lock` files with `cargo` in a private copy of the checkout, and asks `git` which of them a pull request may contain
 - `src/crates_io.rs`: blocking crates.io API client with retry handling
 - `src/version_pins.rs`, `src/version_pin_config.rs`, `src/version_pins_cli.rs`: declared version pins: configuration, lookup, comparison and rewrites
 - `src/apt.rs`: read-only apt package index lookup
