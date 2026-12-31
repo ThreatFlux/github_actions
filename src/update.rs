@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::BTreeMap, fmt::Write as _, fs, path::PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -182,7 +182,7 @@ pub fn write_file_updates(file_updates: &[FileUpdate]) -> Result<()> {
         let mut message = format!("failed to write '{}'", update.file.display());
         for (written, original) in file_updates[..index].iter().zip(&originals) {
             if let Err(error) = fs::write(&written.file, original) {
-                message += &format!("; '{}' stays changed: {error}", written.file.display());
+                write!(message, "; '{}' stays changed: {error}", written.file.display())?;
             }
         }
         return Err(error).context(message);
