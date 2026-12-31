@@ -394,6 +394,43 @@ fn a_refused_release_stays_an_error_when_none_is_published() {
     assert!(format!("{error:#}").contains("Validation Failed"), "{error:#}");
 }
 
+/// GitHub may have created the draft before the gateway failed, and it would
+/// accept a second one. A rate limit is refused before anything is created.
+#[test]
+fn a_draft_is_sent_again_only_when_github_did_not_take_it() {
+    for (first_answer, requests) in [(502, 1), (429, 2)] {
+        let temp_dir = write_fixture_repo();
+        let mut server = Server::new();
+        let _fixture = mock_merged_release(&mut server);
+        let _later = super::mock_later_manifest(&mut server, "advancedsha", "0.2.3");
+        let _tag_object = super::super::mock_tag_object(&mut server);
+        let _tag = mock_tag(&mut server, V, TagStyle::Annotated, TagAnswer::Created);
+        let sent = AtomicUsize::new(0);
+        let drafts = server
+            .mock("POST", "/repos/acme/demo/releases")
+            .match_body(Matcher::Regex(String::from(r#""draft":true"#)))
+            .expect(requests)
+            .with_status_code_from_request(move |_| match sent.fetch_add(1, Ordering::SeqCst) {
+                0 => first_answer,
+                _ => 201,
+            })
+            .with_body(r#"{"html_url":"https://github.com/acme/demo/releases/1","draft":true}"#)
+            .create();
+
+        let result = publisher_with_quick_retries(&server)
+            .with_draft_release(true)
+            .release_at_head(&create_pr_options(temp_dir.path()), "validatedsha");
+
+        if requests == 1 {
+            let error = result.expect_err("an unclear answer must stop the run");
+            assert!(error.to_string().contains("may exist already"), "{error:#}");
+        } else {
+            assert_eq!(result.expect("release report").outcome, ReleaseOutcome::Released);
+        }
+        drafts.assert();
+    }
+}
+
 /// A `#` would end the path of a request, so the run would ask for another tag.
 #[test]
 fn a_lost_answer_is_recovered_for_every_tag_prefix() {

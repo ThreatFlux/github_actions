@@ -362,8 +362,9 @@ it is handled as described next.
 
 When GitHub refuses the tag, but exactly that tag is there, a run cannot tell
 whether only the answer to its own request was lost or another run for the same
-commit was first. GitHub allows one published release for a tag, so the release
-decides:
+commit was first. This holds for a merged version and for a version commit that
+the run has just made. GitHub allows one published release for a tag, so the
+release decides:
 
 - The run that gets to publish the release reports `released=true`. With
   `update-major-alias` it then also moves the alias, unless the alias cannot move
@@ -372,8 +373,12 @@ decides:
 - Each published release ends with a hidden comment that names its run. A run
   whose release request went through, although the answer was lost, recognizes
   its own release by it and finishes.
-- With `draft-release`, the run stops with an error, because GitHub allows
-  several drafts for one tag.
+- With `draft-release`, the run stops with an error in both cases, because
+  GitHub allows several drafts for one tag. Check that no other release run is
+  active for the version, then create the draft manually.
+- When the request for the draft itself ends in a server error or a timeout, the
+  run stops too and does not send it again. Look for the draft before you create
+  one manually.
 
 For a merged version, a different annotated tag object on the same commit is
 always another run's tag, and this run skips.

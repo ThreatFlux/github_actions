@@ -1222,10 +1222,13 @@ impl GitHubClient {
         payload: &CreateReleaseRequest<'_>,
     ) -> Result<ReleaseInfo> {
         let tag_name = payload.tag_name;
-        let response =
-            self.post_json(&format!("/repos/{owner}/{repository}/releases"), payload, || {
-                format!("create release {tag_name} for {owner}/{repository}")
-            })?;
+        let path = format!("/repos/{owner}/{repository}/releases");
+        let describe = || format!("create release {tag_name} for {owner}/{repository}");
+        let response = if payload.draft {
+            self.post_draft(&path, payload, &describe)?
+        } else {
+            self.post_json(&path, payload, describe)?
+        };
         let release = response.json::<CreatedReleaseResponse>().with_context(|| {
             format!("failed to decode release response for {owner}/{repository}")
         })?;
@@ -1234,6 +1237,31 @@ impl GitHubClient {
             "created release {tag_name} did not report the requested draft state"
         );
         Ok(ReleaseInfo { url: release.html_url })
+    }
+
+    /// GitHub refuses a second published release for a tag, but not a second
+    /// draft. So a request that may have created the draft is not sent again.
+    fn post_draft(
+        &self,
+        path: &str,
+        payload: &CreateReleaseRequest<'_>,
+        describe: &impl Fn() -> String,
+    ) -> Result<Response> {
+        let unclear = || {
+            format!(
+                "the draft release for {} may exist already; look for it before you create one manually",
+                payload.tag_name
+            )
+        };
+        let request =
+            || self.client.post(format!("{}{path}", self.base_url)).with_auth(self).json(payload);
+        let response = self.send_raw(request, describe, false).with_context(unclear)?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        let failure = self.error_from_response(response, &describe());
+        if status.is_server_error() { failure.with_context(unclear) } else { failure }
     }
 
     pub fn ensure_token(&self) -> Result<()> {
@@ -1525,7 +1553,22 @@ impl GitHubClient {
 
     /// Send with retry/backoff and return the first non-retryable response,
     /// whatever its status. Status-specific handling lives in the wrappers.
-    fn send_raw_with_retry<F, D>(&self, mut build_request: F, describe: &D) -> Result<Response>
+    fn send_raw_with_retry<F, D>(&self, build_request: F, describe: &D) -> Result<Response>
+    where
+        F: FnMut() -> RequestBuilder,
+        D: Fn() -> String,
+    {
+        self.send_raw(build_request, describe, true)
+    }
+
+    /// `resend_unclear` also resends after a server error or a timeout, when
+    /// GitHub may have carried out the request already.
+    fn send_raw<F, D>(
+        &self,
+        mut build_request: F,
+        describe: &D,
+        resend_unclear: bool,
+    ) -> Result<Response>
     where
         F: FnMut() -> RequestBuilder,
         D: Fn() -> String,
@@ -1535,7 +1578,11 @@ impl GitHubClient {
         loop {
             match build_request().send() {
                 Ok(response) => {
-                    if Self::should_retry_response(&response) && attempt < self.max_retries {
+                    let may_resend = resend_unclear || !response.status().is_server_error();
+                    if may_resend
+                        && Self::should_retry_response(&response)
+                        && attempt < self.max_retries
+                    {
                         self.sleep_for_retry(response.headers(), attempt);
                         attempt += 1;
                         continue;
@@ -1543,7 +1590,8 @@ impl GitHubClient {
                     return Ok(response);
                 }
                 Err(error) => {
-                    if (error.is_timeout() || error.is_connect()) && attempt < self.max_retries {
+                    let may_resend = error.is_connect() || (resend_unclear && error.is_timeout());
+                    if may_resend && attempt < self.max_retries {
                         thread::sleep(self.calculate_backoff(attempt));
                         attempt += 1;
                         continue;
