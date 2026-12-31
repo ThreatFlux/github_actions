@@ -34,7 +34,9 @@ Security fixes go into the latest release. The moving `v0` tag follows it; a wor
 
 - GitHub workflow rewrites keep the original ref in comments so version intent remains visible.
 - Remote PR mode validates token permissions before attempting branch, commit, or pull request creation.
-- GitHub API calls retry on rate limits, transient network failures, and server-side failures with bounded backoff. The request that creates a draft release is the exception. It is retried after a rate limit or a failed connection, but not after a server error or a timeout, because GitHub may have created the draft and would add a second one. The run then stops; see [how to recover](release/README.md#recover-a-tag-without-a-release).
+- GitHub API calls retry on rate limits, transient network failures, and server-side failures with bounded backoff.
+- The request that creates a draft release is the exception, because GitHub would accept a second draft. It is retried only after a rate limit or a failed connection.
+- After a server error or a timeout, that draft may exist already, so the run stops. See [how to recover](release/README.md#recover-a-tag-without-a-release).
 - Unauthenticated callers receive a clear error when public API rate limits are exhausted.
 
 ### Safe Harbor
