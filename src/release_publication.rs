@@ -42,7 +42,7 @@ impl ReleasePublisher {
         if self.draft_release {
             ensure!(
                 creator == TagCreator::ThisRun,
-                "tag {} is on this commit, but the answer to its creation was lost or another run created it. GitHub allows several drafts for one tag, so this run creates none. Check that no other release run is active for this version, then create the draft release manually",
+                "tag {} is on this commit, but the answer to its creation was lost or another run created it. GitHub allows several drafts for one tag, so this run creates none. Check that no other release run is active for this version and look for an existing draft before you create one manually",
                 prepared.tag
             );
             return self.create_release_object(options, prepared, commit_sha, notes).map(Some);

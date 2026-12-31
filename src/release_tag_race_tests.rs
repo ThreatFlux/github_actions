@@ -364,7 +364,7 @@ fn an_unclear_tag_gets_no_second_draft() {
         .release_at_head(&create_pr_options(temp_dir.path()), "validatedsha")
         .expect_err("a second draft must not be created");
 
-    assert!(error.to_string().contains("no other release run is active"), "{error:#}");
+    assert!(error.to_string().contains("look for an existing draft"), "{error:#}");
     no_draft.assert();
 }
 
@@ -394,11 +394,13 @@ fn a_refused_release_stays_an_error_when_none_is_published() {
     assert!(format!("{error:#}").contains("Validation Failed"), "{error:#}");
 }
 
-/// GitHub may have created the draft before the gateway failed, and it would
-/// accept a second one. A rate limit is refused before anything is created.
+/// GitHub may have created the draft before the gateway failed or the answer was
+/// cut off, and it would accept a second one. A rate limit is refused before anything is created.
 #[test]
 fn a_draft_is_sent_again_only_when_github_did_not_take_it() {
-    for (first_answer, requests) in [(502, 1), (429, 2)] {
+    const DRAFT: &str = r#"{"html_url":"https://github.com/acme/demo/releases/1","draft":true}"#;
+    let cut_off = &DRAFT[..20];
+    for (first_answer, body, requests) in [(502, DRAFT, 1), (201, cut_off, 1), (429, DRAFT, 2)] {
         let temp_dir = write_fixture_repo();
         let mut server = Server::new();
         let _fixture = mock_merged_release(&mut server);
@@ -414,7 +416,7 @@ fn a_draft_is_sent_again_only_when_github_did_not_take_it() {
                 0 => first_answer,
                 _ => 201,
             })
-            .with_body(r#"{"html_url":"https://github.com/acme/demo/releases/1","draft":true}"#)
+            .with_body(body)
             .create();
 
         let result = publisher_with_quick_retries(&server)

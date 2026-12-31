@@ -1229,9 +1229,14 @@ impl GitHubClient {
         } else {
             self.post_json(&path, payload, describe)?
         };
-        let release = response.json::<CreatedReleaseResponse>().with_context(|| {
-            format!("failed to decode release response for {owner}/{repository}")
-        })?;
+        let decoded = response
+            .json::<CreatedReleaseResponse>()
+            .with_context(|| format!("failed to decode release response for {owner}/{repository}"));
+        let release = if payload.draft {
+            decoded.with_context(|| draft_may_exist(tag_name))?
+        } else {
+            decoded?
+        };
         anyhow::ensure!(
             release.draft.unwrap_or(false) == payload.draft,
             "created release {tag_name} did not report the requested draft state"
@@ -1247,12 +1252,7 @@ impl GitHubClient {
         payload: &CreateReleaseRequest<'_>,
         describe: &impl Fn() -> String,
     ) -> Result<Response> {
-        let unclear = || {
-            format!(
-                "the draft release for {} may exist already; look for it before you create one manually",
-                payload.tag_name
-            )
-        };
+        let unclear = || draft_may_exist(payload.tag_name);
         let request =
             || self.client.post(format!("{}{path}", self.base_url)).with_auth(self).json(payload);
         let response = self.send_raw(request, describe, false).with_context(unclear)?;
@@ -1794,6 +1794,12 @@ pub(crate) fn parse_version_tag(tag: &str) -> Option<Version> {
 fn normalize_token(token: &str) -> Option<String> {
     let trimmed = token.trim();
     if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+}
+
+fn draft_may_exist(tag_name: &str) -> String {
+    format!(
+        "the draft release for {tag_name} may exist already; look for it before you create one manually"
+    )
 }
 
 /// A ref or tag name as part of a request path. Its slashes separate segments,

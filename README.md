@@ -64,7 +64,7 @@ Prebuilt archives are attached to each [GitHub release](https://github.com/Threa
 - Can create a remote branch and pull request with labels instead of rewriting the checked-out repo
 - Can scan workflows for explicit Bash/sh and Python usage in `run:` blocks and `shell:` declarations
 - Can report baseline workflow policy findings for unpinned actions, missing explicit permissions, write-level permissions, and missing job timeouts
-- Retries GitHub API calls with exponential backoff and respects `Retry-After` plus rate-limit reset headers
+- Retries GitHub API calls with exponential backoff and respects `Retry-After` plus rate-limit reset headers. Only the request that creates a draft release is not sent again when GitHub may have carried it out
 - Validates token scopes before remote PR creation so missing `repo` or `workflow` permissions fail early
 
 ## CLI
@@ -297,6 +297,8 @@ asset completion. The caller must bind the tag to its exact source, attach and
 verify its complete expected asset inventory, then explicitly publish the draft
 once. GitHub recommends this [draft, attach, publish sequence](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
 for immutable releases. The central publisher never publishes the draft later.
+When a run stops because it cannot tell whether the draft exists, follow
+[Recover a tag without a release](release/README.md#recover-a-tag-without-a-release).
 
 An existing tag still returns `released=false`; a retry never overwrites,
 deletes or republishes its draft or published release. After an asset upload or
@@ -335,7 +337,7 @@ Remote PR mode requires a GitHub token with the equivalent of:
 
 ## Rate Limits
 
-The GitHub client retries transient failures and rate-limited responses. The crates.io client also retries `429` and `5xx` responses with `Retry-After` handling.
+The GitHub client retries transient failures and rate-limited responses, with one exception: it does not send the request for a draft release again after a server error or a timeout, because that could leave two drafts (see [Recover a tag without a release](release/README.md#recover-a-tag-without-a-release)). The crates.io client also retries `429` and `5xx` responses with `Retry-After` handling.
 
 GitHub handling includes:
 

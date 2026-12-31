@@ -374,18 +374,33 @@ release decides:
   whose release request went through, although the answer was lost, recognizes
   its own release by it and finishes.
 - With `draft-release`, the run stops with an error in both cases, because
-  GitHub allows several drafts for one tag. Check that no other release run is
-  active for the version, then create the draft manually.
-- When the request for the draft itself ends in a server error or a timeout, the
-  run stops too and does not send it again. Look for the draft before you create
-  one manually.
+  GitHub allows several drafts for one tag.
+- When the answer to the draft request itself is a server error, a timeout or
+  cut off, the run stops too and does not send the request again.
 
 For a merged version, a different annotated tag object on the same commit is
 always another run's tag, and this run skips.
 
-A skip does not mean that the other run is done. If the GitHub Release is
-missing, check that no release run is still active for the version before you
-create it manually.
+### Recover a tag without a release
+
+A run that skips or stops can leave a tag whose GitHub Release you do not see.
+It can still be coming from another run, or exist as a draft, which only people
+with write access see. To avoid a second one:
+
+1. Wait until no release run is active for the version.
+2. List the releases of the tag, drafts included:
+
+   ```bash
+   gh api --paginate "repos/<owner>/<repo>/releases" \
+     --jq '.[] | select(.tag_name == "<tag>") | [.html_url, .draft] | @tsv'
+   ```
+
+3. If there is one, continue with it. If there are two drafts, keep one.
+4. Only if there is none, create it with `gh release create <tag> --verify-tag`,
+   and add `--draft` when the workflow uses `draft-release`.
+5. Do by hand what the stopped run did not: move the major alias, and start the
+   jobs that wait for `released=true`, where your workflow has them. A rerun finds
+   the tag and skips.
 
 ## Pinning This Action
 
