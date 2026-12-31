@@ -8,15 +8,19 @@ mod version_pins_cli;
 #[path = "cli_tests.rs"]
 mod cli_tests;
 
-use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context as _, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use github_actions_maintainer::{
-    CargoUpdateOptions, CargoUpdater, CratesIoClient, FileUpdate, GitHubClient, PinMode,
-    PinOptions, PolicyOptions, PolicyReport, PolicyScanner, PullRequestOptions,
+    CargoUpdateOptions, CargoUpdater, CratesIoClient, FileUpdate, GitHubClient, LockfilePlan,
+    PinMode, PinOptions, PolicyOptions, PolicyReport, PolicyScanner, PullRequestOptions,
     RemoteUpdatePublisher, UpdateChange, UpdateMode, UpdateOptions, WorkflowPinner,
-    WorkflowUpdater,
+    WorkflowUpdater, plan_lockfiles,
 };
 use release_cli::{ReleaseArgs, run_release};
 
@@ -491,6 +495,8 @@ fn run_update(
     }
 
     if remote_mode {
+        let lockfile_note =
+            add_lockfile_updates(&repo_root, cargo_report.as_ref(), &mut combined_file_updates)?;
         if args.dry_run {
             println!(
                 "Would create a pull request with {} dependency updates across {} files.",
@@ -505,9 +511,10 @@ fn run_update(
             let (owner, repo_name) = resolve_remote_repository(&repo_args)?;
             let publisher = RemoteUpdatePublisher::new(github);
             let result = publisher
-                .publish(
+                .publish_with_note(
                     &combined_file_updates,
                     &combined_changes,
+                    lockfile_note.as_deref(),
                     &PullRequestOptions {
                         repo_root,
                         owner,
@@ -543,6 +550,37 @@ fn run_update(
     print_update_changes(&combined_changes);
 
     Ok(())
+}
+
+/// Add the lockfiles that the manifest updates change. When cargo cannot refresh
+/// them, warn and return a note for the pull request.
+fn add_lockfile_updates(
+    repo_root: &Path,
+    report: Option<&github_actions_maintainer::CargoUpdateReport>,
+    file_updates: &mut Vec<FileUpdate>,
+) -> Result<Option<String>> {
+    let Some(report) = report else {
+        return Ok(None);
+    };
+    let (lockfiles, reason) = match plan_lockfiles(repo_root, &report.file_updates)? {
+        LockfilePlan::Refreshed(updates) => {
+            file_updates.extend(updates);
+            return Ok(None);
+        }
+        LockfilePlan::Stale { lockfiles, reason } => (lockfiles, reason),
+    };
+    let names = lockfiles
+        .iter()
+        .map(|lockfile| format!("`{}`", lockfile.display()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let note = format!(
+        "This pull request does not update {names}. Builds with `--locked` can fail until you run `cargo update --workspace` next to each lockfile on this branch."
+    );
+    // A workflow command ends at the end of the line.
+    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    println!("::warning::{note} Reason: {reason}");
+    Ok(Some(note))
 }
 
 fn parse_labels(raw: &str) -> Vec<String> {

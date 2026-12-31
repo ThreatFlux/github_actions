@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `update --create-pr` with `--cargo` or `--all` puts the refreshed `Cargo.lock` files in the pull request. It changed the manifests only, so builds with `--locked` failed. Where `cargo` cannot refresh them, as in the container action, the run warns and the pull request names the lockfiles that still need `cargo update --workspace`
 - `update` with `--cargo` or `--all` stops before it changes any file when there is a `Cargo.lock` to refresh and `cargo` cannot be run, as in the container action. It failed after it had rewritten the manifests and workflows
 - `update --create-pr` works with the default `--repo .` and other relative paths. It created the branch and then failed with "failed to derive repository-relative path"
 - `reusable-auto-release.yml` with `create-pr` tags a merged release on the commit that passed its checks even when main has moved on since, instead of skipping it. Versions could be merged and never published, because the checks often took longer than the next merge. A version that main went back from after that commit is not tagged there, even if a later commit brings it back, and the run says why it tagged nothing. The release tool does this with the new `--allow-advanced-base` option

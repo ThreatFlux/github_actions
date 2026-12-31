@@ -195,3 +195,54 @@ fn applying_with_cargo_updates_every_file() {
     assert!(read(&dir, "Cargo.lock").contains(NEW_CHECKSUM));
     assert!(read(&dir, ".github/workflows/ci.yml").contains("# v5"));
 }
+
+#[test]
+fn a_pull_request_contains_the_refreshed_lockfile() {
+    let dir = checkout();
+    let (mut server, _mocks) = server();
+    let manifest = blob(&mut server, r#"leaf = \\"1\.1\.0"#, 1);
+    let lockfile = blob(&mut server, NEW_CHECKSUM, 1);
+    let _pull = pull_request(&mut server, Matcher::Any);
+    let output = update(dir.path(), &server, None, &[&PROPOSE[..], &["--cargo"]].concat());
+    let printed = text(&output);
+    assert!(output.status.success(), "{printed}");
+    assert!(!printed.contains("::warning::"), "{printed}");
+    manifest.assert();
+    lockfile.assert();
+    // The checkout is only read.
+    assert_eq!(read(&dir, "Cargo.toml"), MANIFEST);
+    assert_eq!(read(&dir, "Cargo.lock"), LOCKFILE);
+}
+
+#[test]
+fn a_pull_request_without_cargo_names_the_stale_lockfile() {
+    let (dir, empty) = (checkout(), tempfile::tempdir().expect("tempdir"));
+    let (mut server, _mocks) = server();
+    let manifest = blob(&mut server, r#"leaf = \\"1\.1\.0"#, 1);
+    let note = Matcher::Regex(String::from("`Cargo.lock`.*cargo update --workspace"));
+    let pull = pull_request(&mut server, note);
+    let output =
+        update(dir.path(), &server, Some(empty.path()), &[&PROPOSE[..], &["--cargo"]].concat());
+    let printed = text(&output);
+    assert!(output.status.success(), "{printed}");
+    assert!(printed.contains("::warning::") && printed.contains("Cargo.lock"), "{printed}");
+    manifest.assert();
+    pull.assert();
+}
+
+#[test]
+fn a_pull_request_leaves_an_ignored_lockfile_out() {
+    let dir = checkout();
+    fs::write(dir.path().join(".gitignore"), "Cargo.lock\n").expect("gitignore");
+    for args in [&["init", "--quiet"][..], &["add", "."]] {
+        let git = Command::new("git").args(args).current_dir(dir.path()).status().expect("git");
+        assert!(git.success());
+    }
+    let (mut server, _mocks) = server();
+    let manifest = blob(&mut server, r#"leaf = \\"1\.1\.0"#, 1);
+    let _pull = pull_request(&mut server, Matcher::Any);
+    let output = update(dir.path(), &server, None, &[&PROPOSE[..], &["--cargo"]].concat());
+    let printed = text(&output);
+    assert!(output.status.success() && !printed.contains("::warning::"), "{printed}");
+    manifest.assert();
+}

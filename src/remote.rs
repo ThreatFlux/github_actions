@@ -52,6 +52,17 @@ impl RemoteUpdatePublisher {
         changes: &[UpdateChange],
         options: &PullRequestOptions,
     ) -> Result<Option<PullRequestResult>> {
+        self.publish_with_note(file_updates, changes, None, options)
+    }
+
+    /// Like [`Self::publish`], with a note for the reviewer in the description.
+    pub fn publish_with_note(
+        &self,
+        file_updates: &[FileUpdate],
+        changes: &[UpdateChange],
+        note: Option<&str>,
+        options: &PullRequestOptions,
+    ) -> Result<Option<PullRequestResult>> {
         if file_updates.is_empty() {
             return Ok(None);
         }
@@ -111,7 +122,7 @@ impl RemoteUpdatePublisher {
             &options.owner,
             &options.repo,
             &options.title,
-            &generate_pr_body(changes),
+            &generate_pr_body(changes, note),
             &branch_name,
             &base_branch,
         )?;
@@ -196,7 +207,7 @@ pub(crate) fn relative_repository_path(repo_root: &Path, file: &Path) -> Result<
     Ok(path)
 }
 
-fn generate_pr_body(changes: &[UpdateChange]) -> String {
+fn generate_pr_body(changes: &[UpdateChange], note: Option<&str>) -> String {
     let mut body = String::from("This PR updates repository dependencies:\n\n");
 
     for change in changes {
@@ -210,6 +221,12 @@ fn generate_pr_body(changes: &[UpdateChange]) -> String {
             change.to_version
         )
         .expect("writing to a String cannot fail");
+    }
+
+    if let Some(note) = note {
+        body.push_str("\n> [!IMPORTANT]\n> ");
+        body.push_str(note);
+        body.push('\n');
     }
 
     body.push_str("\n---\n");

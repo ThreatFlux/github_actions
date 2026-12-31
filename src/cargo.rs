@@ -3,6 +3,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -13,6 +14,7 @@ use walkdir::{DirEntry, WalkDir};
 use crate::{
     crates_io::CratesIoClient,
     model::{FileUpdate, UpdateChange, UpdateChangeKind},
+    remote::relative_repository_path,
     update::UpdateMode,
 };
 
@@ -41,6 +43,16 @@ pub struct CargoUpdateReport {
     pub entries: Vec<CargoDependencyEntry>,
     pub changes: Vec<UpdateChange>,
     pub file_updates: Vec<FileUpdate>,
+}
+
+/// What happens to the lockfiles when manifest updates are published without
+/// changing the checkout.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum LockfilePlan {
+    /// The new contents of the lockfiles that change.
+    Refreshed(Vec<FileUpdate>),
+    /// Cargo could not refresh these lockfiles, named relative to the repository.
+    Stale { lockfiles: Vec<PathBuf>, reason: String },
 }
 
 #[derive(Debug, Clone)]
@@ -532,6 +544,136 @@ pub(crate) fn get_item_mut<'a>(item: &'a mut Item, path: &[String]) -> Option<&'
     let table_like = item.as_table_like_mut()?;
     let next = table_like.get_mut(&path[0])?;
     get_item_mut(next, &path[1..])
+}
+
+/// Refresh the lockfiles for `manifest_updates` in a temporary copy, so the
+/// checkout stays as it is. A lockfile that Git does not track is left out.
+pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Result<LockfilePlan> {
+    let repo_root = repo_root
+        .canonicalize()
+        .with_context(|| format!("failed to resolve repository root '{}'", repo_root.display()))?;
+    let mut manifests = discover_lockfile_manifests(&repo_root);
+    manifests.retain(|manifest| !is_untracked(&manifest.with_file_name("Cargo.lock")));
+    if manifests.is_empty() || manifest_updates.is_empty() {
+        return Ok(LockfilePlan::Refreshed(Vec::new()));
+    }
+    Ok(refresh_in_copy(&repo_root, manifest_updates, &manifests).map_or_else(
+        |error| LockfilePlan::Stale {
+            lockfiles: manifests
+                .iter()
+                .map(|manifest| {
+                    let lockfile = manifest.with_file_name("Cargo.lock");
+                    lockfile.strip_prefix(&repo_root).map(Path::to_path_buf).unwrap_or(lockfile)
+                })
+                .collect(),
+            reason: format!("{error:#}"),
+        },
+        LockfilePlan::Refreshed,
+    ))
+}
+
+/// Whether Git says that it does not track `file`. Without Git or a repository
+/// nothing is known, and the file counts as tracked.
+fn is_untracked(file: &Path) -> bool {
+    let (Some(directory), Some(name)) = (file.parent(), file.file_name()) else {
+        return false;
+    };
+    Command::new("git")
+        .args(["ls-files", "--error-unmatch", "--"])
+        .arg(name)
+        .current_dir(directory)
+        .output()
+        .is_ok_and(|output| output.status.code() == Some(1))
+}
+
+fn refresh_in_copy(
+    repo_root: &Path,
+    manifest_updates: &[FileUpdate],
+    manifests: &[PathBuf],
+) -> Result<Vec<FileUpdate>> {
+    ensure!(cargo_runs(repo_root), "`cargo` could not be run");
+    let copy = TemporaryDirectory::create()?;
+    copy_resolver_inputs(repo_root, &copy.0)?;
+    let in_copy = |file: &Path| -> Result<PathBuf> {
+        Ok(copy.0.join(relative_repository_path(repo_root, file)?))
+    };
+    for update in manifest_updates {
+        fs::write(in_copy(&update.file)?, &update.updated_content)
+            .context("failed to write an updated Cargo manifest")?;
+    }
+    let copied = manifests.iter().map(|manifest| in_copy(manifest)).collect::<Result<Vec<_>>>()?;
+    refresh_lockfiles(&copied)?;
+
+    let mut updates = Vec::new();
+    for (manifest, copied) in manifests.iter().zip(&copied) {
+        let file = manifest.with_file_name("Cargo.lock");
+        let updated_content = fs::read_to_string(copied.with_file_name("Cargo.lock"))
+            .context("failed to read a refreshed Cargo.lock")?;
+        let current = fs::read_to_string(&file)
+            .with_context(|| format!("failed to read '{}'", file.display()))?;
+        if updated_content != current {
+            updates.push(FileUpdate { file, updated_content });
+        }
+    }
+    Ok(updates)
+}
+
+/// Copy what `cargo update` reads. It looks only at the names of Rust files, to
+/// find the targets of each package, so those are created empty.
+fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
+    for entry in WalkDir::new(repo_root).into_iter().filter_entry(should_scan_entry) {
+        let entry = entry.context("failed to list the repository")?;
+        let path = entry.path();
+        let in_cargo_directory =
+            path.parent().and_then(Path::file_name).is_some_and(|name| name == ".cargo");
+        let has_contents = match entry.file_name().to_str() {
+            Some(
+                "Cargo.toml"
+                | "Cargo.lock"
+                | ".cargo-checksum.json"
+                | "rust-toolchain"
+                | "rust-toolchain.toml",
+            ) => true,
+            Some("config" | "config.toml") => in_cargo_directory,
+            _ => false,
+        };
+        let is_rust = path.extension().is_some_and(|extension| extension == "rs");
+        if !entry.file_type().is_file() || !(has_contents || is_rust) {
+            continue;
+        }
+        let target = copy.join(path.strip_prefix(repo_root)?);
+        fs::create_dir_all(target.parent().unwrap_or(copy))
+            .and_then(|()| {
+                if has_contents {
+                    fs::copy(path, &target).map(drop)
+                } else {
+                    fs::write(&target, "")
+                }
+            })
+            .with_context(|| format!("failed to copy '{}'", path.display()))?;
+    }
+    Ok(())
+}
+
+/// A new directory that is removed again when the value is dropped.
+struct TemporaryDirectory(PathBuf);
+
+impl TemporaryDirectory {
+    fn create() -> Result<Self> {
+        let nanos =
+            SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos());
+        let name = format!("github-actions-maintainer-{}-{nanos}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        // This fails when the path exists, so nothing of others is used.
+        fs::create_dir(&path).with_context(|| format!("failed to create '{}'", path.display()))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TemporaryDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 fn cargo_runs(directory: &Path) -> bool {

@@ -27,7 +27,10 @@ pub mod versioning;
 pub mod workflow;
 
 pub use apt::AptClient;
-pub use cargo::{CargoDependencyEntry, CargoUpdateOptions, CargoUpdateReport, CargoUpdater};
+pub use cargo::{
+    CargoDependencyEntry, CargoUpdateOptions, CargoUpdateReport, CargoUpdater, LockfilePlan,
+    plan_lockfiles,
+};
 pub use conventional::{BumpLevel, CommitKind, ConventionalCommit};
 pub use crates_io::CratesIoClient;
 pub use github::{CommitInfo, CommitRange, GitHubClient, ReleaseInfo, TagInfo};
