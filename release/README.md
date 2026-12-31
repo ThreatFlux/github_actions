@@ -333,9 +333,11 @@ default `GITHUB_TOKEN`, that needs **Allow GitHub Actions to create and approve
 pull requests** turned on in the repository's Actions settings; a GitHub App
 token or PAT with write access to pull requests does not. The option only opens
 the pull request; the merged version still has to be tagged. The reusable
-workflow does that on its run for the merged commit. The raw action example in
-Quick Start skips `chore: release` commits, so with it you need another job that
-tags the merged version.
+workflow does that, on a commit that holds the version and passed its checks.
+[A merged release when main moves on](../README.md#a-merged-release-when-main-moves-on)
+says which commit that can be. The raw action example in Quick Start skips
+`chore: release` commits, so with it you need another job that tags the merged
+version.
 
 ## Concurrency and Races
 

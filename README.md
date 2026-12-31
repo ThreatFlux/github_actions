@@ -789,13 +789,24 @@ matches whatever workflow ref you pinned. Its inputs, outputs, and the
 
 ### A merged release when main moves on
 
-In `create-pr` mode the version is tagged only after the required workflows
-pass on the commit that merged the release pull request. Main often moves on
-before they finish. The run for that commit then still tags it, because the
-version was reviewed there and its checks passed there. From a commit that main
-has moved past, the run does nothing else: it opens no pull request, changes no
-version, and leaves a version that is too low for its commits to the run for
-current main. A manual run still has to target current main.
+In `create-pr` mode the tag goes on the validated commit: the commit on main
+that a run started for and that passed every required workflow. That commit has
+to hold the merged version, still untagged, and the version has to cover every
+commit since the last release. It is often the commit that merged the release
+pull request, but it does not have to be. When a docs commit follows that merge
+and its checks finish first, the tag and the release notes include the docs
+commit. The first run that gets there tags the version, and later runs find it
+tagged.
+
+To build or verify a release, use the commit that its tag points to
+(`git rev-list -n 1 <tag>`), not the merge commit of the release pull request.
+The run also prints it as `release commit`.
+
+Main often moves on before the checks finish. The run for the validated commit
+then still tags it. From a commit that main has moved past, the run does
+nothing else: it opens no pull request, changes no version, and leaves a version
+that is too low for its commits to the run for current main. A manual run still
+has to target current main.
 
 A required workflow that fails or is cancelled on current main no longer ends
 in a green run while a merged version waits for its tag. The run fails and

@@ -132,6 +132,33 @@ fn a_merged_version_is_tagged_on_its_validated_commit_after_the_branch_moved() {
     assert_all(&[head, relation, lookup]);
 }
 
+/// The release merged at A, a docs commit B followed with the same untagged
+/// version, and main reached C before B's checks finished. The run for B tags
+/// B, the commit it validated, and not the merge commit A.
+#[test]
+fn a_later_commit_that_still_holds_the_merged_version_is_tagged_itself() {
+    const FIX_THEN_MERGED_RELEASE_THEN_DOCS: &str = r#"{"total_commits":3,"commits":[{"sha":"fixbbbbbbbb","commit":{"message":"fix(testkit): stop log capture racing"},"parents":[{}]},{"sha":"mergeaaaaaa","commit":{"message":"chore: release v0.2.3 (#86)"},"parents":[{}]},{"sha":"validatedsha","commit":{"message":"docs: explain the testkit"},"parents":[{}]}]}"#;
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let head = mock_head_ref(&mut server, "advancedsha", 2);
+    let relation = mock_relation(&mut server, "ahead", 2);
+    let manifest = mock_manifest(&mut server, "0.2.3");
+    let range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE_THEN_DOCS);
+    let lookup = mock_tag_lookup(&mut server, "v0.2.3", 404, NOT_FOUND);
+    // The tag object has to name `validatedsha`, which is B here.
+    let tagging = mock_tagging(&mut server);
+
+    let report = run(&server, &create_pr_options(temp_dir.path())).expect("tagged release");
+
+    assert_eq!(report.outcome, ReleaseOutcome::Released);
+    assert_eq!(report.tag.as_deref(), Some("v0.2.3"));
+    assert_eq!(report.commit_sha.as_deref(), Some("validatedsha"));
+    assert_all(&range);
+    assert_all(&manifest);
+    assert_all(&tagging);
+    assert_all(&[head, relation, lookup]);
+}
+
 /// The checkout holds another version than the validated commit, so its
 /// version must not become a tag there.
 #[test]
