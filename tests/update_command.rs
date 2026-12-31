@@ -155,6 +155,7 @@ fn update(dir: &Path, server: &ServerGuard, path: Option<&Path>, args: &[&str]) 
         .current_dir(dir)
         .env("PATH", path)
         .env("NO_PROXY", "127.0.0.1")
+        .env("CARGO_TERM_COLOR", "always")
         .env("GITHUB_API_BASE_URL", server.url())
         .env("CRATES_IO_API_BASE_URL", server.url())
         .output()
@@ -391,6 +392,7 @@ fn a_failed_plan_changes_no_file() {
         if args.len() == 1 {
             assert!(printed.contains("cargo update failed for 'Cargo.toml'"), "{printed}");
             assert!(!printed.contains(".github-actions-maintainer-"), "{printed}");
+            assert!(!printed.contains('\u{1b}'), "{printed}");
         }
         assert_eq!(read(&dir, "Cargo.toml"), MANIFEST, "{args:?}");
         assert_eq!(read(&dir, "Cargo.lock"), LOCKFILE, "{args:?}");

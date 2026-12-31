@@ -172,7 +172,7 @@ fn refresh_in_copy_below(
             // The copy is gone when the message is read.
             let [copy, root] = [copy.path(), repo_root].map(|path| path.display().to_string());
             let manifest = manifest.strip_prefix(repo_root).unwrap_or(manifest).display();
-            let error = format!("{error:#}").replace(&copy, &root);
+            let error = format!("{error:#}").replace(as_printed(&copy), as_printed(&root));
             anyhow!("cargo update failed for '{manifest}': {error}")
         })?;
         let file = manifest.with_file_name("Cargo.lock");
@@ -238,6 +238,12 @@ fn temporary_resolver_directory(parent: Option<&Path>) -> Result<tempfile::TempD
         .context("failed to create a temporary resolver directory")
 }
 
+/// A path as Cargo prints it. On Windows, a canonical path starts with `\\?\`, which
+/// Cargo leaves out.
+fn as_printed(path: &str) -> &str {
+    path.strip_prefix(r"\\?\").unwrap_or(path)
+}
+
 fn cargo_runs(directory: &Path) -> bool {
     Command::new("cargo")
         .arg("--version")
@@ -249,7 +255,7 @@ fn cargo_runs(directory: &Path) -> bool {
 fn run_cargo_update(manifest: &Path) -> Result<()> {
     let directory = manifest.parent().context("manifest has no parent directory")?;
     let output = Command::new("cargo")
-        .args(["update", "--workspace", "--manifest-path"])
+        .args(["update", "--color", "never", "--workspace", "--manifest-path"])
         .arg(manifest)
         .current_dir(directory)
         .output()
@@ -273,12 +279,19 @@ fn discover_lockfile_manifests(repo_root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn canonical_windows_paths_are_named_as_cargo_prints_them() {
+        assert_eq!(super::as_printed(r"\\?\C:\work\demo"), r"C:\work\demo");
+        assert_eq!(super::as_printed("/work/demo"), "/work/demo");
+    }
 
+    #[cfg(unix)]
     #[test]
     fn resolver_directory_is_private_and_removed_on_drop() {
+        use std::os::unix::fs::PermissionsExt;
+
         let directory = super::temporary_resolver_directory(None).expect("resolver directory");
         let path = directory.path().to_path_buf();
         let mode = directory.path().metadata().expect("metadata").permissions().mode();
