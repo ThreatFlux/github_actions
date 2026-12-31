@@ -174,6 +174,21 @@ def refreshed_policy(policy, target):
     return proposed
 
 
+def outdated_warning(policy, proposed):
+    reviewed = policy["target"]["stable"]["version"]
+    official = proposed["target"]["stable"]["version"]
+    found = (
+        f"the official Rust {official} images were rebuilt"
+        if official == reviewed
+        else f"Rust {official} is out and the policy still targets {reviewed}"
+    )
+    return (
+        "::warning title=Organization Rust policy is out of date::"
+        f"No policy pull request was opened because writes_enabled is false: {found}."
+        " The proposed policy is in the org-rust-discovery artifact."
+    )
+
+
 def refresh(args, policy, github):
     validate_policy(policy)
     if args.organization != policy["organization"]:
@@ -186,12 +201,15 @@ def refresh(args, policy, github):
             "writes_enabled": policy["writes_enabled"],
             "policy_sha256": fingerprint(policy),
             "checked_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "official_stable": proposed["target"]["stable"],
             "target": policy["target"],
             "proposed_policy": proposed,
         },
         args,
     )
     emit(args.output, result)
+    if result["changed"] and not policy["writes_enabled"]:
+        print(outdated_warning(policy, proposed), flush=True)
     outputs({"changed": result["changed"], "enabled": policy["writes_enabled"]})
 
 

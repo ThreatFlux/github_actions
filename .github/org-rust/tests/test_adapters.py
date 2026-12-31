@@ -6,7 +6,14 @@ import unittest
 from pathlib import Path
 
 from fixtures import CI, policy, target, upgraded
-from adapters import EARLY_SHELL, REVIEWED_SHELLS, patch_file, render, validate_file
+from adapters import (
+    ACTION_PIN,
+    EARLY_SHELL,
+    REVIEWED_SHELLS,
+    patch_file,
+    render,
+    validate_file,
+)
 from api import PolicyError
 from control import select_repositories, validate_policy
 
@@ -130,6 +137,76 @@ class AdapterTests(unittest.TestCase):
                         patch_file(before + original + after, [adapter], upgraded()),
                         before + expected + after,
                     )
+
+    def test_action_pin_moves_do_not_stop_the_compiler_selector_beside_them(self):
+        adapter = {
+            "kind": "plain",
+            "count": 1,
+            "template": f"      - uses: dtolnay/rust-toolchain@{ACTION_PIN}\n"
+            "        with:\n          toolchain: @@RUST_VALUE@@\n",
+        }
+        layout = (
+            "      - uses: dtolnay/rust-toolchain@{}\n"
+            "        with:\n          toolchain: {}\n"
+        )
+        for pin in [
+            "6" * 40 + " # v1",
+            "d" * 40 + "  # v1",
+            "d" * 40 + " # pinned master commit",
+            "d" * 40,
+        ]:
+            with self.subTest(pin=pin):
+                self.assertEqual(
+                    patch_file(layout.format(pin, "1.100.0"), [adapter], upgraded()),
+                    layout.format(pin, "1.101.0"),
+                )
+        for pin in ["v1", "stable", "d" * 39, "d" * 41, "D" * 40, "d" * 40 + " v1"]:
+            with self.subTest(pin=pin), self.assertRaises(PolicyError):
+                patch_file(layout.format(pin, "1.100.0"), [adapter], upgraded())
+        other = layout.format("d" * 40, "1.100.0").replace("dtolnay", "someone")
+        with self.assertRaises(PolicyError):
+            patch_file(other, [adapter], upgraded())
+
+    def test_commented_out_matrix_selector_stops_the_plan(self):
+        catalog = json.loads(
+            Path(__file__).resolve().parents[1].joinpath("policy.json").read_text()
+        )
+        adapters = [
+            adapter
+            for repository in catalog["repositories"]
+            if repository["repository"] == "ThreatFlux/openai_rust_sdk"
+            for file in repository["files"]
+            if file["path"] == ".github/workflows/ci.yml"
+            for adapter in file["adapters"]
+            if "matrix.rust == 'stable'" in adapter["template"]
+        ]
+        self.assertEqual(len(adapters), 1)
+        line = (
+            "      RUSTUP_TOOLCHAIN: ${{ matrix.rust == 'stable' && '1.100.0' || "
+            "matrix.rust == 'nightly' && 'nightly-2026-12-28' || matrix.rust }}\n"
+        )
+        workflow = (
+            "jobs:\n  test:\n    env:\n      # Nightly is pinned.\n"
+            + line
+            + "    steps: []\n"
+        )
+        self.assertEqual(
+            patch_file(workflow, adapters, upgraded()),
+            workflow.replace("1.100.0", "1.101.0"),
+        )
+        for commented in ["#" + line, "# " + line, "      #" + line, "x" + line]:
+            with self.subTest(line=commented), self.assertRaises(PolicyError):
+                patch_file(workflow.replace(line, commented), adapters, upgraded())
+
+    def test_reviewed_templates_never_name_a_literal_action_pin(self):
+        catalog = json.loads(
+            Path(__file__).resolve().parents[1].joinpath("policy.json").read_text()
+        )
+        for repository in catalog["repositories"]:
+            for file in repository["files"]:
+                for adapter in file["adapters"]:
+                    with self.subTest(repository["repository"], path=file["path"]):
+                        self.assertNotRegex(adapter["template"], r"@[0-9a-f]{40}\b")
 
     def test_same_number_msrv_beta_nightly_and_cargo_floor_stay_unchanged(self):
         config = upgraded()
