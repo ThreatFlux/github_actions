@@ -359,6 +359,24 @@ existing release. That includes a tag for the same merged version that another
 run creates while this one checks, as long as both commits are on the same line
 of history.
 
+When GitHub refuses the tag of a merged version, but that exact tag is there, a
+run cannot tell whether only the answer to its own request was lost or another
+run for the same commit was first. GitHub allows one published release for a
+tag, so the release decides:
+
+- The run that gets to publish the release reports `released=true` and moves the
+  alias. In this unclear case the release text ends with a hidden comment that
+  names the run.
+- Every other run skips with `released=false`. A run whose own release request
+  went through, although the answer was lost, recognizes its release and
+  finishes.
+- With `draft-release`, the run stops with an error, because GitHub allows
+  several drafts for one tag.
+
+A skip does not mean that the other run is done. If the GitHub Release is
+missing, check that no release run is still active for the version before you
+create it manually.
+
 ## Pinning This Action
 
 Pin by commit SHA with a version comment, consistent with how this repository

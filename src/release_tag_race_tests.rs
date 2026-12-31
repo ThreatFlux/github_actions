@@ -1,8 +1,8 @@
 //! Two runs can tag the same merged version at once. Only one releases it.
 
 use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use mockito::{Matcher, Mock, Server, ServerGuard};
@@ -12,7 +12,7 @@ use super::{
     mock_head_ref, mock_history, mock_manifest_at, mock_range, mock_relation, run,
     write_fixture_repo,
 };
-use crate::TagStyle;
+use crate::{GitHubClient, ReleasePublisher, TagStyle, github::GitHubClientOptions};
 
 const TAKEN: &str = "Reference already exists";
 
@@ -22,52 +22,33 @@ struct Race {
     existing: Option<&'static str>,
     /// How the tag relates to the validated commit, read from each side.
     relations: [&'static str; 2],
-    style: TagStyle,
     /// `None` when the refusal has to stay an error.
     outcome: Option<ReleaseOutcome>,
 }
 
-const RACES: [Race; 6] = [
+const RACES: [Race; 4] = [
     Race {
         name: "a run for a later commit was first",
         existing: Some("othertagobject"),
         relations: ["ahead", "behind"],
-        style: TagStyle::Annotated,
         outcome: Some(ReleaseOutcome::SkippedTagExists),
     },
     Race {
         name: "a run for an earlier commit was first",
         existing: Some("othertagobject"),
         relations: ["behind", "ahead"],
-        style: TagStyle::Annotated,
         outcome: Some(ReleaseOutcome::SkippedTagExists),
-    },
-    Race {
-        name: "another run for the same commit was first",
-        existing: Some("validatedsha"),
-        relations: ["identical", "identical"],
-        style: TagStyle::Lightweight,
-        outcome: Some(ReleaseOutcome::SkippedTagExists),
-    },
-    Race {
-        name: "an attempt of this run got through, but its answer was lost",
-        existing: Some("tagobjectsha"),
-        relations: ["identical", "identical"],
-        style: TagStyle::Annotated,
-        outcome: Some(ReleaseOutcome::Released),
     },
     Race {
         name: "the tag is on a separate history",
         existing: Some("othertagobject"),
         relations: ["diverged", "diverged"],
-        style: TagStyle::Annotated,
         outcome: None,
     },
     Race {
         name: "refused although there is no tag",
         existing: None,
         relations: ["ahead", "behind"],
-        style: TagStyle::Annotated,
         outcome: None,
     },
 ];
@@ -114,6 +95,16 @@ fn mock_race(server: &mut ServerGuard, race: &Race) -> Vec<Mock> {
     ]
 }
 
+/// A merged 0.2.3 at the validated commit, which the branch has moved past.
+fn mock_merged_release(server: &mut ServerGuard) -> Vec<Mock> {
+    let mut mocks =
+        vec![mock_head_ref(server, "advancedsha", 3), mock_relation(server, "ahead", 2)];
+    mocks.extend(mock_manifest_at(server, "validatedsha", "0.2.3"));
+    mocks.push(mock_history(server, &[("advancedsha", &["validatedsha"])]));
+    mocks.extend(mock_range(server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE));
+    mocks
+}
+
 fn mock_tag_relations(server: &mut ServerGuard, [forward, backward]: [&str; 2]) -> [Mock; 2] {
     let tag = "refs%2Ftags%2Fv0.2.3";
     [(format!("validatedsha...{tag}"), forward), (format!("{tag}...validatedsha"), backward)].map(
@@ -132,34 +123,23 @@ fn only_one_of_two_runs_releases_the_version() {
     for race in RACES {
         let temp_dir = write_fixture_repo();
         let mut server = Server::new();
-        let _head = mock_head_ref(&mut server, "advancedsha", 3);
-        let _relation = mock_relation(&mut server, "ahead", 2);
-        let _validated = mock_manifest_at(&mut server, "validatedsha", "0.2.3");
-        let _history = mock_history(&mut server, &[("advancedsha", &["validatedsha"])]);
-        let _range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE);
+        let _fixture = mock_merged_release(&mut server);
         let race_mocks = mock_race(&mut server, &race);
         let _relations = mock_tag_relations(&mut server, race.relations);
         let _tag_object = super::super::mock_tag_object(&mut server);
-        let releases = race.outcome == Some(ReleaseOutcome::Released);
-        let release = server
-            .mock("POST", "/repos/acme/demo/releases")
-            .expect(usize::from(releases))
-            .with_status(201)
-            .with_body(r#"{"html_url":"https://github.com/acme/demo/releases/tag/v0.2.3"}"#)
-            .create();
+        let no_release = server.mock("POST", "/repos/acme/demo/releases").expect(0).create();
         let alias = Matcher::Regex(String::from("/tags/v0$"));
         let no_alias_read = server.mock("GET", alias.clone()).expect(0).create();
         let no_alias_update = server.mock("PATCH", alias).expect(0).create();
         let mut release_options = create_pr_options(temp_dir.path());
-        release_options.tag_style = race.style;
-        release_options.update_major_alias = !releases;
+        release_options.update_major_alias = true;
 
         let result = run(&server, &release_options);
 
         match (race.outcome, result) {
             (Some(outcome), Ok(report)) => {
                 assert_eq!(report.outcome, outcome, "{}", race.name);
-                assert_eq!(report.commit_sha.is_some(), releases, "{}", race.name);
+                assert_eq!(report.commit_sha, None, "{}", race.name);
             }
             (None, Err(error)) => {
                 assert!(format!("{error:#}").contains(TAKEN), "{}: {error:#}", race.name);
@@ -167,6 +147,239 @@ fn only_one_of_two_runs_releases_the_version() {
             (_, result) => panic!("{}: {result:?}", race.name),
         }
         assert_all(&race_mocks);
-        assert_all(&[release, no_alias_read, no_alias_update]);
+        assert_all(&[no_release, no_alias_read, no_alias_update]);
     }
+}
+
+/// What GitHub answers when this run creates the tag.
+#[derive(Clone, Copy, PartialEq)]
+enum TagAnswer {
+    Created,
+    /// Another run was first with exactly the same tag.
+    Refused,
+    /// The tag is created, but the answer is a gateway error. The retry is refused.
+    Lost,
+}
+
+struct Publication {
+    name: &'static str,
+    style: TagStyle,
+    tag: TagAnswer,
+    /// The body of the release that another run has published by then.
+    by_another_run: Option<&'static str>,
+    release_answer_lost: bool,
+    outcome: ReleaseOutcome,
+}
+
+const UNSIGNED: &str = r#"{"body":"Fixes"}"#;
+const SIGNED: &str = r#"{"body":"Fixes\n\n<!-- automated-release-run: 0123 -->"}"#;
+
+const fn publication(
+    name: &'static str,
+    style: TagStyle,
+    tag: TagAnswer,
+    by_another_run: Option<&'static str>,
+    release_answer_lost: bool,
+) -> Publication {
+    let outcome = if by_another_run.is_some() {
+        ReleaseOutcome::SkippedTagExists
+    } else {
+        ReleaseOutcome::Released
+    };
+    Publication { name, style, tag, by_another_run, release_answer_lost, outcome }
+}
+
+const PUBLICATIONS: [Publication; 9] = {
+    use TagAnswer::{Created, Lost, Refused};
+    use TagStyle::{Annotated, Lightweight};
+    [
+        publication("only run, lightweight, lost tag answer", Lightweight, Lost, None, false),
+        publication("only run, annotated, lost tag answer", Annotated, Lost, None, false),
+        publication("both answers lost", Lightweight, Lost, None, true),
+        publication("lost release answer", Annotated, Created, None, true),
+        publication(
+            "identical tag object, other run done",
+            Annotated,
+            Refused,
+            Some(UNSIGNED),
+            false,
+        ),
+        publication("same commit, other run done", Lightweight, Refused, Some(UNSIGNED), false),
+        publication("two unclear runs, other one done", Annotated, Lost, Some(SIGNED), false),
+        publication("other run stopped after tagging", Annotated, Refused, None, false),
+        publication("an unclear run was faster", Annotated, Created, Some(SIGNED), false),
+    ]
+};
+
+/// Creates the tag once, and shows it from then on.
+fn mock_tag(server: &mut ServerGuard, style: TagStyle, answer: TagAnswer) -> [Mock; 2] {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let requested = Arc::clone(&requests);
+    let sha = if style == TagStyle::Annotated { "tagobjectsha" } else { "validatedsha" };
+    [
+        server
+            .mock("POST", "/repos/acme/demo/git/refs")
+            .match_body(Matcher::Regex(String::from("refs/tags/v0.2.3\"")))
+            .expect(if answer == TagAnswer::Lost { 2 } else { 1 })
+            .with_status_code_from_request(move |_| {
+                match (answer, requests.fetch_add(1, Ordering::SeqCst)) {
+                    (TagAnswer::Created, _) => 201,
+                    (TagAnswer::Lost, 0) => 502,
+                    _ => 422,
+                }
+            })
+            .with_body(format!(r#"{{"message":"{TAKEN}"}}"#))
+            .create(),
+        server
+            .mock("GET", "/repos/acme/demo/git/ref/tags/v0.2.3")
+            .with_status_code_from_request(move |_| {
+                if requested.load(Ordering::SeqCst) == 0 { 404 } else { 200 }
+            })
+            .with_body(format!(r#"{{"ref":"refs/tags/v0.2.3","object":{{"sha":"{sha}"}}}}"#))
+            .create(),
+    ]
+}
+
+/// Takes one release for the tag, like GitHub, and refuses every later one.
+fn mock_single_release(
+    server: &mut ServerGuard,
+    published: &Arc<Mutex<Option<String>>>,
+    answer_lost: bool,
+) -> [Mock; 2] {
+    const URL: &str = "https://github.com/acme/demo/releases/tag/v0.2.3";
+    let (stored, visible, shown) =
+        (Arc::clone(published), Arc::clone(published), Arc::clone(published));
+    [
+        server
+            .mock("POST", "/repos/acme/demo/releases")
+            .with_status_code_from_request(move |request| {
+                let mut release = stored.lock().expect("release");
+                if release.is_some() {
+                    return 422;
+                }
+                *release = Some(request.utf8_lossy_body().expect("body").into_owned());
+                if answer_lost { 502 } else { 201 }
+            })
+            .with_body(format!(r#"{{"html_url":"{URL}"}}"#))
+            .create(),
+        server
+            .mock("GET", "/repos/acme/demo/releases/tags/v0.2.3")
+            .with_status_code_from_request(move |_| {
+                if visible.lock().expect("release").is_some() { 200 } else { 404 }
+            })
+            .with_body_from_request(move |_| {
+                let release = shown.lock().expect("release").clone().unwrap_or_default();
+                format!(r#"{{"html_url":"{URL}",{}"#, release.trim_start_matches('{')).into()
+            })
+            .create(),
+    ]
+}
+
+fn mock_new_alias(server: &mut ServerGuard, hits: usize) -> [Mock; 2] {
+    [
+        server
+            .mock("GET", "/repos/acme/demo/git/ref/tags/v0")
+            .expect(hits)
+            .with_status(404)
+            .with_body(NOT_FOUND)
+            .create(),
+        server
+            .mock("POST", "/repos/acme/demo/git/refs")
+            .match_body(Matcher::Regex(String::from("refs/tags/v0\"")))
+            .expect(hits)
+            .with_status(201)
+            .with_body("{}")
+            .create(),
+    ]
+}
+
+/// Like the action's own client, but it retries without a pause.
+fn publisher_with_quick_retries(server: &ServerGuard) -> ReleasePublisher {
+    let options = GitHubClientOptions {
+        base_url: server.url(),
+        token: Some(String::from("ghp_testtoken")),
+        retry_delay: std::time::Duration::ZERO,
+        ..GitHubClientOptions::default()
+    };
+    let client = GitHubClient::with_options(options).expect("github client");
+    ReleasePublisher::new(client).with_advanced_base(true)
+}
+
+#[test]
+fn a_version_is_published_once_when_the_tag_is_unclear() {
+    for case in PUBLICATIONS {
+        let temp_dir = write_fixture_repo();
+        let mut server = Server::new();
+        let _fixture = mock_merged_release(&mut server);
+        let _later = super::mock_later_manifest(&mut server, "advancedsha", "0.2.3");
+        let _tag_object = super::super::mock_tag_object(&mut server);
+        let tag = mock_tag(&mut server, case.style, case.tag);
+        let published = Arc::new(Mutex::new(case.by_another_run.map(String::from)));
+        let _release = mock_single_release(&mut server, &published, case.release_answer_lost);
+        let releases = case.outcome == ReleaseOutcome::Released;
+        let alias = mock_new_alias(&mut server, usize::from(releases));
+        let mut release_options = create_pr_options(temp_dir.path());
+        release_options.tag_style = case.style;
+        release_options.update_major_alias = true;
+
+        let report = publisher_with_quick_retries(&server)
+            .release_at_head(&release_options, "validatedsha")
+            .unwrap_or_else(|error| panic!("{}: {error:#}", case.name));
+
+        assert_eq!(report.outcome, case.outcome, "{}", case.name);
+        assert_eq!(report.release_url.is_some(), releases, "{}", case.name);
+        assert_eq!(report.major_alias.is_some(), releases, "{}", case.name);
+        if releases {
+            let body = published.lock().expect("release").clone().expect("published");
+            let signed = body.contains("<!-- automated-release-run: ");
+            assert_eq!(signed, case.tag != TagAnswer::Created, "{}", case.name);
+        }
+        tag[0].assert();
+        assert_all(&alias);
+    }
+}
+
+#[test]
+fn an_unclear_tag_gets_no_second_draft() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let _fixture = mock_merged_release(&mut server);
+    let _later = super::mock_later_manifest(&mut server, "advancedsha", "0.2.3");
+    let _tag_object = super::super::mock_tag_object(&mut server);
+    let _tag = mock_tag(&mut server, TagStyle::Annotated, TagAnswer::Refused);
+    let no_draft = server.mock("POST", "/repos/acme/demo/releases").expect(0).create();
+
+    let error = publisher_with_quick_retries(&server)
+        .with_draft_release(true)
+        .release_at_head(&create_pr_options(temp_dir.path()), "validatedsha")
+        .expect_err("a second draft must not be created");
+
+    assert!(error.to_string().contains("no other release run is active"), "{error:#}");
+    no_draft.assert();
+}
+
+#[test]
+fn a_refused_release_stays_an_error_when_none_is_published() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let _fixture = mock_merged_release(&mut server);
+    let _later = super::mock_later_manifest(&mut server, "advancedsha", "0.2.3");
+    let _tag_object = super::super::mock_tag_object(&mut server);
+    let _tag = mock_tag(&mut server, TagStyle::Annotated, TagAnswer::Created);
+    let _refused = server
+        .mock("POST", "/repos/acme/demo/releases")
+        .with_status(422)
+        .with_body(r#"{"message":"Validation Failed"}"#)
+        .create();
+    let _none = server
+        .mock("GET", "/repos/acme/demo/releases/tags/v0.2.3")
+        .with_status(404)
+        .with_body(NOT_FOUND)
+        .create();
+
+    let error = publisher_with_quick_retries(&server)
+        .release_at_head(&create_pr_options(temp_dir.path()), "validatedsha")
+        .expect_err("the refusal must stay visible");
+
+    assert!(format!("{error:#}").contains("Validation Failed"), "{error:#}");
 }

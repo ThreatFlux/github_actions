@@ -352,6 +352,12 @@ struct CreatedReleaseResponse {
     draft: Option<bool>,
 }
 
+#[derive(Debug, Deserialize)]
+struct PublishedReleaseResponse {
+    html_url: String,
+    body: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 struct CreateReferenceRequest<'a> {
     #[serde(rename = "ref")]
@@ -1185,6 +1191,27 @@ impl GitHubClient {
             make_latest: None,
         };
         self.post_release(owner, repository, &payload)
+    }
+
+    /// The published release of `tag_name` and its body. GitHub does not report
+    /// a draft here.
+    pub(crate) fn published_release(
+        &self,
+        owner: &str,
+        repository: &str,
+        tag_name: &str,
+    ) -> Result<Option<(ReleaseInfo, String)>> {
+        let response = self.get_with_retry_allowing_not_found(
+            &format!("/repos/{owner}/{repository}/releases/tags/{tag_name}"),
+            || format!("fetch release {tag_name} for {owner}/{repository}"),
+        )?;
+        let Some(response) = response else {
+            return Ok(None);
+        };
+        let release = response.json::<PublishedReleaseResponse>().with_context(|| {
+            format!("failed to decode release {tag_name} for {owner}/{repository}")
+        })?;
+        Ok(Some((ReleaseInfo { url: release.html_url }, release.body.unwrap_or_default())))
     }
 
     fn post_release(

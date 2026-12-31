@@ -476,7 +476,7 @@ fn print_release_report(report: &ReleaseReport, notes_file: &Path, draft_release
         }
         ReleaseOutcome::SkippedTagExists => {
             println!(
-                "Skipped release: tag {} already exists. If its GitHub Release is missing, create it manually.",
+                "Skipped release: tag {} already exists. If its GitHub Release is missing, check first that no other release run is still active for it, then create it manually.",
                 report.tag.as_deref().unwrap_or_default()
             );
         }
