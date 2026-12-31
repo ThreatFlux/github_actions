@@ -189,7 +189,7 @@ impl RemoteUpdatePublisher {
             let on_base = self.github.release_source_blob(owner, repo, &path, &sha)?;
             ensure!(
                 on_base.as_ref() == source.as_bytes(),
-                "'{path}' on the base branch differs from the file this update was built from; run again"
+                "'{path}' on the base branch differs from the file this update was built from; bring the checkout up to date with it and run again"
             );
         }
         Ok(())
