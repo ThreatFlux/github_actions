@@ -176,6 +176,28 @@ fn a_commit_far_behind_the_branch_is_left_to_the_current_run() {
     assert_all(&no_writes);
 }
 
+/// The number in the first `tip{number}` of a request.
+fn tip(request: &Request) -> usize {
+    let name = request.path_and_query().split("tip").nth(1).expect("a tip in the path");
+    let digits = name.split(|letter: char| !letter.is_ascii_digit()).next().expect("a number");
+    digits.parse().expect("a number")
+}
+
+/// `validatedsha`, then `tip0`, `tip1` and so on up to the requested one.
+fn history_up_to_tip(request: &Request) -> Vec<u8> {
+    let mut parent = String::from("validatedsha");
+    let mut commits = Vec::new();
+    for index in 0..=tip(request) {
+        let sha = format!("tip{index}");
+        commits.push(format!(
+            r#"{{"sha":"{sha}","commit":{{"message":"chore: later"}},"parents":[{{"sha":"{parent}"}}]}}"#
+        ));
+        parent = sha;
+    }
+    let (total, commits) = (commits.len(), commits.join(","));
+    format!(r#"{{"status":"ahead","total_commits":{total},"commits":[{commits}]}}"#).into()
+}
+
 /// A branch that gets a new commit whenever the run reads a manifest, up to
 /// `tip{last}`. `versions` holds the version at `tip0`, `tip1` and so on; the
 /// last one repeats.
@@ -184,10 +206,6 @@ fn mock_moving_branch(
     last: usize,
     versions: &'static [&'static str],
 ) -> Vec<Mock> {
-    fn tip(request: &Request) -> usize {
-        let name = request.path_and_query().split("tip").nth(1).expect("a tip in the path");
-        name.split(|letter: char| !letter.is_ascii_digit()).next().unwrap().parse().unwrap()
-    }
     let moves = Arc::new(AtomicUsize::new(0));
     let at = Arc::clone(&moves);
     vec![
@@ -200,32 +218,15 @@ fn mock_moving_branch(
             .create(),
         server
             .mock("GET", Matcher::Regex(String::from(r"/compare/validatedsha\.\.\.tip\d+\?")))
-            .with_body_from_request(|request| {
-                let commits: Vec<String> = (0..=tip(request))
-                    .map(|index| {
-                        let parent = index
-                            .checked_sub(1)
-                            .map_or_else(|| String::from("validatedsha"), |index| format!("tip{index}"));
-                        format!(
-                            r#"{{"sha":"tip{index}","commit":{{"message":"chore: later"}},"parents":[{{"sha":"{parent}"}}]}}"#
-                        )
-                    })
-                    .collect();
-                format!(
-                    r#"{{"status":"ahead","total_commits":{},"commits":[{}]}}"#,
-                    commits.len(),
-                    commits.join(",")
-                )
-                .into()
-            })
+            .with_body_from_request(history_up_to_tip)
             .create(),
         server
             .mock("GET", Matcher::Regex(String::from(r"/git/trees/tip\d+$")))
             .with_body_from_request(move |request| {
                 moves.fetch_add(1, Ordering::SeqCst);
-                let tip = tip(request);
+                let blob = format!("manifest-tip{}", tip(request));
                 format!(
-                    r#"{{"tree":[{{"path":"Cargo.toml","type":"blob","mode":"100644","sha":"manifest-tip{tip}"}}],"truncated":false}}"#
+                    r#"{{"tree":[{{"path":"Cargo.toml","type":"blob","mode":"100644","sha":"{blob}"}}],"truncated":false}}"#
                 )
                 .into()
             })
