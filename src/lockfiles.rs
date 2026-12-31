@@ -136,15 +136,15 @@ fn refresh_in_copy(
     ensure!(cargo_runs(repo_root), "`cargo` could not be run");
     // Next to the checkout, Cargo finds the same path dependencies and settings
     // outside of it. That directory can be read-only or part of a workspace.
-    let temporary = std::env::temp_dir();
-    let beside = repo_root.parent().unwrap_or(&temporary);
-    refresh_in_copy_below(beside, repo_root, manifest_updates, manifests).or_else(|error| {
-        refresh_in_copy_below(&temporary, repo_root, manifest_updates, manifests).map_err(|_| error)
-    })
+    refresh_in_copy_below(repo_root.parent(), repo_root, manifest_updates, manifests).or_else(
+        |error| {
+            refresh_in_copy_below(None, repo_root, manifest_updates, manifests).map_err(|_| error)
+        },
+    )
 }
 
 fn refresh_in_copy_below(
-    parent: &Path,
+    parent: Option<&Path>,
     repo_root: &Path,
     manifest_updates: &[FileUpdate],
     manifests: &[PathBuf],
@@ -210,7 +210,8 @@ fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
 }
 
 /// A private scratch directory for resolver inputs, including Cargo configuration.
-fn temporary_resolver_directory(parent: &Path) -> Result<tempfile::TempDir> {
+/// Without a `parent` it is in the system's temporary directory.
+fn temporary_resolver_directory(parent: Option<&Path>) -> Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(".github-actions-maintainer-");
     #[cfg(unix)]
@@ -220,7 +221,9 @@ fn temporary_resolver_directory(parent: &Path) -> Result<tempfile::TempDir> {
         // config can be readable even when its original parent directory is private.
         builder.permissions(fs::Permissions::from_mode(0o700));
     }
-    builder.tempdir_in(parent).context("failed to create a temporary resolver directory")
+    parent
+        .map_or_else(|| builder.tempdir(), |parent| builder.tempdir_in(parent))
+        .context("failed to create a temporary resolver directory")
 }
 
 fn cargo_runs(directory: &Path) -> bool {
@@ -264,8 +267,7 @@ mod tests {
 
     #[test]
     fn resolver_directory_is_private_and_removed_on_drop() {
-        let directory =
-            super::temporary_resolver_directory(&std::env::temp_dir()).expect("resolver directory");
+        let directory = super::temporary_resolver_directory(None).expect("resolver directory");
         let path = directory.path().to_path_buf();
         let mode = directory.path().metadata().expect("metadata").permissions().mode();
         assert_eq!(mode & 0o077, 0, "resolver inputs must not be visible to other users");
