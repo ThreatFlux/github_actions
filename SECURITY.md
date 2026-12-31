@@ -4,7 +4,7 @@ This repository ships security tooling and workflow hardening logic, so reports 
 
 ## Supported Versions
 
-Security fixes go into the latest release. The moving `v0` tag follows it; a workflow pinned to a commit SHA has to be updated to receive a fix.
+Security fixes go into the latest release. The moving `v0` tag follows it; a workflow pinned to a full commit has to be updated to receive a fix.
 
 ## Reporting a Vulnerability
 
