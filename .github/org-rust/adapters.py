@@ -10,6 +10,10 @@ EARLY_SHELL = "@@OPTIONAL_EARLY_SHELL@@"
 # move these every week, so they are matched by shape and never rewritten.
 ACTION_PIN = "@@ACTION_PIN@@"
 ACTION_PIN_SHAPE = r"[0-9a-f]{40}(?![0-9a-zA-Z])(?: {1,2}#[^\n]*)?"
+# Whole comment lines between a mapping key and its selector. They carry notes
+# that change with the workflow, so they are skipped and never rewritten.
+COMMENT_LINES = "@@OPTIONAL_COMMENT_LINES@@"
+COMMENT_LINES_SHAPE = r"(?: *#[^\n]*\n)*"
 REVIEWED_SHELLS = (
     'SHELL ["/bin/ash", "-eo", "pipefail", "-c"]\n\n',
     'SHELL ["/bin/bash", "-eo", "pipefail", "-c"]\n\n',
@@ -62,6 +66,7 @@ def expression(template, policy, kind):
         VALUE: "(?P<value>" + alternatives(possibilities(policy, kind)) + ")",
         EARLY_SHELL: "(?:" + alternatives(REVIEWED_SHELLS) + ")?",
         ACTION_PIN: ACTION_PIN_SHAPE,
+        COMMENT_LINES: COMMENT_LINES_SHAPE,
     }
     for style in ["plain", "escaped", "bracketed"]:
         tokens[f"@@RUST_{style}@@"] = alternatives(possibilities(policy, style))

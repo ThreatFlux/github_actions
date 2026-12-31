@@ -49,7 +49,9 @@ instead of guessing. Layout changes require a reviewed adapter change.
 A context that includes a neighbouring action writes its commit pin as
 `@@ACTION_PIN@@`. That matches any full 40-character commit and its comment, so
 routine action updates don't stop the rollout. A tag or a short commit still
-does, and the pin itself is never rewritten.
+does, and the pin itself is never rewritten. `@@OPTIONAL_COMMENT_LINES@@` skips
+whole comment lines, so a selector stays bound to the key above it when a note
+between them changes.
 
 ## Credentials and activation
 

@@ -167,7 +167,8 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaises(PolicyError):
             patch_file(other, [adapter], upgraded())
 
-    def test_commented_out_matrix_selector_stops_the_plan(self):
+    def matrix_selector(self):
+        """The reviewed openai_rust_sdk selector and a workflow that holds it."""
         catalog = json.loads(
             Path(__file__).resolve().parents[1].joinpath("policy.json").read_text()
         )
@@ -190,10 +191,30 @@ class AdapterTests(unittest.TestCase):
             + line
             + "    steps: []\n"
         )
-        self.assertEqual(
-            patch_file(workflow, adapters, upgraded()),
-            workflow.replace("1.100.0", "1.101.0"),
-        )
+        return adapters, line, workflow
+
+    def test_matrix_selector_moves_with_or_without_comments_above_it(self):
+        adapters, _, workflow = self.matrix_selector()
+        comment = "      # Nightly is pinned.\n"
+        for comments in ["", comment, comment * 2]:
+            layout = workflow.replace(comment, comments)
+            with self.subTest(comments=comments):
+                self.assertEqual(
+                    patch_file(layout, adapters, upgraded()),
+                    layout.replace("1.100.0", "1.101.0"),
+                )
+
+    def test_matrix_selector_outside_the_job_environment_stops_the_plan(self):
+        adapters, line, workflow = self.matrix_selector()
+        text = workflow.replace("    env:\n", "    name: |\n")
+        nested = workflow.replace("    env:\n", "    env:\n      OTHER: |\n")
+        for layout in [text, nested, workflow.replace("    env:\n", "")]:
+            self.assertIn(line, layout)
+            with self.subTest(layout=layout), self.assertRaises(PolicyError):
+                patch_file(layout, adapters, upgraded())
+
+    def test_commented_out_matrix_selector_stops_the_plan(self):
+        adapters, line, workflow = self.matrix_selector()
         for commented in ["#" + line, "# " + line, "      #" + line, "x" + line]:
             with self.subTest(line=commented), self.assertRaises(PolicyError):
                 patch_file(workflow.replace(line, commented), adapters, upgraded())
