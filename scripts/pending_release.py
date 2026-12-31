@@ -28,6 +28,9 @@ PRERELEASE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 VERSION = re.compile(
     rf"{NUMBER}\.{NUMBER}\.{NUMBER}(?:-({PRERELEASE}(?:\.{PRERELEASE})*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
 )
+# The release tool keeps each of the three numbers in an unsigned 64-bit integer
+# and does not take a tag beyond that for a version.
+LARGEST_NUMBER = 2**64 - 1
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
@@ -48,9 +51,12 @@ def precedence(version: str) -> tuple | None:
     match = VERSION.fullmatch(version)
     if match is None:
         return None
-    major, minor, patch, prerelease, build = match.groups()
+    prerelease, build = match.group(4, 5)
+    numbers = tuple(int(number) for number in match.group(1, 2, 3))
+    if max(numbers) > LARGEST_NUMBER:
+        return None
     return (
-        int(major), int(minor), int(patch),
+        numbers,
         (0, identifiers(prerelease)) if prerelease else (1, ()),
         identifiers(build) if build else (),
     )
@@ -77,7 +83,8 @@ def release_tags(repository: str, prefix: str) -> set[str]:
     )
     if result.returncode != 0:
         raise PendingError(f"could not list release tags: {result.stderr.strip()}")
-    return {line.removeprefix("refs/tags/") for line in result.stdout.split()}
+    # Git allows other Unicode white space in a tag name, so split only on newlines.
+    return {line.removeprefix("refs/tags/") for line in result.stdout.split("\n") if line}
 
 
 def pending(version: str | None, tags: set[str], prefix: str) -> str:
@@ -85,7 +92,8 @@ def pending(version: str | None, tags: set[str], prefix: str) -> str:
     current = precedence(version) if version else None
     if version is None or current is None or f"{prefix}{version}" in tags:
         return ""
-    released = [key for tag in tags if (key := precedence(tag.removeprefix(prefix)))]
+    names = (tag.removeprefix(prefix) for tag in tags if tag.startswith(prefix))
+    released = [key for name in names if (key := precedence(name))]
     return version if not released or current > max(released) else ""
 
 

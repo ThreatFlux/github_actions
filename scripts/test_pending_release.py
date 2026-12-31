@@ -36,7 +36,7 @@ class PendingReleaseTests(unittest.TestCase):
         keys = [PENDING.precedence(version) for version in ordered]
         self.assertEqual(sorted(reversed(keys)), keys)
         self.assertEqual(len(set(keys)), len(keys))
-        for invalid in ["1.0", "01.0.0", "1.0.0-01", "1.0.0-", "1.0.0+", "1.0.0-a..b", "v1.0.0"]:
+        for invalid in ["1.0", "01.0.0", "1.0.0-01", "1.0.0-", "1.0.0+", "1.0.0-a..b", "v1.0.0", f"1.0.{2**64}"]:
             with self.subTest(version=invalid):
                 self.assertIsNone(PENDING.precedence(invalid))
 
@@ -46,6 +46,11 @@ class PendingReleaseTests(unittest.TestCase):
             tags = PENDING.release_tags("acme/demo", "release+v")
         self.assertEqual(run.call_args.args[0][3], "repos/acme/demo/git/matching-refs/tags/release%2Bv")
         self.assertEqual(PENDING.pending("0.7.5", tags, "release+v"), "0.7.5")
+
+    def test_a_tag_name_with_unicode_white_space_stays_one_name(self):
+        with mock.patch.object(PENDING.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="refs/tags/v0.7.4\nrefs/tags/v0.9.0\u00a0old\n")
+            self.assertEqual(PENDING.release_tags("acme/demo", "v"), {"v0.7.4", "v0.9.0\u00a0old"})
 
     def test_a_blank_prefix_means_the_default_as_in_the_release_tool(self):
         for prefix, expected in [("", "v"), (" ", "v"), ("v", "v"), ("sdk-v", "sdk-v")]:
