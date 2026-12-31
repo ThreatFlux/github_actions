@@ -9,7 +9,7 @@ use super::{
     mock_head_ref, mock_tag_lookup, mock_tag_object, mock_tags, options, publisher,
     write_fixture_repo,
 };
-use crate::ReleaseReport;
+use crate::{AdvancedBaseSkip, ReleaseReport};
 
 const TAGS_V022: &str = r#"[{"name":"v0.2.2","commit":{"sha":"tag022sha"}}]"#;
 const NOT_FOUND: &str = r#"{"message":"Not Found"}"#;
@@ -237,16 +237,23 @@ fn a_merge_during_the_run_does_not_stop_the_tag() {
 /// its own latest tag.
 #[test]
 fn a_version_the_branch_took_back_is_not_tagged() {
-    for (first_read, head_version, outcome) in [
-        ("advancedsha", "0.2.2", ReleaseOutcome::SkippedAdvancedBase),
-        ("validatedsha", "0.2.2", ReleaseOutcome::SkippedAdvancedBase),
-        ("advancedsha", "0.2.4", ReleaseOutcome::Released),
+    const WITHDRAWN: ReleaseOutcome =
+        ReleaseOutcome::SkippedAdvancedBase(AdvancedBaseSkip::Withdrawn);
+    for (first_read, head_version, dry_run, outcome) in [
+        ("advancedsha", "0.2.2", false, WITHDRAWN),
+        ("validatedsha", "0.2.2", false, WITHDRAWN),
+        ("advancedsha", "0.2.4", false, ReleaseOutcome::Released),
+        // A dry run names what the real run would do.
+        ("advancedsha", "0.2.2", true, WITHDRAWN),
+        ("advancedsha", "0.2.4", true, ReleaseOutcome::DryRun),
     ] {
         let temp_dir = write_fixture_repo();
         let mut server = Server::new();
         let _first = mock_head_ref(&mut server, first_read, 1);
         let _last = mock_head_ref(&mut server, "advancedsha", 1);
         let _relation = mock_relation(&mut server, "ahead", 2);
+        let mut release_options = create_pr_options(temp_dir.path());
+        release_options.dry_run = dry_run;
         let _validated = mock_manifest_at(&mut server, "validatedsha", "0.2.3");
         let head = mock_manifest_at(&mut server, "advancedsha", head_version);
         let _range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE);
@@ -257,9 +264,9 @@ fn a_version_the_branch_took_back_is_not_tagged() {
             mock_no_writes(&mut server)
         };
 
-        let report = run(&server, &create_pr_options(temp_dir.path())).expect("a decided run");
+        let report = run(&server, &release_options).expect("a decided run");
 
-        assert_eq!(report.outcome, outcome, "{first_read} {head_version}");
+        assert_eq!(report.outcome, outcome, "{first_read} {head_version} {dry_run}");
         assert_all(&head);
         assert_all(&writes);
     }
@@ -349,13 +356,18 @@ fn a_merge_during_the_run_cannot_let_another_checkout_choose_the_version() {
 /// proposal from it would be built on a stale base.
 #[test]
 fn an_older_commit_never_bumps_proposes_or_corrects() {
-    for (tags, base_tag, range) in [
+    for (tags, base_tag, range, skip) in [
         // Released already; the fix after it belongs to the current head.
-        (super::TAGS_V023, "v0.2.3", FEAT_AND_FIX),
+        (super::TAGS_V023, "v0.2.3", FEAT_AND_FIX, AdvancedBaseSkip::NothingPending),
         // Merged as a patch, but its range needs a minor release.
-        (TAGS_V022, "v0.2.2", FEAT_AND_FIX),
+        (TAGS_V022, "v0.2.2", FEAT_AND_FIX, AdvancedBaseSkip::VersionTooLow),
         // A later commit was tagged with a higher version in the meantime.
-        (r#"[{"name":"v0.2.4","commit":{"sha":"latersha"}}]"#, "v0.2.4", super::CHORE_ONLY),
+        (
+            r#"[{"name":"v0.2.4","commit":{"sha":"latersha"}}]"#,
+            "v0.2.4",
+            super::CHORE_ONLY,
+            AdvancedBaseSkip::NothingPending,
+        ),
     ] {
         let temp_dir = write_fixture_repo();
         let mut server = Server::new();
@@ -367,7 +379,7 @@ fn an_older_commit_never_bumps_proposes_or_corrects() {
 
         let report = run(&server, &create_pr_options(temp_dir.path())).expect("skipped release");
 
-        assert_eq!(report.outcome, ReleaseOutcome::SkippedAdvancedBase, "{tags}");
+        assert_eq!(report.outcome, ReleaseOutcome::SkippedAdvancedBase(skip), "{tags}");
         assert_eq!(report.tag, None);
         assert_all(&range);
         assert_all(&no_writes);
@@ -402,7 +414,10 @@ fn a_release_tag_after_a_thousand_others_still_sets_the_range() {
 
     let report = run(&server, &create_pr_options(temp_dir.path())).expect("skipped release");
 
-    assert_eq!(report.outcome, ReleaseOutcome::SkippedAdvancedBase);
+    assert_eq!(
+        report.outcome,
+        ReleaseOutcome::SkippedAdvancedBase(AdvancedBaseSkip::VersionTooLow)
+    );
     assert_eq!(report.tag, None);
     assert_all(&pages);
     range.assert();
@@ -548,8 +563,11 @@ fn the_gate_and_the_publisher_agree_on_pending_versions() {
 
         let report = run(&server, &release_options).expect("pending check");
 
-        let expected =
-            if case.pending { ReleaseOutcome::DryRun } else { ReleaseOutcome::SkippedAdvancedBase };
+        let expected = if case.pending {
+            ReleaseOutcome::DryRun
+        } else {
+            ReleaseOutcome::SkippedAdvancedBase(AdvancedBaseSkip::NothingPending)
+        };
         assert_eq!(report.outcome, expected, "{} with {:?}", case.version, case.tags);
         assert_all(&no_writes);
     }

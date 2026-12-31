@@ -38,8 +38,8 @@ pub use model::{
 pub use pinning::{PinMode, PinOptions, WorkflowPinner};
 pub use policy::{PolicyOptions, PolicyReport, PolicyScanner, PolicySummary};
 pub use release::{
-    ReleaseAction, ReleaseOptions, ReleaseOutcome, ReleasePhase, ReleasePublisher, ReleaseReport,
-    TagStyle,
+    AdvancedBaseSkip, ReleaseAction, ReleaseOptions, ReleaseOutcome, ReleasePhase,
+    ReleasePublisher, ReleaseReport, TagStyle,
 };
 pub use remote::{PullRequestOptions, PullRequestResult, RemoteUpdatePublisher};
 pub use update::{UpdateMode, UpdateOptions, UpdateReport, VersionEntry, WorkflowUpdater};

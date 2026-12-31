@@ -117,7 +117,7 @@ Options for `release`, which also takes `--repo`, `--token`, `--owner`, `--repo-
 - `--phase`: `all` (default), `bump` to commit the version bump without tagging it, or `tag` to release the version the manifest already holds
 - `--draft-release`: leave a new release unpublished for separately verified native assets; defaults to `false`
 - `--expected-head`: optional exact branch commit that passed validation; fail before release analysis or writes if the branch head differs
-- `--allow-advanced-base`: with `--expected-head` and `--create-pr`, still tag the merged version that commit holds after the branch has moved past it; defaults to `false`, and fails without a nonempty `--expected-head`
+- `--allow-advanced-base`: with `--expected-head` and `--create-pr`, still tag the merged version that commit holds after the branch has moved past it, unless it is too low for its commits or the branch has gone back to a lower one; defaults to `false`, and fails without a nonempty `--expected-head`
 - `--analysis-sha`: immutable candidate commit for a read-only preview; bind commit history and consulted Cargo data to this source, never the moving main head
 
 Command behavior:
@@ -390,7 +390,7 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `check-policies` | `policy` | `true` | Report unpinned actions, permission, and job timeout findings. |
 | `fail-on-findings` | `policy` | `false` | Fail the action when the scan reports any finding. |
 | `expected-head` | `release` | none | Exact validated branch commit; reject a different branch head before release analysis or writes. |
-| `allow-advanced-base` | `release` | `false` | With `expected-head` and `create-pr`, still tag the merged version that commit holds after the branch has moved past it. Nothing else is written from an older commit. Fails when `expected-head` is missing or blank. |
+| `allow-advanced-base` | `release` | `false` | With `expected-head` and `create-pr`, still tag the merged version that commit holds after the branch has moved past it. Nothing else is written from an older commit. The version is not tagged when it is too low for its commits, or when the branch has gone back to a lower one since. Fails when `expected-head` is missing or blank. |
 | `analysis-sha` | `release` | none | Immutable commit for a dry-run preview; cannot enable writes or be combined with `expected-head`. |
 | `bump` | `release` | `auto` | `auto`, `major`, `minor`, or `patch`. |
 | `minimum-bump` | `release` | none | Lowest bump to release with `auto`: `major`, `minor`, or `patch`. Requires `create-pr`. |
@@ -808,16 +808,17 @@ then still tags it. From a commit that main has moved past, the run does
 nothing else: it opens no pull request, changes no version, and leaves a version
 that is too low for its commits to the run for current main. If main has gone
 back to a lower version in the meantime, for example with a revert, the release
-was withdrawn and nothing is tagged. A manual run still has to target current
-main.
+was withdrawn and nothing is tagged. The log says which of these applies. A
+manual run still has to target current main.
 
 A required workflow that fails or is cancelled on current main no longer ends
 in a green run while a merged version waits for its tag. The run fails and
 names the version. Rerun the check or merge a fix; the next successful run on
 main tags it. Checks that are still running are not an error. When main has
 moved past the commit, the run only warns if every required workflow also
-started for current main, because the run there decides. It fails if one did
-not, for example because a path filter skipped it for a docs-only commit.
+started for current main, because the run there decides. Check that run instead.
+If one did not start there, for example because a path filter skipped it for a
+docs-only commit, this run fails.
 
 Two conditions in the calling workflow get in the way of this. Remove them when
 you adopt a release that has this behavior:
@@ -909,7 +910,7 @@ What the computed version means depends on the mode:
 |---|---|---|---|
 | either | Manifest version is lower than the highest tag | None: the run fails with `Cargo.toml version <manifest> is lower than the latest release tag <tag>` | Nothing; it fails the same way |
 | push (`create-pr: false`) | Any other state | Manifest version bumped by the strongest conventional commit since the highest tag (or by `bump`) | Commit the manifest and lockfile rewrite to the base branch (fast-forward only), create the annotated tag (and the major alias when enabled), publish the GitHub Release, and run `dispatch-workflows` |
-| `create-pr: true` | An untagged manifest version covers the commits since the highest tag, or this is the first release | The existing manifest version | Tag the validated base branch head, publish its GitHub Release, and run `dispatch-workflows` |
+| `create-pr: true` | An untagged manifest version covers the commits since the highest tag, or this is the first release | The existing manifest version | Tag the validated commit, publish its GitHub Release, and run `dispatch-workflows` |
 | `create-pr: true` | Later commits require a larger bump than the untagged manifest version | The corrected version computed from the highest tag, with a higher open proposal retained in automatic mode | Open or refresh a release pull request and wait for it to merge |
 | `create-pr: true` | Manifest version equals the highest tag | The version computed from the manifest, with a higher open proposal retained in automatic mode | Open or refresh a release pull request and wait for it to merge |
 

@@ -54,6 +54,19 @@ class DependencyReleaseGateTests(unittest.TestCase):
         self.commit("chore(deps): bump zip", zip_version="9.10")
         self.assertEqual(self.bump(), "patch")
 
+    def test_a_tag_the_release_tool_does_not_take_for_a_version_is_ignored(self):
+        for tag in [
+            "v18446744073709551616.0.0",  # beyond an unsigned 64-bit integer
+            "v9.0.0\u00a0old",  # a nonbreaking space is part of the name
+            "v09.0.0",
+            "v\u0669.0.0",  # a digit, but not an ASCII one
+        ]:
+            self.git("tag", tag)
+        self.commit("deps(deps): bump zip", zip_version="9.10")
+        self.assertEqual(self.bump(), "patch")
+        self.git("tag", "v18446744073709551615.0.0", "HEAD~1")
+        self.assertEqual(self.bump(), "")
+
     def test_a_dev_requirement_does_not_release(self):
         self.commit("chore(deps): bump rstest", rstest="0.27")
         self.assertEqual(self.bump(), "")

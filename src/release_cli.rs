@@ -10,8 +10,8 @@ use std::{
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
 use github_actions_maintainer::{
-    BumpLevel, GitHubClient, ReleaseAction, ReleaseOptions, ReleaseOutcome, ReleasePhase,
-    ReleasePublisher, ReleaseReport, TagStyle,
+    AdvancedBaseSkip, BumpLevel, GitHubClient, ReleaseAction, ReleaseOptions, ReleaseOutcome,
+    ReleasePhase, ReleasePublisher, ReleaseReport, TagStyle,
 };
 
 use crate::resolve_repository;
@@ -50,8 +50,9 @@ pub struct ReleaseArgs {
 
     /// With `--expected-head` and `--create-pr`, still tag the merged version
     /// that commit holds after the branch has moved past it. Nothing else is
-    /// written from an older commit: no bump, no commit, no pull request.
-    /// Fails when `--expected-head` is missing or blank.
+    /// written from an older commit: no bump, no commit, no pull request. The
+    /// version is not tagged when it is too low for its commits, or when the
+    /// branch has gone back to a lower one since. Fails when `--expected-head` is missing or blank.
     #[arg(long, env = "INPUT_ALLOW-ADVANCED-BASE", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
     pub allow_advanced_base: bool,
 
@@ -422,6 +423,22 @@ fn print_release_pull_request(report: &ReleaseReport, notes_file: &Path) {
     println!("- release notes written to {}", notes_file.display());
 }
 
+/// Say why nothing is tagged on a validated commit that holds `version`.
+fn advanced_base_skip_line(skip: AdvancedBaseSkip, version: &str) -> String {
+    let reason = match skip {
+        AdvancedBaseSkip::NothingPending => format!(
+            "Nothing to tag here: the branch has moved past the validated commit, and version {version} there is not above the latest release tag."
+        ),
+        AdvancedBaseSkip::VersionTooLow => format!(
+            "Version {version} is not tagged: the branch has moved past the validated commit, and {version} is too low for the commits since the last release."
+        ),
+        AdvancedBaseSkip::Withdrawn => format!(
+            "Version {version} is not tagged: the branch has moved past the validated commit and gone back to a lower version, so that release was withdrawn."
+        ),
+    };
+    format!("{reason} The run for the current head decides.")
+}
+
 /// Print the human-readable summary of a release run to the action log.
 fn print_release_report(report: &ReleaseReport, notes_file: &Path, draft_release: bool) {
     match report.outcome {
@@ -446,10 +463,8 @@ fn print_release_report(report: &ReleaseReport, notes_file: &Path, draft_release
                 "Skipped release: the branch advanced past the analyzed commit. Re-run against the new head."
             );
         }
-        ReleaseOutcome::SkippedAdvancedBase => {
-            println!(
-                "Nothing to tag here: the branch has moved past the validated commit, and that commit holds no merged version that is still to be tagged. The run for the current head decides."
-            );
+        ReleaseOutcome::SkippedAdvancedBase(skip) => {
+            println!("{}", advanced_base_skip_line(skip, &report.current_version));
         }
         ReleaseOutcome::SkippedTagExists => {
             println!(
@@ -470,9 +485,11 @@ fn print_release_report(report: &ReleaseReport, notes_file: &Path, draft_release
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use github_actions_maintainer::{ReleaseAction, ReleaseOutcome, ReleaseReport};
+    use github_actions_maintainer::{
+        AdvancedBaseSkip, ReleaseAction, ReleaseOutcome, ReleaseReport,
+    };
 
-    use super::dry_run_lines;
+    use super::{advanced_base_skip_line, dry_run_lines};
 
     /// A dry-run report for `current -> next` taking `action`.
     fn dry_run_report(
@@ -509,6 +526,28 @@ mod tests {
 
     const NOTHING_WRITTEN: &str =
         "- nothing was written to the repository: no commit, branch, tag, pull request, or release";
+
+    /// An operator has to see a withdrawn release apart from a commit that
+    /// never held a version to tag.
+    #[test]
+    fn each_reason_to_tag_nothing_behind_the_branch_is_named() {
+        for (skip, expected) in [
+            (
+                AdvancedBaseSkip::NothingPending,
+                "Nothing to tag here: the branch has moved past the validated commit, and version 0.2.3 there is not above the latest release tag. The run for the current head decides.",
+            ),
+            (
+                AdvancedBaseSkip::VersionTooLow,
+                "Version 0.2.3 is not tagged: the branch has moved past the validated commit, and 0.2.3 is too low for the commits since the last release. The run for the current head decides.",
+            ),
+            (
+                AdvancedBaseSkip::Withdrawn,
+                "Version 0.2.3 is not tagged: the branch has moved past the validated commit and gone back to a lower version, so that release was withdrawn. The run for the current head decides.",
+            ),
+        ] {
+            assert_eq!(advanced_base_skip_line(skip, "0.2.3"), expected);
+        }
+    }
 
     /// Push mode commits, tags, and releases in the same run.
     #[test]

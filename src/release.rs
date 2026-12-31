@@ -95,10 +95,21 @@ pub enum ReleaseOutcome {
     SkippedNoReleasableChanges,
     SkippedRace,
     SkippedTagExists,
-    /// The base branch moved past the validated commit, and that commit holds
-    /// no merged version that can be tagged as it is, or the branch went back
-    /// to a lower version since. The run for the current head decides instead.
-    SkippedAdvancedBase,
+    /// The base branch moved past the validated commit, and nothing is tagged
+    /// there. The run for the current head decides instead.
+    SkippedAdvancedBase(AdvancedBaseSkip),
+}
+
+/// Why a run tags nothing on a validated commit the base branch moved past.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum AdvancedBaseSkip {
+    /// The version there is not above the latest release tag.
+    NothingPending,
+    /// The version there is too low for the commits since the last release.
+    VersionTooLow,
+    /// The branch went back to a lower version since, which withdrew the
+    /// release.
+    Withdrawn,
 }
 
 /// What a run does once its analysis finds a version to release, or on a dry
@@ -440,14 +451,24 @@ impl ReleasePublisher {
         options: &ReleaseOptions,
         analysis: Analysis,
     ) -> Result<ReleaseReport> {
-        if analysis.manifest_unreleased()
-            && analysis.release_pr_correction(self.pre_v1_breaking_minor)?.is_none()
-        {
+        let skip = if !analysis.manifest_unreleased() {
+            AdvancedBaseSkip::NothingPending
+        } else if analysis.release_pr_correction(self.pre_v1_breaking_minor)?.is_some() {
+            AdvancedBaseSkip::VersionTooLow
+        } else if options.dry_run && self.withdrawn_at_head(options, &analysis)? {
+            // A real run checks this right before it writes the tag.
+            AdvancedBaseSkip::Withdrawn
+        } else {
             return self.release_manifest_version(options, analysis);
-        }
+        };
         let mut report = initial_report(&analysis, None);
-        report.outcome = ReleaseOutcome::SkippedAdvancedBase;
+        report.outcome = ReleaseOutcome::SkippedAdvancedBase(skip);
         Ok(report)
+    }
+
+    fn withdrawn_at_head(&self, options: &ReleaseOptions, analysis: &Analysis) -> Result<bool> {
+        let head = self.github.branch_head_sha(&options.owner, &options.repo, &analysis.branch)?;
+        Ok(self.version_at_commit(options, &head)? < analysis.current)
     }
 
     /// Whether this run may finish on a commit the base branch has moved past.
@@ -928,7 +949,7 @@ impl ReleasePublisher {
         if tag_still_valid
             && self.version_at_commit(options, &current_head)? < prepared.next_version
         {
-            report.outcome = ReleaseOutcome::SkippedAdvancedBase;
+            report.outcome = ReleaseOutcome::SkippedAdvancedBase(AdvancedBaseSkip::Withdrawn);
             return Ok(());
         }
         report.commit_sha = Some(commit_sha.clone());
