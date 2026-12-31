@@ -29,8 +29,28 @@ impl GitHubClient {
         repository: &str,
         commit_sha: &str,
     ) -> Result<BTreeMap<String, String>> {
+        self.regular_files(owner, repository, commit_sha, "?recursive=1")
+    }
+
+    /// The same for the top folder alone, which stays small in any repository.
+    pub(crate) fn regular_root_files_at_commit(
+        &self,
+        owner: &str,
+        repository: &str,
+        commit_sha: &str,
+    ) -> Result<BTreeMap<String, String>> {
+        self.regular_files(owner, repository, commit_sha, "")
+    }
+
+    fn regular_files(
+        &self,
+        owner: &str,
+        repository: &str,
+        commit_sha: &str,
+        query: &str,
+    ) -> Result<BTreeMap<String, String>> {
         let response = self.get_with_retry(
-            &format!("/repos/{owner}/{repository}/git/trees/{commit_sha}?recursive=1"),
+            &format!("/repos/{owner}/{repository}/git/trees/{commit_sha}{query}"),
             || format!("read tracked release source at {commit_sha}"),
         )?;
         let source = response.json::<SourceTree>().context("decode tracked release source tree")?;

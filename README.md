@@ -1,18 +1,29 @@
 # GitHub Actions Maintainer
 
-[![CI](https://github.com/ThreatFlux/github-actions-maintainer/actions/workflows/ci.yml/badge.svg)](https://github.com/ThreatFlux/github_actions/actions/workflows/ci.yml)
-[![Security](https://github.com/ThreatFlux/github-actions-maintainer/actions/workflows/security.yml/badge.svg)](https://github.com/ThreatFlux/github_actions/actions/workflows/security.yml)
+[![CI](https://github.com/ThreatFlux/github_actions/actions/workflows/ci.yml/badge.svg)](https://github.com/ThreatFlux/github_actions/actions/workflows/ci.yml)
+[![Security](https://github.com/ThreatFlux/github_actions/actions/workflows/security.yml/badge.svg)](https://github.com/ThreatFlux/github_actions/actions/workflows/security.yml)
+[![Crates.io](https://img.shields.io/crates/v/github-actions-maintainer.svg)](https://crates.io/crates/github-actions-maintainer)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.101.0-orange.svg)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/rust-1.97.1%2B-orange.svg)](https://www.rust-lang.org)
 
-General-purpose dependency maintenance in Rust, built from the ThreatFlux Rust CI/CD template. The shipped capabilities cover secure GitHub Action pinning plus latest-version reporting and updates for both GitHub Actions and cargo packages.
+A Rust CLI and a container action that keep GitHub Actions and cargo dependencies current. It pins action refs to commit SHAs, reports and updates action and cargo versions, scans workflows against a baseline policy, and cuts releases from conventional commits. This repository also holds the reusable release workflows that ThreatFlux repositories call.
 
-Development and stable CI use Rust 1.101.0; the minimum supported compiler remains
-1.97.1. See [the modernization evidence](docs/MODERNIZATION.md) for dependency,
-workflow and compatibility validation.
+## Table of Contents
 
-The Docker builder uses the official Rust 1.101.0 image pinned by digest. It
-installs and verifies 1.101.0 before building the project.
+- [What It Does](#what-it-does)
+- [Installation](#installation)
+- [Current Features](#current-features)
+- [CLI](#cli)
+- [Token Permissions](#token-permissions)
+- [Rate Limits](#rate-limits)
+- [GitHub Action Usage](#github-action-usage)
+- [Release flow](#release-flow)
+- [Reusable Auto Release Workflow](#reusable-auto-release-workflow)
+- [Reusable Crate Chain Workflow](#reusable-crate-chain-workflow)
+- [Migrating to the Unified Action](#migrating-to-the-unified-action)
+- [Development](#development)
+- [Security](#security)
+- [License](#license)
 
 ## What It Does
 
@@ -30,6 +41,15 @@ and rewrites them to immutable commit SHAs while keeping the original ref as a c
 
 That preserves operator intent while eliminating runtime drift from moving tags and branches.
 
+## Installation
+
+```bash
+cargo install github-actions-maintainer --locked
+github-actions-maintainer pin --dry-run
+```
+
+Prebuilt archives are attached to each [GitHub release](https://github.com/ThreatFlux/github_actions/releases), and the same CLI ships as a container image, `ghcr.io/threatflux/github_actions`. In a workflow, use the [action](#github-action-usage) instead.
+
 ## Current Features
 
 - Pins the ref already declared in the workflow instead of upgrading to a newer major automatically
@@ -44,10 +64,12 @@ That preserves operator intent while eliminating runtime drift from moving tags 
 - Can create a remote branch and pull request with labels instead of rewriting the checked-out repo
 - Can scan workflows for explicit Bash/sh and Python usage in `run:` blocks and `shell:` declarations
 - Can report baseline workflow policy findings for unpinned actions, missing explicit permissions, write-level permissions, and missing job timeouts
-- Retries GitHub API calls with exponential backoff and respects `Retry-After` plus rate-limit reset headers
+- Retries GitHub API calls with exponential backoff and respects `Retry-After` plus rate-limit reset headers. Only the request that creates a draft release is not sent again when GitHub may have carried it out
 - Validates token scopes before remote PR creation so missing `repo` or `workflow` permissions fail early
 
 ## CLI
+
+The examples run the tool from a checkout of this repository. With an installed binary, replace `cargo run --` with `github-actions-maintainer`.
 
 ```bash
 cargo run -- pin --dry-run
@@ -62,7 +84,7 @@ cargo run -- policy --fail-on-findings
 cargo run -- pin --repo /path/to/repo --workflows-path .github/workflows
 ```
 
-Options:
+Options for `pin`, `update`, `status` and `policy` (`github-actions-maintainer <command> --help` lists them all):
 
 - `--repo`: repository root to scan, defaults to `.`
 - `--workflows-path`: relative workflow directory, defaults to `.github/workflows`
@@ -79,10 +101,23 @@ Options:
 - `--labels`, `--title`, `--commit-message`, `--base-branch`, `--branch-name`: control remote PR creation
 - `--check-scripts` / `--check-policies`: enable or disable the `policy` script and policy scans, both enabled by default
 - `--fail-on-findings`: make `policy` exit non-zero when it finds script usage or policy violations
+
+Options for `release`, which also takes `--repo`, `--token`, `--owner`, `--repo-name`, `--base-branch`, `--commit-message` and `--dry-run`:
+
+- `--bump`: `auto` (default, from conventional commits), `major`, `minor` or `patch`
+- `--minimum-bump`: lowest bump to release with `--bump auto`; requires `--create-pr`
+- `--pre-v1-breaking-minor`: infer a minor bump for breaking changes before 1.0
+- `--tag-prefix`: prefix for release tags, defaults to `v`
+- `--tag-style`: `annotated` (default) or `lightweight`
+- `--update-major-alias`: also move the major alias tag, such as `v0`, forward. An alias on a later commit stays, and one that can't move forward stays with a warning
+- `--notes-file`: where release notes are written, defaults to `release_notes.md`. A dry run writes them too, and a file already there is replaced
+- `--create-pr`: stage the release on a pull request instead of publishing directly
+- `--release-branch`: branch for that pull request, defaults to `automation/release`
 - `--extra-files`: comma-separated files to stage into the release commit alongside the version rewrites
 - `--phase`: `all` (default), `bump` to commit the version bump without tagging it, or `tag` to release the version the manifest already holds
 - `--draft-release`: leave a new release unpublished for separately verified native assets; defaults to `false`
-- `--expected-head`: optional exact branch commit that passed validation; fail before release analysis or writes if the branch head differs
+- `--expected-head`: optional exact branch commit that passed validation; by default, fail before release analysis or writes if the branch head differs. The one exception is `--allow-advanced-base` with `--create-pr`, under the conditions listed there
+- `--allow-advanced-base`: with `--expected-head`, `--create-pr` and `--phase all`, and without `--extra-files`, still tag the merged version that commit holds after the branch has moved past it, unless it is too low for its commits, the branch went to a lower one after that commit, or the run can't confirm that it did not; defaults to `false`, and fails without a nonempty `--expected-head`
 - `--analysis-sha`: immutable candidate commit for a read-only preview; bind commit history and consulted Cargo data to this source, never the moving main head
 
 Command behavior:
@@ -101,6 +136,8 @@ Cargo update support currently manages registry-backed dependencies that declare
 - `regex = { version = "~1.10.0" }`
 
 The updater preserves the existing requirement operator where possible and skips unsupported forms such as multi-range requirements, `path` dependencies, `git` dependencies, and `workspace = true` references.
+
+Applying cargo updates to a checkout also runs `cargo update --workspace` for each `Cargo.lock`, so `cargo` must be on the `PATH`. The container action has no `cargo`: use `create-pr` or `dry-run` for cargo updates there. A pull request opened with `--create-pr` changes the manifests only, so refresh `Cargo.lock` on its branch before you merge it.
 
 Policy scanning reports:
 
@@ -212,7 +249,7 @@ cargo run -- update \
   --cargo \
   --create-pr \
   --owner ThreatFlux \
-  --repo-name githubWorkFlowChecker \
+  --repo-name github_actions \
   --token "$GITHUB_TOKEN"
 ```
 
@@ -241,12 +278,12 @@ cargo run -- release \
 `release` runs entirely through the GitHub REST API — no `git`, `gh`, or `cargo` binaries are needed at runtime — so it works inside minimal containers:
 
 1. Reads the current version from `Cargo.toml` (`[package].version`, falling back to `[workspace.package].version`).
-2. Finds the latest `--tag-prefix` semver tag and classifies the conventional commits since it (`feat:` → minor, `fix:` → patch, `!`/`BREAKING CHANGE` → major). Merge commits are skipped. When no commit warrants a release it exits successfully with `released=false`; `--bump major|minor|patch` forces a release.
+2. Finds the latest `--tag-prefix` semver tag and classifies the conventional commits since it (`feat:` → minor, `fix:` → patch, `!`/`BREAKING CHANGE` → major). Merge commits are skipped, except that with `--create-pr` a breaking-change marker on one counts. When no commit warrants a release it exits successfully with `released=false`; `--bump major|minor|patch` forces a release.
 3. Rewrites the version across workspace member manifests, internal dependency pins, and `Cargo.lock`. Independently locked tracked consumers such as `fuzz/` also update the owned path package and its explicit lock references; their own package versions remain unchanged.
-4. Creates the release commit directly on the base branch (fast-forward only — if the branch advanced past the analyzed head, the run skips cleanly), the `vX.Y.Z` tag (annotated by default so provenance checks like `git cat-file -t` pass; `--tag-style lightweight` opts out), an optional moving major alias tag (`--update-major-alias`), and the GitHub Release with grouped release notes: Breaking Changes, Features, and Bug Fixes. A release with none of those (for example `--bump patch` over `ci:`, `build:`, `chore:`, and `docs:` commits) lists its other conventional commits under Maintenance instead, leaving out the tool's own `chore: release vX.Y.Z` bump commit.
+4. Creates the release commit directly on the base branch (fast-forward only — if the branch advanced past the analyzed head, the run skips cleanly), the `vX.Y.Z` tag (annotated by default so provenance checks like `git cat-file -t` pass; `--tag-style lightweight` opts out), an optional major alias tag that only moves forward (`--update-major-alias`), and the GitHub Release with grouped release notes: Breaking Changes, Features, and Bug Fixes. A release with none of those (for example `--bump patch` over `ci:`, `build:`, `chore:`, and `docs:` commits) lists its other conventional commits under Maintenance instead, leaving out the tool's own `chore: release vX.Y.Z` bump commit.
 5. Writes release notes to `--notes-file` and `released`/`version`/`tag`/`commit`/`release-url`/`notes-file` outputs to `$GITHUB_OUTPUT` when set.
 
-Automation that gates a specific commit should pass `--expected-head <full-commit-sha>` (action input `expected-head`). A different head or a later publication race fails the guarded request. Read-only reusable previews instead pass `analysis-sha`, binding history and all consulted Cargo data to the requested immutable commit. That input requires `--dry-run` and cannot be combined with `--expected-head`. Library callers can use `preview_at_commit` or `release_at_head` without changing `ReleaseOptions`. Legacy direct dry runs without an analysis SHA retain their local-data behavior.
+Automation that gates a specific commit should pass `--expected-head <full-commit-sha>` (action input `expected-head`). A different head or a later publication race fails the guarded request, except that `--allow-advanced-base` with `--create-pr` can still tag a merged version on that commit (see [A merged release when main moves on](#a-merged-release-when-main-moves-on)). Read-only reusable previews instead pass `analysis-sha`, binding history and all consulted Cargo data to the requested immutable commit. That input requires `--dry-run` and cannot be combined with `--expected-head`. Library callers can use `preview_at_commit` or `release_at_head` without changing `ReleaseOptions`. Legacy direct dry runs without an analysis SHA retain their local-data behavior.
 
 Native publishers on repositories with immutable releases can opt into
 `--draft-release` (action/reusable workflow input `draft-release: true`). The
@@ -260,6 +297,8 @@ asset completion. The caller must bind the tag to its exact source, attach and
 verify its complete expected asset inventory, then explicitly publish the draft
 once. GitHub recommends this [draft, attach, publish sequence](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
 for immutable releases. The central publisher never publishes the draft later.
+When a run stops because it cannot tell whether the draft exists, follow
+[Recover a tag without a release](release/README.md#recover-a-tag-without-a-release).
 
 An existing tag still returns `released=false`; a retry never overwrites,
 deletes or republishes its draft or published release. After an asset upload or
@@ -275,7 +314,7 @@ Nested consumers are selected through actual in-repository path dependencies, in
 
 #### Splitting a release across two runs
 
-`--phase` exists for one problem: an artifact that has to be built *from* the released version cannot be referenced *by* that release, because the version-tagged artifact only exists once the tag does. A container action pinning its own runtime image is the canonical case — and releasing in one pass is why `v0.7.0` shipped a `0.6.2` binary.
+`--phase` exists for one problem: an artifact that has to be built *from* the released version cannot be referenced *by* that release, because the version-tagged artifact only exists once the tag does. A container action pinning its own runtime image is the canonical case — releasing in one pass would tag a tree that still pins the previous binary.
 
 Splitting the release breaks the cycle:
 
@@ -283,7 +322,7 @@ Splitting the release breaks the cycle:
 2. Build and publish whatever has to carry that version. It is built from a tree whose manifest already reads the released version.
 3. `--phase tag` releases the version the manifest already holds — no second bump — and stages `--extra-files` into the commit the tag points at, so a digest resolved in step 2 lands inside the tag.
 
-The tagged tree and the artifact's source then differ only in the files staged in step 3. `--phase tag` skips when the manifest version is already tagged and uses the previously chosen version regardless of the commit range. With `--create-pr`, `--phase bump` only proposes a version change, and `--phase tag --extra-files …` only proposes the supplied files on the release branch. After both merge, `--phase tag` with no extra files publishes the existing reviewed commit.
+The tagged tree and the artifact's source then differ only in the files staged in step 3. `--phase tag` skips when the manifest version is already tagged and never bumps. Without `--create-pr` it uses the previously chosen version regardless of the commit range. With `--create-pr` it fails when the commits since the last tag need a higher version, and `--phase bump` then proposes the correction. In that mode `--phase bump` only proposes a version change, and `--phase tag --extra-files …` only proposes the supplied files on the release branch. After both merge, `--phase tag` with no extra files publishes the existing reviewed commit.
 
 This repository's own `auto-release.yml` runs both phases; see [Release flow](#release-flow).
 
@@ -298,7 +337,7 @@ Remote PR mode requires a GitHub token with the equivalent of:
 
 ## Rate Limits
 
-The GitHub client retries transient failures and rate-limited responses. The crates.io client also retries `429` and `5xx` responses with `Retry-After` handling.
+The GitHub client retries transient failures and rate-limited responses, with one exception: it does not send the request for a draft release again after a server error or a timeout, because that could leave two drafts (see [Recover a tag without a release](release/README.md#recover-a-tag-without-a-release)). The crates.io client also retries `429` and `5xx` responses with `Retry-After` handling.
 
 GitHub handling includes:
 
@@ -335,7 +374,7 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `owner` / `repo-name` | all | from `GITHUB_REPOSITORY` | Target repository coordinates. |
 | `repo` | all | `.` | Path to the checked-out repository. |
 | `base-branch` | `update`, `release` | repository default branch | Base of the dependency pull request, or the branch to release from. |
-| `dry-run` | all | `false` | Analyze and report without writing files, commits, tags, releases, or pull requests. |
+| `dry-run` | all | `false` | Analyze and report without changing repository files or creating commits, tags, releases, or pull requests. A dry run of `release` still writes its notes to `notes-file` and replaces a file already there. |
 | `create-pr` | `update`, `release` | `false` | Open a dependency-update pull request, or stage the release on a release pull request instead of publishing directly. |
 | `draft-release` | `release` | `false` | Create an unpublished draft object; the native caller owns verified asset completion and explicit publication. |
 | `commit-message` | `update`, `release` | per command | `Update dependencies` for `update`; `chore: release v{version}` for `release`. |
@@ -352,15 +391,16 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `check-scripts` | `policy` | `true` | Report explicit Bash/sh and Python usage in `run:` and `shell:` blocks. |
 | `check-policies` | `policy` | `true` | Report unpinned actions, permission, and job timeout findings. |
 | `fail-on-findings` | `policy` | `false` | Fail the action when the scan reports any finding. |
-| `expected-head` | `release` | none | Exact validated branch commit; reject a different branch head before release analysis or writes. |
+| `expected-head` | `release` | none | Exact validated branch commit. By default, a different branch head is rejected before release analysis or writes. The one exception is `allow-advanced-base` with `create-pr`, under the conditions in the next row. |
+| `allow-advanced-base` | `release` | `false` | With `expected-head` and `create-pr`, still tag the merged version that commit holds after the branch has moved past it. Works only with `phase: all` and without `extra-files`. Nothing else is written from an older commit. The version is not tagged when it is too low for its commits, when the branch went to a lower one after that commit, or when the run can't confirm that it did not. The run reads up to 100 later states of the branch, and each needs a readable `Cargo.toml`. See [A merged release when main moves on](#a-merged-release-when-main-moves-on). Fails when `expected-head` is missing or blank. |
 | `analysis-sha` | `release` | none | Immutable commit for a dry-run preview; cannot enable writes or be combined with `expected-head`. |
 | `bump` | `release` | `auto` | `auto`, `major`, `minor`, or `patch`. |
 | `minimum-bump` | `release` | none | Lowest bump to release with `auto`: `major`, `minor`, or `patch`. Requires `create-pr`. |
 | `pre-v1-breaking-minor` | `release` | `false` | Infer a minor bump for breaking changes before 1.0. |
 | `tag-prefix` | `release` | `v` | Prefix for release tags. |
 | `tag-style` | `release` | `annotated` | `annotated` or `lightweight`. |
-| `update-major-alias` | `release` | `false` | Also move the moving major alias tag (for example `v0`). |
-| `notes-file` | `release` | `release_notes.md` | Where generated release notes are written, including on dry runs. |
+| `update-major-alias` | `release` | `false` | Also move the major alias tag (for example `v0`) forward to the new release. An alias on a later commit stays, and one that can't move forward stays with a warning on the run. |
+| `notes-file` | `release` | `release_notes.md` | Where generated release notes are written, including on dry runs. Replaces a file that is already there. |
 | `release-branch` | `release` | `automation/release` | Automation-owned branch used with `create-pr`; must use the `automation/release` prefix. |
 | `extra-files` | `release` | none | Comma-separated repository-relative files to stage into the release commit, for values that can only be resolved at release time. |
 | `phase` | `release` | `all` | `all`, `bump` (commit the version bump without tagging), or `tag` (release the version the manifest already holds). |
@@ -374,16 +414,17 @@ the other commands.
 |---|---|
 | `version-pins-checked` | Set by `status` and `update` with `version-pins`: how many pins were looked up. Empty when the runtime image predates the feature. |
 | `update-digest` | Set by `update` with `version-pins`: SHA-256 of the paths and new contents of the updates. Set even when there is nothing to update. |
-| `released` | `true` when a release was created, otherwise `false`. |
+| `released` | `true` when this run created a release, otherwise `false`. Also `true` for an unpublished draft, so check `release-draft` too before you treat the release as published. |
 | `release-draft` | `true` only for a newly created unpublished draft; native asset completion and publication remain pending. |
-| `version` | Released version without the tag prefix (also set on dry runs and tag-exists skips). |
-| `tag` | Created release tag. |
-| `commit` | SHA of the commit the release created; with `phase: bump` this is the version commit the `tag` phase builds on. |
-| `release-url` | URL of the created GitHub Release. |
+| `version` | Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests, skips and unpublished drafts. This run published it only when `released` is `true` and `release-draft` is `false`. |
+| `tag` | Tag name for that version. Also set when the run released nothing, so check `released` first. |
+| `commit` | SHA of the commit the run tagged, committed, or proposed in the release pull request; empty on dry runs. With `phase: bump` this is the version commit the `tag` phase builds on. |
+| `release-url` | URL of the created GitHub Release or unpublished draft; empty unless `released`. |
 | `notes-file` | Path to the generated notes file, empty when no notes were generated. |
 | `release-pr-number` | Number of the created or updated release pull request. |
 | `release-pr-url` | URL of the created or updated release pull request. |
 | `release-branch` | Branch used for the release pull request. |
+| `analysis-sha` | Commit a dry run with the `analysis-sha` input analyzed. Empty otherwise. |
 
 ### `command: pin`
 
@@ -462,9 +503,8 @@ jobs:
 checkout, so the job itself needs no write permission — but the *token* does.
 Updating files under `.github/workflows/` requires the `workflow` scope, which
 the default `GITHUB_TOKEN` does not have; use a PAT or GitHub App token there.
-Without `create-pr`, `update` edits the checked-out files and you commit them.
-`create-pr` is one of the inputs affected by the
-[version skew note](#version-skew-during-upgrades) below.
+Without `create-pr`, `update` edits the checked-out workflow files and you commit
+them; cargo updates need `create-pr` here, because the image has no `cargo`.
 
 ### `command: release`
 
@@ -563,7 +603,9 @@ GitHub suppresses workflow triggers for events created with the default
 1. **Same-workflow chaining (no extra secrets):** gate follow-on jobs on
    `steps.release.outputs.released == 'true'`, or dispatch the tag pipelines
    explicitly — `workflow_dispatch` is exempt from the suppression rule. The
-   dispatching job needs `permissions: actions: write`.
+   dispatching job needs `permissions: actions: write`. With `draft-release`,
+   `released` is also `true` for an unpublished draft. A job that announces or
+   uses the published release must also check `release-draft != 'true'`.
 2. **GitHub App or PAT token:** pass it as `token` and the created tag triggers
    `on: push: tags:` workflows natively.
 3. **No downstream pipelines:** the default `GITHUB_TOKEN` is all you need.
@@ -581,10 +623,14 @@ App to the bypass list. `create-pr: "true"` is the alternative that respects
 branch protection: it never writes to the protected branch directly.
 
 The action pins its analysis to the branch head it first observes and publishes
-with a fast-forward-only ref update, so a branch that advances mid-run makes the
-run skip cleanly with `released=false` instead of releasing a stale commit. If
+with a fast-forward-only ref update. When the branch advances mid-run, the run
+skips cleanly with `released=false` instead of releasing a stale commit. With
+`expected-head` it fails instead. The one exception needs `create-pr` and
+`allow-advanced-base`, which is `false` by default: the run can then still tag a
+[merged release when main moves on](#a-merged-release-when-main-moves-on). If
 the computed tag already exists, the run skips as well. Run release jobs under a
-`concurrency` group regardless.
+`concurrency` group regardless. [Concurrency and Races](release/README.md#concurrency-and-races)
+has the details for several runs at once.
 
 ### GitHub App authentication
 
@@ -629,8 +675,7 @@ trigger. The `release-token` and `GITHUB_TOKEN` paths keep dispatching. With
 This repository releases itself, and it is a container action, so its runtime
 image has to be pinned to an image built from the release being cut. That is
 circular in a single pass — `docker.yml` derives version tags from the git tag,
-so `ghcr.io/threatflux/github_actions:0.7.2` cannot exist before `v0.7.2` does.
-`v0.7.0` shipped a `0.6.2` binary for exactly this reason.
+so `ghcr.io/threatflux/github_actions:X.Y.Z` cannot exist before `vX.Y.Z` does.
 
 `auto-release.yml` therefore releases in two phases:
 
@@ -658,14 +703,15 @@ Consequences worth knowing:
   means the tag is absent; permission, transport, and server errors stop the
   run. An explicit tag request for an existing version is a no-op before
   publication. The publisher also rechecks tag existence after validation.
-- **Both phases require successful CI, Security, and Docker runs on their
-  exact current head.** The most recently updated push or manually dispatched
-  run of each workflow is authoritative, with creation time and run ID breaking
-  ties; a failed rerun blocks release. CI runs on every main push, including
-  documentation-only changes. PR and scheduled
-  runs cannot substitute. Both reviewed merges need their own successful checks.
-  The tag path also requires the signature, image revision, pin and version
-  proofs. Every release call passes the validated SHA as `expected-head`.
+- **Both phases require successful CI, Security, and Docker runs on their exact
+  current head.** The latest push or manually dispatched run of each workflow
+  decides. First attempts are ordered by creation time and reruns by their start
+  time, never by completion time. A run still in flight blocks the release, tied
+  latest runs must all succeed, and a failed rerun blocks it. CI runs on every
+  main push, including documentation-only changes. PR and scheduled runs cannot
+  substitute. Both reviewed merges need their own successful checks. The tag
+  path also requires the signature, image revision, pin and version proofs.
+  Every release call passes the validated SHA as `expected-head`.
 
 The version name in a `FROM name:version@sha256:digest` pin can be prospective:
 [BuildKit 0.35.0 resolves image references through containerd](https://github.com/moby/buildkit/blob/v0.35.0/util/imageutil/config.go),
@@ -750,6 +796,87 @@ matches whatever workflow ref you pinned. Its inputs, outputs, and the
 `required-workflows` / `dispatch-workflows` gate are documented in
 [release/README.md](release/README.md#reusable-workflow-inputs).
 
+### A merged release when main moves on
+
+This section describes the reusable workflow, which sets `allow-advanced-base`
+itself on automatic `create-pr` runs. If you call the action or the CLI directly
+with `expected-head` and `create-pr`, set `allow-advanced-base` too. Without it
+the run fails when main has moved on.
+
+In `create-pr` mode the tag goes on the validated commit: the commit on main
+that a run started for and that passed every required workflow. That commit has
+to hold the merged version, still untagged, and the version has to cover every
+commit since the last release. It is often the commit that merged the release
+pull request, but it does not have to be. When a docs commit follows that merge
+and its checks finish first, the tag includes the docs commit. The release notes
+list such a commit only when the release has no feature, fix or breaking change.
+The first run that gets there tags the version, and later runs find it tagged.
+
+To build or verify a release, use the commit that its tag points to
+(`git rev-list -n 1 <tag>`), not the merge commit of the release pull request.
+The run also prints it as `release commit`.
+
+Main often moves on before the checks finish. The run for the validated commit
+then still tags it. From a commit that main has moved past, the run does
+nothing else: it opens no pull request, changes no version, and leaves a version
+that is too low for its commits to the run for current main. If main went back
+to a lower version in the meantime, for example with a revert, the release was
+withdrawn and nothing is tagged. That holds even when a later commit brought the
+same version back, because it can hold a fix that the older commit lacks; the
+run for that commit tags it. A manual run still has to target current main.
+
+To rule out a withdrawn release, the run reads the version at every state of
+main after the validated commit. It tags nothing when it can't confirm this,
+even if the version is valid:
+
+- more than 100 states of main follow the commit;
+- `Cargo.toml` is missing or unreadable in one of them;
+- the history of main doesn't lead back to the commit through first parents;
+- main moved during each of the three checks that the run makes.
+
+The log says why a version was not tagged. The version then belongs to the run
+for current main. Once every required workflow has passed there, that run does
+one of these:
+
+- It tags the version on its own commit.
+- It opens or updates a release pull request with a higher version, when later
+  commits need one.
+- It ends without either, when main went back to an earlier version and no commit
+  since that release needs a new one.
+- It fails, when `Cargo.toml` on current main is missing or unreadable. It
+  releases nothing until a commit fixes the file.
+
+To see which one happened, look at the latest runs of the calling workflow, the
+tag and the open release pull request:
+
+```bash
+gh run list --workflow <calling-workflow>.yml --branch main --limit 5
+git ls-remote --tags origin '<tag>'
+gh pr list --head automation/release --base main
+```
+
+If current main started no such run, for example because of a path filter, the
+same holds for the next commit on main that starts every required workflow.
+
+A required workflow that fails or is cancelled on current main no longer ends
+in a green run while a merged version waits for its tag. The run fails and
+names the version. Rerun the check or merge a fix; the next successful run on
+main tags it, or proposes a higher version if newer commits need one. Checks
+that are still running are not an error. When main has moved past the commit,
+the run only warns if every required workflow also started for current main,
+because the run there decides. Check that run instead. If one did not start
+there, for example because a path filter skipped it for a docs-only commit, this
+run fails.
+
+Two conditions in the calling workflow get in the way of this. Remove them when
+you adopt a release that has this behavior:
+
+- a guard that stops when main has moved, because the merged version then stays
+  untagged;
+- a job condition that requires `github.event.workflow_run.conclusion` to be
+  `success`, because a failed check then never reaches the gate. The gate checks
+  the conclusion itself.
+
 ### Dry runs
 
 `dry-run: true` runs the same analysis as a real release and stops before
@@ -779,8 +906,10 @@ What a dry run does, in either mode:
   merge preview checks its actual PR head's CI while analyzing manifests
   and lockfiles fetched from the merge revision. Configured write checks must
   be successful main-push runs, and every write must target the exact current
-  main SHA. Missing, pending, failed, or potentially truncated required
-  histories stop the gate with a diagnostic.
+  main SHA. The one exception is an automatic run that tags a
+  [merged release when main moves on](#a-merged-release-when-main-moves-on).
+  Missing, pending, failed, or potentially truncated required histories stop
+  the gate with a diagnostic.
   First attempts are ordered by creation time and reruns by their latest
   attempt start, never by completion time. Any eligible in-flight run or
   ambiguous attempt timestamp blocks the gate; tied latest attempts must all
@@ -804,8 +933,9 @@ What a dry run does, in either mode:
   path applies. It assumes valid write credentials instead of validating or
   minting them.
 - **Local files only.** The would-be release notes are written to
-  `notes-file` in the runner workspace, and the outputs are written to
-  `$GITHUB_OUTPUT`.
+  `notes-file` (default `release_notes.md`) in the runner workspace, where they
+  replace a file already there. Choose another path to keep it. The outputs are
+  written to `$GITHUB_OUTPUT`.
 - **Outputs.** `released` is `false`; `version` and `tag` carry the would-be
   version and tag (empty when nothing would be released); `release-url`,
   `release-pr-number`, `release-pr-url`, and `release-branch` are empty.
@@ -830,8 +960,8 @@ What the computed version means depends on the mode:
 | Mode | Repository state | Version a dry run reports | What the real run would do |
 |---|---|---|---|
 | either | Manifest version is lower than the highest tag | None: the run fails with `Cargo.toml version <manifest> is lower than the latest release tag <tag>` | Nothing; it fails the same way |
-| push (`create-pr: false`) | Any other state | Manifest version bumped by the strongest conventional commit since the highest tag (or by `bump`) | Commit the manifest and lockfile rewrite to the base branch (fast-forward only), create the annotated tag (and the major alias when enabled), publish the GitHub Release, and run `dispatch-workflows` |
-| `create-pr: true` | An untagged manifest version covers the commits since the highest tag, or this is the first release | The existing manifest version | Tag the validated base branch head, publish its GitHub Release, and run `dispatch-workflows` |
+| push (`create-pr: false`) | Any other state | Manifest version bumped by the strongest conventional commit since the highest tag (or by `bump`) | Commit the manifest and lockfile rewrite to the base branch (fast-forward only), create the annotated tag (and move the major alias forward when enabled and possible), publish the GitHub Release, and run `dispatch-workflows` |
+| `create-pr: true` | An untagged manifest version covers the commits since the highest tag, or this is the first release | The existing manifest version | Tag the validated commit, publish its GitHub Release, and run `dispatch-workflows` |
 | `create-pr: true` | Later commits require a larger bump than the untagged manifest version | The corrected version computed from the highest tag, with a higher open proposal retained in automatic mode | Open or refresh a release pull request and wait for it to merge |
 | `create-pr: true` | Manifest version equals the highest tag | The version computed from the manifest, with a higher open proposal retained in automatic mode | Open or refresh a release pull request and wait for it to merge |
 
@@ -844,6 +974,13 @@ version at or below one already tagged, and every later run would propose it
 again. Set `Cargo.toml` to the highest tag's version, or delete the tag if it
 was created by mistake, then re-run.
 
+## Reusable Crate Chain Workflow
+
+[`reusable-crate-chain.yml`](.github/workflows/reusable-crate-chain.yml) moves a
+repository to new versions of the ThreatFlux crates it uses once they are live on
+crates.io. [docs/CRATE_CHAIN.md](docs/CRATE_CHAIN.md) has its inputs, an example,
+and the update order it belongs to.
+
 ## Migrating to the Unified Action
 
 This repository used to ship two actions. It now ships one; `release/` is
@@ -855,36 +992,11 @@ deprecated.
 | `uses: ThreatFlux/github_actions@v0` (maintainer) | unchanged, but state `command:` explicitly — it defaults to `pin` |
 
 Every `release/` input keeps its name and default on the unified action, and
-all eight release outputs are unchanged, so migrating is the two-line edit
-above. Root-action users who were already passing inputs such as
-`workflows-path`, `all`, `labels`, or `title` should read the version-skew note
-below: those inputs now travel to the binary as environment variables and need
-runtime image 0.6.1 or newer to take effect.
+every `release/` output is unchanged, so migrating is the two-line edit above.
 
-### Version skew during upgrades
-
-Only the flags every published binary accepts are passed as container
-arguments (`command`, `repo`, `token`, `owner`, `repo-name`, `base-branch`,
-`dry-run`). Every other input reaches the binary through the `INPUT_<NAME>`
-environment variables GitHub sets for container actions. That keeps the action
-working while [`runtime/Dockerfile`](runtime/Dockerfile) still pins a pre-0.6.0
-image — but that older binary ignores `INPUT_*` variables entirely.
-
-Until the first post-merge release (0.6.0) publishes and Dependabot bumps the
-`/runtime` pin (yielding 0.6.1), these inputs silently fall back to their
-built-in defaults:
-
-- `pin`, `update`, `status`: `workflows-path`, `github-actions`, `cargo`,
-  `all`, `branch-name`, `labels`, `title`, `commit-message`, `create-pr`
-- `release`: `bump`, `tag-prefix`, `tag-style`, `update-major-alias`,
-  `notes-file`, `release-branch`, `commit-message`, `create-pr`
-
-Most notably, **`create-pr: "true"` on `release` performs a direct release
-instead of opening a release pull request** during that window, and
-`create-pr: "true"` on `update` rewrites the checkout instead of opening a
-dependency pull request. Pin the action
-to a ref whose `runtime/Dockerfile` holds 0.6.1 or newer before relying on any
-of these inputs. The skew self-heals once that pin lands.
+Pin the unified action to `v0.7.0` or newer. `v0.6.0` and earlier pin a runtime
+image that ignores most inputs, including `create-pr`: `command: release` with
+`create-pr: "true"` would then publish directly instead of opening a pull request.
 
 ### Deprecation timeline
 
@@ -893,23 +1005,24 @@ inputs, but it is deprecated as of the unified action and will be **removed in
 the next major version**. New workflows should use `command: release` on the
 root action; existing ones have the whole `v0` line to migrate.
 
-Roadmap: the release engine is manifest-driven (`src/versioning.rs`), with Cargo supported today; npm (`package.json`) and Python (`pyproject.toml`) manifest adapters are planned next so the same action covers the whole ThreatFlux org.
-
 ## Development
 
 ```bash
 make dev-setup
-cargo fmt --all
-cargo clippy --all-features --all-targets -- -D warnings
-cargo test --all-features
+make ci
 ```
 
-## Architecture
+Development and CI use the toolchain in [`rust-toolchain.toml`](rust-toolchain.toml).
+The minimum supported Rust version is `rust-version` in [`Cargo.toml`](Cargo.toml).
 
-The Go-based `githubWorkFlowChecker` concept was narrowed for the initial Rust implementation:
+- [CONTRIBUTING.md](CONTRIBUTING.md): development setup and pull request guidelines
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): module layout and design decisions
+- [docs/README.md](docs/README.md): all documentation
 
-- keep the repo general-purpose for future GitHub Actions maintenance features
-- ship secure pinning first, then add version-aware updates and authenticated PR publishing
-- separate scanning, GitHub resolution, and rewrite orchestration into small modules
+## Security
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the current design.
+Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).

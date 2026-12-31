@@ -4,8 +4,7 @@
 > `ThreatFlux/github_actions@v0` with `command: release` instead — same inputs,
 > same outputs, same behavior. See
 > [Migrating to the Unified Action](../README.md#migrating-to-the-unified-action)
-> in the root README, including the version-skew note that applies while the
-> runtime image pin still holds a pre-0.6.0 binary.
+> in the root README.
 >
 > `ThreatFlux/github_actions/release@<ref>` keeps working for the whole `v0`
 > line and will be removed in the next major version. The rest of this document
@@ -114,11 +113,15 @@ base branch:
     release-branch: automation/release
 ```
 
-PR mode requires `contents: write` and `pull-requests: write`, and force-refreshes that automation-owned branch from the analyzed base,
-then opens or updates the matching open PR. It does not move tags or publish a
-GitHub Release; those happen in the follow-on release workflow after merge.
-The action exposes `release-pr-number`, `release-pr-url`, and `release-branch`
-outputs, while `released` remains `false`.
+PR mode requires `contents: write` and `pull-requests: write`. It moves that
+automation-owned branch forward to a proposal built on the analyzed base, never
+by force, then opens or updates the matching pull request. If the base has moved
+past the one GitHub recorded for the open pull request, the run closes it and
+opens a replacement. A run that proposes a version tags and publishes nothing:
+`released` is `false`, and the `release-pr-number`, `release-pr-url` and
+`release-branch` outputs name the pull request. After it merges, the next run on
+the base branch tags the version and publishes its GitHub Release, or proposes a
+higher version if later commits need one.
 
 ## Reusable workflow inputs
 
@@ -129,9 +132,34 @@ Read-only previews accept push, pull-request, and manual-dispatch checks. A
 pull-request merge preview gates on the actual PR head's CI and analyzes the
 immutable merge candidate. The same candidate SHA binds commit history, local
 Cargo data and the proposed rewrite map. Candidate code and Git configuration
-are never executed. Real releases still require exact-current-main validation.
+are never executed. Real releases still require exact-current-main validation,
+with one exception: with `create-pr`, an automatic run tags a merged release on
+the commit that passed its checks even when main has moved on since. See
+[A merged release when main moves on](../README.md#a-merged-release-when-main-moves-on).
 A queued manual write request fails if main advanced or its required checks are
 not successful; it does not report an unperformed requested bump as a green skip.
+
+| Input | Default | Description |
+|---|---|---|
+| `bump` | `auto` | `auto`, `major`, `minor`, or `patch`. |
+| `release-on-dependency-change` | `false` | With `bump: auto`, release at least a patch when a requirement that the published crate ships changed since the last tag. Lockfile-only and development updates release nothing. Needs `create-pr`. |
+| `pre-v1-breaking-minor` | `false` | Use a minor bump for breaking changes while the major version is zero. |
+| `tag-prefix` | `v` | Prefix for release tags. |
+| `update-major-alias` | `false` | Also move the major alias tag forward. One that can't move forward stays with a warning on the run. |
+| `notes-file` | `release_notes.md` | Where generated release notes are written, also on dry runs. Replaces a file that is already there. |
+| `create-pr` | `false` | Create or update a release pull request instead of publishing directly. |
+| `release-branch` | `automation/release` | Automation-owned branch; must be `automation/release` or start with `automation/release/`. |
+| `draft-release` | `false` | Create a draft release that the caller completes and publishes. |
+| `dry-run` | `false` | Report the would-be release without writing anything to the repository. The notes still go to `notes-file`. See [Dry runs](../README.md#dry-runs). |
+| `required-workflows` | empty | Comma-separated workflow names that must pass for the target commit. |
+| `dispatch-workflows` | empty | Comma-separated workflow files to dispatch on the new tag. |
+| `dispatch-version-workflow` | empty | The one of those workflow files that takes the released version as a `version` input. |
+| `dispatch-on-app-token` | `false` | Also dispatch when the GitHub App token cut the release. Leave `false` when those workflows trigger on `push: tags`, or they run twice. |
+| `github-app-id` | empty | App ID or client ID; needs the `github-app-private-key` secret. |
+
+Both secrets, `github-app-private-key` and `release-token`, are optional. The
+outputs are those [listed below](#outputs) except `notes-file`, plus
+`analysis-sha`, the commit a dry run analyzed.
 
 Whether `dispatch-workflows` run depends on the token that cut the release
 (`scripts/dispatch_release_workflows.py` makes the decision and is unit tested):
@@ -228,7 +256,8 @@ subject line:
 The strongest match wins. The bump applies to the version in `Cargo.toml`
 (`[package].version`, falling back to `[workspace.package].version`), and the
 rewrite covers workspace member manifests, internal dependency version pins,
-and `Cargo.lock` entries for workspace packages. Merge commits are ignored.
+and `Cargo.lock` entries for workspace packages. Merge commits are ignored,
+except that with `create-pr` a breaking-change marker on one counts.
 `bump: major|minor|patch` forces a release when no commit qualifies.
 
 The run fails before computing anything when the manifest version is lower
@@ -241,6 +270,8 @@ re-run. Dry runs fail the same way.
 
 ## Inputs
 
+These are the inputs of the action. The reusable workflow has [its own](#reusable-workflow-inputs).
+
 | Input | Default | Description |
 |---|---|---|
 | `token` | `${{ github.token }}` | Token used for analysis and release creation. Analysis needs read access; writes need `contents: write`. |
@@ -249,24 +280,22 @@ re-run. Dry runs fail the same way.
 | `base-branch` | repository default branch | Branch to release from. |
 | `bump` | `auto` | `auto`, `major`, `minor`, or `patch`. |
 | `tag-prefix` | `v` | Prefix for release tags. |
-| `update-major-alias` | `false` | Also move the moving major alias tag (for example `v1`) to the release commit. |
-| `notes-file` | `release_notes.md` | Where generated release notes are written (also on dry runs). |
+| `update-major-alias` | `false` | Also move the moving major alias tag (for example `v1`) to the release commit. It only moves forward: an alias on a later commit stays, and one that cannot move stays with a warning on the run. |
+| `notes-file` | `release_notes.md` | Where generated release notes are written, also on dry runs. Replaces a file that is already there. |
 | `commit-message` | `chore: release v{version}` | Release commit message template. |
 | `create-pr` | `false` | Create or update an automated release pull request instead of publishing directly. |
 | `draft-release` | `false` | Create an unpublished draft object for a separate verified native-asset publication step. |
-| `release-branch` | `automation/release` | Automation-owned branch; must use the `automation/release` prefix. |
-| `github-app-id` | empty | Optional App ID (or client ID) used with the `github-app-private-key` secret. |
-| `dispatch-on-app-token` | `false` | Reusable workflow only: also dispatch `dispatch-workflows` when the GitHub App token cut the release. Leave `false` when they trigger on `push: tags`, or they run twice. |
-| `dry-run` | `false` | Analyze and report the would-be version and tag without writing anything to the repository. See [Dry runs](../README.md#dry-runs) for what each mode computes. |
+| `release-branch` | `automation/release` | Automation-owned branch; must be `automation/release` or start with `automation/release/`. |
+| `dry-run` | `false` | Analyze and report the would-be version and tag without writing anything to the repository. The notes still go to `notes-file`. See [Dry runs](../README.md#dry-runs) for what each mode computes. |
 
 ## Outputs
 
 | Output | Description |
 |---|---|
-| `released` | `true` when a release was created, otherwise `false`. |
-| `version` | Version without the tag prefix (also set on dry runs and tag-exists skips). |
-| `tag` | Release tag name. |
-| `release-url` | URL of the created GitHub Release. |
+| `released` | `true` when this run created a release, otherwise `false`. Also `true` for an unpublished draft, so check `release-draft` too before you treat the release as published. |
+| `version` | Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests, skips and unpublished drafts. This run published it only when `released` is `true` and `release-draft` is `false`. |
+| `tag` | Tag name for that version. Also set when the run released nothing, so check `released` first. |
+| `release-url` | URL of the created GitHub Release or unpublished draft; empty unless `released`. |
 | `release-draft` | True only for a newly created unpublished draft; does not mean native assets are complete. |
 | `release-pr-number` | Number of the created or updated automated release pull request. |
 | `release-pr-url` | URL of the created or updated automated release pull request. |
@@ -291,7 +320,10 @@ tag-triggered (`on: push: tags:`) workflows. Pick one of:
      run: gh workflow run release.yml --ref "${{ steps.release.outputs.tag }}"
    ```
 
-   The dispatching job needs `permissions: actions: write`.
+   The dispatching job needs `permissions: actions: write`. With
+   `draft-release`, `released` is also `true` for an unpublished draft. A job
+   that announces or uses the published release must also check
+   `release-draft != 'true'`.
 
 2. **GitHub App or PAT token:** pass it as `token` and the created tag
    triggers `on: push: tags:` workflows natively.
@@ -303,18 +335,122 @@ tag-triggered (`on: push: tags:`) workflows. Pick one of:
 The action pushes the release commit directly to the base branch
 (fast-forward only). On a protected branch, add a bypass for the identity the
 token represents — for rulesets, add the GitHub Actions app (or your GitHub
-App) to the bypass list. A PR-based fallback mode is on the roadmap.
+App) to the bypass list, or set `create-pr: true` to
+[release through a pull request](#automated-release-pull-requests). With the
+default `GITHUB_TOKEN`, that needs **Allow GitHub Actions to create and approve
+pull requests** turned on in the repository's Actions settings; a GitHub App
+token or PAT with write access to pull requests does not. The run that opens the
+pull request tags nothing. After the merge, the next run on the base branch tags
+the version. In the reusable workflow that is a run for a commit that holds the
+version and passed its checks
+([which commit gets the tag](../README.md#a-merged-release-when-main-moves-on)).
+The raw action example in Quick Start skips a push whose head commit starts with
+`chore: release`. If your release merges do, remove that condition, or the tag
+waits for the next other push.
 
 ## Concurrency and Races
 
 Run the job under a `concurrency` group (see Quick Start). Independently of
 that, the action pins its analysis to the branch head it first observes and
 publishes with a fast-forward-only ref update. A guarded `expected-head`
-request fails if the branch advances mid-run; legacy unguarded calls retain
+request fails if the branch advances mid-run, unless `create-pr` and the root
+action's `allow-advanced-base` are both set and the run only tags a merged
+release; legacy unguarded calls retain
 their `released=false` race result. A manual workflow request also fails when
 its queued source is stale or its required checks are not successful. An
 already-existing computed tag remains an idempotent skip, without editing the
-existing release.
+existing release. That includes a tag for the same merged version that another
+run puts on an earlier or later commit of the same line of history while this
+one checks. A tag that appears on the same commit can also be this run's own, so
+it is handled as described next.
+
+When GitHub refuses the tag, but exactly that tag is there, a run cannot tell
+whether only the answer to its own request was lost or another run for the same
+commit was first. This holds for a merged version and for a version commit that
+the run has just made. GitHub allows one published release for a tag, so the
+release decides:
+
+- The run that gets to publish the release reports `released=true`. With
+  `update-major-alias` it then also moves the alias, unless the alias cannot move
+  forward, so `released=true` does not mean that the alias moved.
+- Every other run skips with `released=false`.
+- Each published release ends with a hidden comment that names its run. A run
+  whose release request went through, although the answer was lost, recognizes
+  its own release by it and finishes.
+- With `draft-release`, the run stops with an error in both cases, because
+  GitHub allows several drafts for one tag.
+- When the answer to the draft request itself is a server error, a timeout or
+  cut off, the run stops too and does not send the request again.
+
+For a merged version, a different annotated tag object on the same commit is
+always another run's tag, and this run skips.
+
+### Recover a tag without a release
+
+A run that skips or stops can leave a tag whose GitHub Release you do not see.
+It can still be coming from another run, or exist as a draft, which only people
+with write access see. The steps below avoid a second one. Encode special
+characters of a tag in the request paths, for example `release%231.2.3` for
+`release#1.2.3`.
+
+1. Wait until no release run is active for the version.
+2. List the releases of the tag, drafts included:
+
+   ```bash
+   gh api --paginate "repos/<owner>/<repo>/releases" \
+     --jq '.[] | select(.tag_name == "<tag>") | [.html_url, .draft] | @tsv'
+   ```
+
+3. Check whether a newer version came out in the meantime:
+
+   ```bash
+   gh release view --json tagName --jq .tagName
+   ```
+
+   If it did, the version you recover is an older one. Then add `--latest=false`
+   to each command in step 4, or GitHub may show the older version as the latest.
+4. Continue with the release that is there. If there are two drafts, keep one.
+   Create one only if there is none. Add `--draft` when the workflow uses
+   `draft-release`:
+
+   ```bash
+   gh release create <tag> --verify-tag [--draft] [--latest=false]
+   ```
+
+   A draft does not keep the latest setting. So decide again when you publish it,
+   after its assets are complete:
+
+   ```bash
+   gh release edit <tag> --draft=false [--latest=false]
+   ```
+
+5. If the workflow uses `update-major-alias`, the alias may only move forward, as
+   in the action. Find out how it relates to the recovered commit:
+
+   ```bash
+   commit="$(gh api "repos/<owner>/<repo>/commits/<tag>" --jq .sha)"
+   gh api "repos/<owner>/<repo>/compare/refs%2Ftags%2F<alias>...${commit}" --jq .status
+   ```
+
+   - `ahead`: the alias is on an ancestor of the commit. Advance it. GitHub
+     refuses the update if the alias has moved past the commit since:
+
+     ```bash
+     gh api -X PATCH "repos/<owner>/<repo>/git/refs/tags/<alias>" \
+       -f sha="${commit}" -F force=false
+     ```
+
+   - `identical`, `behind` or `diverged`: leave the alias alone.
+   - Not found: create the alias, but only if the first command prints nothing:
+
+     ```bash
+     git ls-remote "https://github.com/<owner>/<repo>" "refs/tags/<alias>"
+     gh api "repos/<owner>/<repo>/git/refs" \
+       -f ref="refs/tags/<alias>" -f sha="${commit}"
+     ```
+
+6. Start the jobs that wait for `released=true`, where your workflow has them. A
+   rerun of the release finds the tag and skips.
 
 ## Pinning This Action
 
@@ -326,7 +462,9 @@ uses: ThreatFlux/github_actions/release@<40-char-sha> # vX.Y.Z
 ```
 
 The moving `v0` (later `v1`) alias tag is maintained by this repository's own
-release automation and is the convenience alternative.
+release automation and is the convenience alternative. It only moves forward, and
+a release can succeed without moving it. To be sure that you run a given fix,
+see [Supported Versions](../SECURITY.md#supported-versions).
 
 The reusable workflow needs no separate action pin: it checks out and runs the
 root action (with `command: release`) at its own commit (`job.workflow_sha`),

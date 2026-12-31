@@ -1,11 +1,14 @@
 """Run the dependency release gate against real, throwaway Git histories."""
 
+import os
+import shlex
 import subprocess  # nosec B404
 import tempfile
 import unittest
 from pathlib import Path
 
 from dependency_release_gate import decide
+from test_reusable_release_gate import WORKFLOW, run_gate_script
 
 MANIFEST = """[package]
 name = "base"
@@ -50,6 +53,19 @@ class DependencyReleaseGateTests(unittest.TestCase):
     def test_a_changed_published_requirement_releases_a_patch(self):
         self.commit("chore(deps): bump zip", zip_version="9.10")
         self.assertEqual(self.bump(), "patch")
+
+    def test_a_tag_the_release_tool_does_not_take_for_a_version_is_ignored(self):
+        for tag in [
+            "v18446744073709551616.0.0",  # beyond an unsigned 64-bit integer
+            "v9.0.0\u00a0old",  # a nonbreaking space is part of the name
+            "v09.0.0",
+            "v\u0669.0.0",  # a digit, but not an ASCII one
+        ]:
+            self.git("tag", tag)
+        self.commit("deps(deps): bump zip", zip_version="9.10")
+        self.assertEqual(self.bump(), "patch")
+        self.git("tag", "v18446744073709551615.0.0", "HEAD~1")
+        self.assertEqual(self.bump(), "")
 
     def test_a_dev_requirement_does_not_release(self):
         self.commit("chore(deps): bump rstest", rstest="0.27")
@@ -207,6 +223,28 @@ class DependencyReleaseGateTests(unittest.TestCase):
                 self.git("reset", "-q", "--hard", "v1.0.0")
                 write(folder, "9.10")
                 self.assertEqual(self.bump(), expected)
+
+    def test_the_workflow_step_takes_any_tag_prefix(self):
+        step = WORKFLOW.read_text(encoding="utf-8").split("      - name: Check for changed published requirements\n", 1)[1]
+        command = step.split("        run: ", 1)[1].split("\n", 1)[0]
+        (self.root / ".release-action").mkdir()
+        (self.root / ".release-action/scripts").symlink_to(Path(__file__).resolve().parent)
+        # Git's own command refuses a tag name that starts with "-", but GitHub's API does not have to.
+        for prefix in ["-v", "--list"]:
+            self.git("update-ref", f"refs/tags/{prefix}0.4.2", "HEAD")
+        self.git("tag", "sdk-v0.4.2")
+        self.commit("chore(deps): bump zip", zip_version="9.10")
+        output = self.root / "output"
+        # A blank prefix means the default, as in the release tool.
+        for prefix in ["v", "sdk-v", "-v", "--list", "", " "]:
+            with self.subTest(prefix=prefix):
+                output.write_text("", encoding="utf-8")
+                result = run_gate_script(
+                    f"cd {shlex.quote(str(self.root))}\n{command}\n",
+                    {**os.environ, "TAG_PREFIX": prefix, "GITHUB_OUTPUT": str(output)},
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output.read_text(encoding="utf-8"), "minimum-bump=patch\n")
 
 
 if __name__ == "__main__":

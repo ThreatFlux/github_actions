@@ -27,12 +27,19 @@ import re
 
 # B404: git runs as an argv list built from validated inputs, never via a shell.
 import subprocess  # nosec B404
+import sys
 import tomllib
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
+# The workflow runs this isolated (-I), which leaves the script's own folder out.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from pending_release import precedence  # noqa: E402
+
 SHIPPED_TABLES = ("dependencies", "build-dependencies")
-VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+# No pre-release and no build metadata.
+STABLE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
 
 class GateError(RuntimeError):
@@ -50,16 +57,20 @@ def git(root: Path, *arguments: str) -> str:
 
 
 def latest_tag(root: Path, prefix: str) -> tuple[str, str] | None:
-    """Return the highest stable release tag merged into HEAD, and its version."""
+    """Return the highest stable release tag merged into HEAD, and its version.
+
+    Whether a tag names a version is decided as the release tool does.
+    """
     found = []
-    for tag in git(root, "tag", "--merged", "HEAD", "--list", f"{prefix}*").split():
-        match = VERSION.fullmatch(tag.removeprefix(prefix))
-        if match:
-            found.append((tuple(int(part) for part in match.groups()), tag))
+    # Git allows other Unicode white space in a tag name, so split only on newlines.
+    for tag in git(root, "tag", "--merged", "HEAD", "--list", "--", f"{prefix}*").split("\n"):
+        version = tag.removeprefix(prefix)
+        if STABLE.fullmatch(version) and (key := precedence(version)):
+            found.append((key, tag, version))
     if not found:
         return None
-    version, tag = max(found)
-    return tag, ".".join(str(part) for part in version)
+    _, tag, version = max(found)
+    return tag, version
 
 
 def matches(folder: tuple[str, ...], pattern: tuple[str, ...]) -> bool:
@@ -209,7 +220,8 @@ def decide(root: Path, prefix: str) -> tuple[str, str]:
     current = manifests(root, "HEAD")
     if package_version(current["Cargo.toml"]) != released:
         return "", f"the manifest already moved past {tag}"
-    before, after = shipped_requirements(manifests(root, tag)), shipped_requirements(current)
+    # The full name, so that Git never reads a tag that starts with "-" as an option.
+    before, after = shipped_requirements(manifests(root, f"refs/tags/{tag}")), shipped_requirements(current)
     changed = sorted({key[2] for key in before.keys() | after.keys() if before.get(key) != after.get(key)})
     if not changed:
         return "", f"no published requirement changed since {tag}"
@@ -222,7 +234,9 @@ def main() -> int:
     parser.add_argument("--repo", type=Path, default=Path("."))
     parser.add_argument("--tag-prefix", default="v")
     arguments = parser.parse_args()
-    minimum, reason = decide(arguments.repo, arguments.tag_prefix)
+    # The release tool takes a blank input as not given and uses its default.
+    prefix = arguments.tag_prefix if arguments.tag_prefix.strip() else parser.get_default("tag_prefix")
+    minimum, reason = decide(arguments.repo, prefix)
     print(f"minimum bump: {minimum or 'none'} ({reason})")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as handle:

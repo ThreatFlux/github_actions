@@ -364,6 +364,7 @@ fn release_only_options_resolve_from_hyphenated_input_env() {
             ("INPUT_NOTES-FILE", "notes/out.md"),
             ("INPUT_RELEASE-BRANCH", "automation/release/next"),
             ("INPUT_CREATE-PR", "true"),
+            ("INPUT_ALLOW-ADVANCED-BASE", "true"),
         ],
         || {
             let args = release_args(parse(&["bin", "release"]));
@@ -377,6 +378,7 @@ fn release_only_options_resolve_from_hyphenated_input_env() {
             assert_eq!(args.notes_file, PathBuf::from("notes/out.md"));
             assert_eq!(args.release_branch, "automation/release/next");
             assert!(args.create_pr);
+            assert!(args.allow_advanced_base);
         },
     );
 }
@@ -493,6 +495,31 @@ fn a_minimum_bump_needs_a_release_pull_request() {
         no_request.assert();
         drop(server);
     });
+}
+
+#[test]
+fn an_advanced_base_needs_a_nonempty_expected_head() {
+    // The last case is a preview of a candidate commit, which validated nothing.
+    for (expected, preview) in [(None, false), (Some(""), false), (Some("  "), false), (None, true)]
+    {
+        with_env(&[], || {
+            let repo = tempfile::tempdir().expect("tempdir");
+            let mut server = mockito::Server::new();
+            let no_request = server.mock("GET", mockito::Matcher::Any).expect(0).create();
+            let mut args = mock_release_args(repo.path());
+            args.create_pr = true;
+            args.allow_advanced_base = true;
+            args.expected_head = expected.map(str::to_owned);
+            args.dry_run = preview;
+            args.analysis_sha = preview.then(|| "a".repeat(40));
+            let error = super::release_cli::run_release(args, Some(server.url()))
+                .expect_err("no commit was validated");
+            assert!(error.to_string().contains("requires the expected head"), "{error:#}");
+            no_request.assert();
+            drop(server);
+            assert!(!repo.path().join("outputs").exists());
+        });
+    }
 }
 
 #[test]

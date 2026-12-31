@@ -1,5 +1,5 @@
 name: Feature Request
-description: Propose a new best practice or template capability
+description: Propose a new capability for the CLI, the action or a reusable workflow
 title: "feat: "
 labels: ["enhancement"]
 body:

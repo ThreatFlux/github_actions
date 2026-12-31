@@ -9,6 +9,10 @@ use crate::{GitHubClient, conventional::BumpLevel};
 // Extra-file staging, the phased release, and the manifest-behind-tag guard
 // each have their own mock scaffolding, so they live in sibling files to keep
 // every module within the repository's file-size lint budget.
+#[path = "release_advanced_base_tests.rs"]
+mod advanced_base;
+#[path = "release_alias_tests.rs"]
+mod alias;
 #[path = "release_expected_head_tests.rs"]
 mod expected_head;
 #[path = "release_extra_files_tests.rs"]
@@ -620,36 +624,4 @@ fn release_handles_repositories_without_tags() {
 
     assert_eq!(report.outcome, ReleaseOutcome::Released);
     assert_eq!(report.next_version.as_deref(), Some("0.3.0"));
-}
-
-#[test]
-fn release_moves_an_existing_major_alias_with_force() {
-    let temp_dir = write_fixture_repo();
-    let mut server = Server::new();
-    let _analysis = mock_analysis(&mut server, 2, FEAT_AND_FIX);
-    let _build = mock_build_chain(&mut server);
-    let _finalize = mock_finalize_chain(&mut server, "v0.3.0");
-    let _alias_exists = mock_tag_lookup(
-        &mut server,
-        "v0",
-        200,
-        r#"{"ref":"refs/tags/v0","object":{"sha":"oldaliassha"}}"#,
-    );
-    let _alias_moved = server
-        .mock("PATCH", "/repos/acme/demo/git/refs/tags/v0")
-        .match_body(Matcher::AllOf(vec![
-            Matcher::Regex(r#""sha":"newcommitsha""#.into()),
-            Matcher::Regex(r#""force":true"#.into()),
-        ]))
-        .expect(1)
-        .with_status(200)
-        .with_body(r#"{"ref":"refs/tags/v0"}"#)
-        .create();
-
-    let mut release_options = options(temp_dir.path());
-    release_options.update_major_alias = true;
-    let report = publisher(&server).release(&release_options).expect("release report");
-
-    assert_eq!(report.outcome, ReleaseOutcome::Released);
-    assert_eq!(report.major_alias.as_deref(), Some("v0"));
 }

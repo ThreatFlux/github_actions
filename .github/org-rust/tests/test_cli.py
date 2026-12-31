@@ -1,6 +1,8 @@
 """Exercise activation, plan provenance and official-image rebuild proposals."""
 
+import contextlib
 import copy
+import io
 import json
 import os
 import secrets
@@ -174,6 +176,33 @@ class CliTests(unittest.TestCase):
         self.assertEqual(
             result["proposed_policy"]["accepted_states"], [config["target"]]
         )
+
+    def test_outdated_policy_warns_only_when_no_proposal_can_be_opened(self):
+        rebuilt = copy.deepcopy(policy()["target"])
+        rebuilt["images"]["trixie"]["reference"] += "-rebuilt"
+        for enabled, official, expected in [
+            (False, target("1.101.0"), "Rust 1.101.0 is out and the policy still"),
+            (False, rebuilt, "the official Rust 1.100.0 images were rebuilt"),
+            (False, policy()["target"], None),
+            (True, target("1.101.0"), None),
+        ]:
+            config = policy()
+            config["writes_enabled"] = enabled
+            log = io.StringIO()
+            with self.subTest(enabled=enabled, expected=expected), mock.patch.object(
+                cli, "official_target", return_value=official
+            ), mock.patch.object(cli, "emit") as emit, mock.patch.object(
+                cli, "outputs"
+            ), contextlib.redirect_stdout(log):
+                cli.refresh(self.arguments(), config, FakeGitHub())
+                self.assertEqual(
+                    emit.call_args.args[1]["official_stable"], official["stable"]
+                )
+                if expected is None:
+                    self.assertEqual(log.getvalue(), "")
+                else:
+                    self.assertTrue(log.getvalue().startswith("::warning title="))
+                    self.assertIn(expected, log.getvalue())
 
     def test_same_version_unexpected_release_metadata_change_is_blocked(self):
         config = policy()

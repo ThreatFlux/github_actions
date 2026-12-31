@@ -30,6 +30,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `reusable-auto-release.yml` with `create-pr` tags a merged release on the commit that passed its checks even when main has moved on since, instead of skipping it. Versions could be merged and never published, because the checks often took longer than the next merge. A version that main went back from after that commit is not tagged there, even if a later commit brings it back, and the run says why it tagged nothing. The release tool does this with the new `--allow-advanced-base` option
+- `reusable-auto-release.yml` with `create-pr` fails and names the version when a required workflow fails or is cancelled on main while a merged version is not tagged yet, instead of ending in a green run. When main has already moved past the commit and every required workflow also started for current main, the run only warns and stays green, because the run for current main decides; check that run
+- `release --update-major-alias` only moves the alias forward, instead of always forcing it. A release that finishes after a newer one no longer moves `v1` back to older code. An alias on a separate history stays, with a warning on the run
+- `release` skips a merged version, instead of failing, when another run tagged it on an earlier or later commit of the same history while this one was checking it. A tag on the same commit is only a certain skip when it is a different annotated tag; the next entry covers the rest. A tag on a separate history stays an error
+- `release` finishes a release when its tag or release request went through but the answer was lost, both for a merged version and for a version commit that the run has just made. When it cannot tell its own tag from the same tag of another run, the published release decides, so only one run reports `released=true`. For this, every published release ends with a hidden comment that names its run. With `draft-release` it stops with an error in both cases, because GitHub allows several drafts for one tag. Then check that no other release run is active for the version, and look for an existing draft before you create one by hand
+- `release --draft-release` no longer sends the draft again after a server error or a timeout, because GitHub may have created it and would add a second one. It stops and says to look for the draft first, also when the answer was cut off. `release/README.md` lists the recovery steps
+- Tag prefixes and branch names with characters such as `#` or `%` work in every request. A `#` used to cut the name off, so the action asked GitHub about another tag
+- `release` no longer makes a merged version it tags the latest release on GitHub when a newer one came out first
+- `release` reads all of a repository's tags to find the latest release tag, and fails when there are 10,000 or more. It read only the first 1,000 before, so a release tag after those was missed and the next version could be too low for its changes
 - `release --create-pr` closes an open release pull request whose recorded base the base branch has moved past and opens a replacement on the current base, instead of refreshing it in place. GitHub keeps the base a pull request was opened on, so its stale-review rule dismissed every approval on a refreshed proposal ("The merge-base changed after approval") and the release could not merge. The closed pull request records the pending proposal commit, so an overlapping or retried run keeps the version proposed there
 - `release` fails with an explicit error when `Cargo.toml` holds a version lower than the highest release tag, instead of bumping from the stale manifest and proposing versions at or below ones already tagged on every run
 - `release --dry-run` names the path the real run would take (commit and tag, commit only, tag the merged manifest version, or refresh the release pull request) instead of reporting every mode as "would release"
@@ -112,25 +121,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated Docker and CI toolchains to Rust 1.97.1
 - Updated pinned GitHub Actions and security tooling
 
-## [0.5.0] - 2025-03-24
-
-### Added
-
-- Initial public template release
-- GitHub Actions workflows: ci.yml, security.yml, release.yml, auto-release.yml, docker.yml
-- Makefile with full build, test, lint, security, and release targets
-- Dockerfile with multi-stage build, Trivy scan, Cosign signing
-- Template placeholder validation via `make template-check`
-- Repository governance files: CODEOWNERS, issue templates, PR template
-- CONTRIBUTING.md, SECURITY.md, CODE_OF_CONDUCT.md
-- README_TEMPLATE.md starter for generated projects
-- Bootstrap checklist and README standards documentation
-- Rust 2024 edition default with 1.96.0 MSRV baseline
-
 [Unreleased]: https://github.com/ThreatFlux/github_actions/compare/v0.4.2...HEAD
 [0.4.2]: https://github.com/ThreatFlux/github_actions/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/ThreatFlux/github_actions/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ThreatFlux/github_actions/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ThreatFlux/github_actions/compare/v0.2.2...v0.3.0
 [0.2.3]: https://github.com/ThreatFlux/github_actions/compare/v0.2.2...v0.3.0
-[0.5.0]: https://github.com/ThreatFlux/rust-cicd-template/releases/tag/v0.5.0

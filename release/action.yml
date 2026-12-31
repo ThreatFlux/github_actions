@@ -41,11 +41,11 @@ inputs:
     required: false
     default: "v"
   update-major-alias:
-    description: Also move the moving major alias tag (for example v1) to the new release.
+    description: Also move the major alias tag (for example v1) forward to the new release. An alias on a later commit stays, and one that can't move forward stays with a warning on the run.
     required: false
     default: "false"
   notes-file:
-    description: Path where generated release notes are written, including on dry runs.
+    description: Path where generated release notes are written, including on dry runs. Replaces a file that is already there.
     required: false
     default: "release_notes.md"
   commit-message:
@@ -61,7 +61,7 @@ inputs:
     required: false
     default: "automation/release"
   dry-run:
-    description: Analyze and report without creating any commit, tag, or release.
+    description: Analyze and report without creating any commit, tag, release, or pull request. The release notes are still written to notes-file and replace a file already there.
     required: false
     default: "false"
 
@@ -69,13 +69,13 @@ outputs:
   release-draft:
     description: True only for a created draft release object; native asset completion and publication remain pending.
   released:
-    description: Whether a release was created (true or false).
+    description: Whether this run created a release (true or false). Also true for an unpublished draft, so check release-draft too before you treat the release as published.
   version:
-    description: The released version without the tag prefix, empty when skipped without a computed version.
+    description: Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests, skips and unpublished drafts. This run published it only when released is true and release-draft is false. Empty when nothing needs a release.
   tag:
-    description: The created release tag, empty when skipped without a computed version.
+    description: Tag name for that version. Also set when the run released nothing, so check released first. Empty when nothing needs a release.
   release-url:
-    description: URL of the created GitHub Release, empty unless released.
+    description: URL of the created GitHub Release or unpublished draft, empty unless released.
   notes-file:
     description: Path to the generated release notes file, empty when no notes were generated.
   release-pr-number:

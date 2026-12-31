@@ -25,7 +25,7 @@ Names and dates come from `gh api /orgs/ThreatFlux/actions/secrets` (as of 2026-
 
 | Secret | Visibility | Last updated | Purpose (issuer) | Used by | Cadence | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| `TF_AUTOMATION_APP_PRIVATE_KEY` | selected (20 repos) | 2026-10-06 | Private key of the `threatflux-automation` GitHub App (App ID in the `TF_AUTOMATION_APP_ID` org variable) | The 20 repositories in [`.github/automation-app-repos.txt`](../.github/automation-app-repos.txt), mostly through their `auto-release.yml` (and `reusable-auto-release.yml`); also `automation-app-health.yml` and `reusable-release-smoke.yml` here, anthropic_rust_sdk `release.yml`, and ollama_rust_sdk `dependencies.yml` | 90 days, counted from its [rotation record](#key-age-tracking) | Active. The record dates the stored key to 2026-10-06, so it is due by 2027-01-04 |
+| `TF_AUTOMATION_APP_PRIVATE_KEY` | selected (20 repos) | 2026-10-06 | Private key of the `threatflux-automation` GitHub App (App ID in the `TF_AUTOMATION_APP_ID` org variable) | The 20 repositories in [`.github/automation-app-repos.txt`](../.github/automation-app-repos.txt), mostly through their `auto-release.yml` (and `reusable-auto-release.yml`); also `automation-app-health.yml`, `org-rust-policy.yml`, `org-rust-rollout.yml` and `reusable-release-smoke.yml` here, `crate-chain.yml` in file-scanner and threatflux-atlassian, anthropic_rust_sdk `release.yml`, and ollama_rust_sdk `dependencies.yml` | 90 days, counted from its [rotation record](#key-age-tracking) | Active. The record dates the stored key to 2026-10-06, so it is due by 2027-01-04 |
 | `GIT_TOKEN` | all | 2025-03-31 | Classic personal access token | Nothing, on any branch. ThreatFlux/lifeflux#24 removed the last references (lifeflux `auto-release.yml`, `ci.yml`, `quality.yml`, `security.yml`) on 2026-10-07. YaraFlux, the other former user, is archived | n/a | **Retiring.** GitHub rejects it (401) and no workflow reads it, so an org owner can delete it now. See [Retiring `GIT_TOKEN` and `CODECOV_TOKEN`](#retiring-git_token-and-codecov_token) |
 | `CODECOV_TOKEN` | all | 2025-03-10 | Codecov upload token (Codecov organization settings) | The 2026-12-08 audit found no references at the current branch tips. Coverage workflows use Codecov OIDC. | None | **Retiring.** The organization owner can complete retirement after rechecking branch consumers. See [Retiring `GIT_TOKEN` and `CODECOV_TOKEN`](#retiring-git_token-and-codecov_token) |
 | `ANTHROPIC_API_KEY` | private | 2025-06-19 | Anthropic API key (Anthropic console) | anthropic_rust_sdk `ci.yml` (that repository is public, so `private` visibility already hides the key from it) | 180 days | **Rotate**, overdue since 2025-12-16; review whether it is still needed |
@@ -76,7 +76,7 @@ Every crate published from a ThreatFlux repository publishes through trusted pub
 curl -fsS -A 'ThreatFlux secrets audit' https://crates.io/api/v1/crates/NAME | jq '.crate.trustpub_only'
 ```
 
-A new crate's first version still has to be published by hand, because crates.io cannot add a trusted publisher to a crate that does not exist yet; [TEMPLATE_BOOTSTRAP_CHECKLIST.md](TEMPLATE_BOOTSTRAP_CHECKLIST.md) describes that publish, which uses a short-lived token that is deleted afterwards. Turn on **Require trusted publishing** as soon as the trusted publisher is added.
+A new crate's first version still has to be published by hand, because crates.io cannot add a trusted publisher to a crate that does not exist yet. Follow [the four setup steps in RELEASING.md](RELEASING.md#setting-up-cratesio-trusted-publishing) in order. Step 2 is that publish, with a short-lived token that is deleted afterwards. Steps 3 and 4 add the trusted publisher and, only once a release has published through it, turn on **Require trusted publishing**.
 
 ## Retiring `GIT_TOKEN` and `CODECOV_TOKEN`
 
@@ -119,12 +119,12 @@ Rotate on the cadence above, immediately if a value may have leaked, and wheneve
 | Secret | Issue a new value at | Prove it works |
 | --- | --- | --- |
 | `TF_AUTOMATION_APP_PRIVATE_KEY` | The App's settings page; follow the [App key runbook](#app-key-runbook) | The script dispatches Automation App Health |
-| `DOCKERHUB_TOKEN` | Docker Hub, Account settings, Personal access tokens (read and write, scoped to `threatflux`) | Dispatch a `docker.yml` that publishes to Docker Hub |
+| `DOCKERHUB_TOKEN` | Docker Hub, as [step 2 of Docker Hub publishing](RELEASING.md#docker-hub-publishing) describes: preferably an organization access token that can push only to the repositories in use | Dispatch a `docker.yml` that publishes to Docker Hub |
 | `GITLEAKS_LICENSE` | The Gitleaks license portal | Rerun `security.yml` in lifeflux or openai_rust_sdk |
 | `ANTHROPIC_API_KEY` | The Anthropic console, API keys | Rerun the anthropic_rust_sdk tests that use it |
 | `THREATFLUX_REGISTRY_PASSWORD` | The ThreatFlux registry's user settings | Log in with `docker login` before deleting the old password |
 
-`DOCKERHUB_USERNAME` only holds a name and needs no rotation. `GIT_TOKEN` and `CODECOV_TOKEN` are [being retired](#retiring-git_token-and-codecov_token) instead of rotated.
+`DOCKERHUB_USERNAME` only holds a name. Change it only when the new token logs in under another one: the organization name for an organization access token, otherwise the Docker Hub user. `GIT_TOKEN` and `CODECOV_TOKEN` are [being retired](#retiring-git_token-and-codecov_token) instead of rotated.
 
 ## App key runbook
 
@@ -194,7 +194,7 @@ From then on every rotation updates both. If the script cannot write them, it pr
 
 Together the three comparisons assert that the installation, the key secret, and the App ID variable reach the same repositories, the ones in the list.
 
-The secret audit needs the App's organization permission **Secrets: Read-only**, and the variable comparison needs **Variables: Read-only**. An organization owner grants each in the App's settings (Permissions and events, Organization permissions) and then approves the updated permissions on the installation. Until then the run reports the skipped check as a finding instead of failing silently. `actions/create-github-app-token` v3.2.0 does not list the `permission-organization-actions-variables` input yet but forwards it to the token request, so its "Unexpected input" warning in the run log is expected.
+The secret audit needs the App's organization permission **Secrets: Read-only**, and the variable comparison needs **Variables: Read-only**. An organization owner grants each in the App's settings (Permissions and events, Organization permissions) and then approves the updated permissions on the installation. Until then the run reports the skipped check as a finding instead of failing silently. `actions/create-github-app-token` may not list the `permission-organization-actions-variables` input yet but forwards it to the token request, so an "Unexpected input" warning in the run log is expected.
 
 The workflow has no `pull_request` trigger, because a pull request would run its own copy of a job that holds the App key. Its evaluation logic is unit tested in CI instead.
 

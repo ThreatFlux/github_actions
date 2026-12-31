@@ -10,8 +10,8 @@ use std::{
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
 use github_actions_maintainer::{
-    BumpLevel, GitHubClient, ReleaseAction, ReleaseOptions, ReleaseOutcome, ReleasePhase,
-    ReleasePublisher, ReleaseReport, TagStyle,
+    AdvancedBaseSkip, BumpLevel, GitHubClient, ReleaseAction, ReleaseOptions, ReleaseOutcome,
+    ReleasePhase, ReleasePublisher, ReleaseReport, TagStyle,
 };
 
 use crate::resolve_repository;
@@ -43,10 +43,23 @@ pub struct ReleaseArgs {
     #[arg(long, env = "INPUT_BASE-BRANCH")]
     pub base_branch: Option<String>,
 
-    /// Exact branch head validated by the caller; fail before preparing a
-    /// release when the branch has advanced. Omit for manual release analysis.
+    /// Exact branch head validated by the caller. By default, fail before
+    /// preparing a release when the branch has advanced. The one exception is
+    /// `--allow-advanced-base` with `--create-pr`, under the conditions listed
+    /// there. Omit for manual release analysis.
     #[arg(long, env = "INPUT_EXPECTED-HEAD")]
     pub expected_head: Option<String>,
+
+    /// With `--expected-head` and `--create-pr`, still tag the merged version
+    /// that commit holds after the branch has moved past it. Works only with
+    /// `--phase all` and without `--extra-files`. Nothing else is written from
+    /// an older commit: no bump, no commit, no pull request. The version is not
+    /// tagged when it is too low for its commits, when the branch went to a
+    /// lower one after that commit, or when the run can't confirm that it did
+    /// not: it reads up to 100 later states of the branch, and each needs a
+    /// readable Cargo.toml. Fails when `--expected-head` is missing or blank.
+    #[arg(long, env = "INPUT_ALLOW-ADVANCED-BASE", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
+    pub allow_advanced_base: bool,
 
     /// Immutable candidate commit to analyze; only valid with --dry-run and
     /// mutually exclusive with the real-release --expected-head guard.
@@ -75,11 +88,14 @@ pub struct ReleaseArgs {
     #[arg(long, env = "INPUT_TAG-STYLE", value_enum, default_value_t = TagStyleArg::Annotated)]
     pub tag_style: TagStyleArg,
 
-    /// Also move the moving major alias tag (e.g. v1) to the new release.
+    /// Also move the major alias tag (e.g. v1) forward to the new release. An
+    /// alias on a later commit stays, and one that can't move forward stays
+    /// with a warning.
     #[arg(long, env = "INPUT_UPDATE-MAJOR-ALIAS", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
     pub update_major_alias: bool,
 
     /// Path where generated release notes are written, including on dry runs.
+    /// Replaces a file that is already there.
     #[arg(long, env = "INPUT_NOTES-FILE", default_value = "release_notes.md")]
     pub notes_file: PathBuf,
 
@@ -121,7 +137,9 @@ pub struct ReleaseArgs {
     #[arg(long, env = "INPUT_PHASE", value_enum, default_value_t = PhaseArg::All)]
     pub phase: PhaseArg,
 
-    /// Analyze and report without creating any commit, tag, or release.
+    /// Analyze and report without creating any commit, tag, release, or pull
+    /// request. The release notes are still written to `--notes-file` and
+    /// replace a file already there.
     #[arg(long, env = "INPUT_DRY-RUN", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
     pub dry_run: bool,
 }
@@ -221,7 +239,8 @@ pub fn run_release(args: ReleaseArgs, github_api_base_url: Option<String>) -> Re
     let publisher = ReleasePublisher::new(github)
         .with_draft_release(args.draft_release)
         .with_pre_v1_breaking_minor(args.pre_v1_breaking_minor)
-        .with_minimum_bump(args.minimum_bump.map(MinimumBumpArg::level));
+        .with_minimum_bump(args.minimum_bump.map(MinimumBumpArg::level))
+        .with_advanced_base(args.allow_advanced_base);
     let options = ReleaseOptions {
         repo_root: args.repo,
         owner,
@@ -299,6 +318,11 @@ fn print_released(report: &ReleaseReport, notes_file: &Path, draft_release: bool
     }
     if let Some(major_alias) = &report.major_alias {
         println!("- moved major alias tag {major_alias}");
+    }
+    if let Some(warning) = &report.major_alias_warning {
+        // GitHub shows a line that starts like this as a warning on the run.
+        let warning = warning.split_whitespace().collect::<Vec<_>>().join(" ");
+        println!("::warning::{warning}. Move it by hand if it should follow this release.");
     }
     if let Some(release_url) = &report.release_url {
         println!("- release {release_url}");
@@ -409,6 +433,25 @@ fn print_release_pull_request(report: &ReleaseReport, notes_file: &Path) {
     println!("- release notes written to {}", notes_file.display());
 }
 
+/// Say why nothing is tagged on a validated commit that holds `version`.
+fn advanced_base_skip_line(skip: AdvancedBaseSkip, version: &str) -> String {
+    let reason = match skip {
+        AdvancedBaseSkip::NothingPending => format!(
+            "Nothing to tag here: the branch has moved past the validated commit, and version {version} there is not above the latest release tag."
+        ),
+        AdvancedBaseSkip::VersionTooLow => format!(
+            "Version {version} is not tagged: the branch has moved past the validated commit, and {version} is too low for the commits since the last release."
+        ),
+        AdvancedBaseSkip::Withdrawn => format!(
+            "Version {version} is not tagged: the branch has moved past the validated commit and went to a lower version after it, which withdrew this release."
+        ),
+        AdvancedBaseSkip::HistoryUnclear => format!(
+            "Version {version} is not tagged: the branch has moved past the validated commit, and this run could not confirm that the release was not withdrawn after it."
+        ),
+    };
+    format!("{reason} The run for the current head decides.")
+}
+
 /// Print the human-readable summary of a release run to the action log.
 fn print_release_report(report: &ReleaseReport, notes_file: &Path, draft_release: bool) {
     match report.outcome {
@@ -433,9 +476,12 @@ fn print_release_report(report: &ReleaseReport, notes_file: &Path, draft_release
                 "Skipped release: the branch advanced past the analyzed commit. Re-run against the new head."
             );
         }
+        ReleaseOutcome::SkippedAdvancedBase(skip) => {
+            println!("{}", advanced_base_skip_line(skip, &report.current_version));
+        }
         ReleaseOutcome::SkippedTagExists => {
             println!(
-                "Skipped release: tag {} already exists. If its GitHub Release is missing, create it manually.",
+                "Skipped release: tag {} already exists. If its GitHub Release is missing, check that no other release run is still active for it and look for an existing draft before you create it manually.",
                 report.tag.as_deref().unwrap_or_default()
             );
         }
@@ -452,9 +498,11 @@ fn print_release_report(report: &ReleaseReport, notes_file: &Path, draft_release
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use github_actions_maintainer::{ReleaseAction, ReleaseOutcome, ReleaseReport};
+    use github_actions_maintainer::{
+        AdvancedBaseSkip, ReleaseAction, ReleaseOutcome, ReleaseReport,
+    };
 
-    use super::dry_run_lines;
+    use super::{advanced_base_skip_line, dry_run_lines};
 
     /// A dry-run report for `current -> next` taking `action`.
     fn dry_run_report(
@@ -471,6 +519,7 @@ mod tests {
             bump: None,
             tag: Some(format!("v{next}")),
             major_alias: None,
+            major_alias_warning: None,
             commit_sha: None,
             release_url: None,
             pull_request_number: None,
@@ -490,6 +539,32 @@ mod tests {
 
     const NOTHING_WRITTEN: &str =
         "- nothing was written to the repository: no commit, branch, tag, pull request, or release";
+
+    /// An operator has to see a withdrawn release apart from a commit that
+    /// never held a version to tag.
+    #[test]
+    fn each_reason_to_tag_nothing_behind_the_branch_is_named() {
+        for (skip, expected) in [
+            (
+                AdvancedBaseSkip::NothingPending,
+                "Nothing to tag here: the branch has moved past the validated commit, and version 0.2.3 there is not above the latest release tag. The run for the current head decides.",
+            ),
+            (
+                AdvancedBaseSkip::VersionTooLow,
+                "Version 0.2.3 is not tagged: the branch has moved past the validated commit, and 0.2.3 is too low for the commits since the last release. The run for the current head decides.",
+            ),
+            (
+                AdvancedBaseSkip::Withdrawn,
+                "Version 0.2.3 is not tagged: the branch has moved past the validated commit and went to a lower version after it, which withdrew this release. The run for the current head decides.",
+            ),
+            (
+                AdvancedBaseSkip::HistoryUnclear,
+                "Version 0.2.3 is not tagged: the branch has moved past the validated commit, and this run could not confirm that the release was not withdrawn after it. The run for the current head decides.",
+            ),
+        ] {
+            assert_eq!(advanced_base_skip_line(skip, "0.2.3"), expected);
+        }
+    }
 
     /// Push mode commits, tags, and releases in the same run.
     #[test]

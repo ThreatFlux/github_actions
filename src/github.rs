@@ -1,4 +1,4 @@
-use std::{thread, time::Duration};
+use std::{collections::BTreeMap, thread, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::{
@@ -283,7 +283,7 @@ impl HistoryCommit {
         Self {
             sha: "0123456789abcdef".to_owned(),
             commit: RepoCommitDetail { message: message.to_owned() },
-            parents: (0..parent_count).map(|_| CommitParent {}).collect(),
+            parents: (0..parent_count).map(|_| CommitParent { sha: String::new() }).collect(),
         }
     }
 
@@ -305,6 +305,27 @@ pub(crate) struct CommitHistory {
     pub(crate) truncated: bool,
 }
 
+impl CommitHistory {
+    /// The commits a branch pointed at after `base` up to `head`, newest first:
+    /// from `head` along the first parents. Commits that a merge brought in
+    /// from another branch are not on it. `None` when it does not reach `base`.
+    pub(crate) fn first_parent_path(&self, base: &str, head: &str) -> Option<Vec<&str>> {
+        let commits: BTreeMap<&str, &HistoryCommit> =
+            self.commits.iter().map(|commit| (commit.sha(), commit)).collect();
+        let mut path = Vec::new();
+        let mut current = head;
+        while current != base {
+            let (sha, commit) = commits.get_key_value(current)?;
+            if path.len() == commits.len() {
+                return None;
+            }
+            path.push(*sha);
+            current = &commit.parents.first()?.sha;
+        }
+        Some(path)
+    }
+}
+
 impl From<CommitHistory> for CommitRange {
     fn from(history: CommitHistory) -> Self {
         Self {
@@ -320,12 +341,21 @@ struct RepoCommitDetail {
 }
 
 #[derive(Debug, Deserialize)]
-struct CommitParent {}
+struct CommitParent {
+    #[serde(default)]
+    sha: String,
+}
 
 #[derive(Debug, Deserialize)]
 struct CreatedReleaseResponse {
     html_url: String,
     draft: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PublishedReleaseResponse {
+    html_url: String,
+    body: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -407,6 +437,9 @@ struct CreateReleaseRequest<'a> {
     name: &'a str,
     body: &'a str,
     draft: bool,
+    /// GitHub marks a new release as the latest one when this is not sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    make_latest: Option<&'a str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -655,7 +688,7 @@ impl GitHubClient {
 
     pub fn branch_head_sha(&self, owner: &str, repository: &str, branch: &str) -> Result<String> {
         let response = self.get_with_retry(
-            &format!("/repos/{owner}/{repository}/git/ref/heads/{branch}"),
+            &format!("/repos/{owner}/{repository}/git/ref/heads/{}", encode_ref_path(branch)),
             || format!("fetch branch ref for {owner}/{repository}:{branch}"),
         )?;
         let reference = response.json::<ReferenceResponse>().with_context(|| {
@@ -735,7 +768,7 @@ impl GitHubClient {
         ref_path: &str,
     ) -> Result<Option<String>> {
         let response = self.get_with_retry_allowing_not_found(
-            &format!("/repos/{owner}/{repository}/git/ref/{ref_path}"),
+            &format!("/repos/{owner}/{repository}/git/ref/{}", encode_ref_path(ref_path)),
             || format!("fetch ref {ref_path} for {owner}/{repository}"),
         )?;
         let Some(response) = response else {
@@ -838,7 +871,7 @@ impl GitHubClient {
     ) -> Result<()> {
         let payload = UpdateReferenceRequest { sha, force };
         self.patch_json(
-            &format!("/repos/{owner}/{repository}/git/refs/{ref_path}"),
+            &format!("/repos/{owner}/{repository}/git/refs/{}", encode_ref_path(ref_path)),
             &payload,
             || format!("update ref {ref_path} for {owner}/{repository}"),
         )?;
@@ -859,8 +892,9 @@ impl GitHubClient {
             || {
                 self.client
                     .patch(format!(
-                        "{}/repos/{owner}/{repository}/git/refs/{ref_path}",
-                        self.base_url
+                        "{}/repos/{owner}/{repository}/git/refs/{}",
+                        self.base_url,
+                        encode_ref_path(ref_path)
                     ))
                     .with_auth(self)
                     .json(&payload)
@@ -871,6 +905,16 @@ impl GitHubClient {
     }
 
     pub fn list_tags(&self, owner: &str, repository: &str, max_pages: u32) -> Result<Vec<TagInfo>> {
+        self.list_tag_pages(owner, repository, max_pages).map(|(tags, _)| tags)
+    }
+
+    /// Up to `max_pages` pages of tags, and whether they are all there are.
+    fn list_tag_pages(
+        &self,
+        owner: &str,
+        repository: &str,
+        max_pages: u32,
+    ) -> Result<(Vec<TagInfo>, bool)> {
         let mut tags = Vec::new();
         for page in 1..=max_pages {
             let response = self.get_with_retry(
@@ -888,10 +932,10 @@ impl GitHubClient {
                 }),
             );
             if page_len < 100 {
-                break;
+                return Ok((tags, true));
             }
         }
-        Ok(tags)
+        Ok((tags, false))
     }
 
     /// Tags of published releases, newest first, without drafts and prereleases.
@@ -930,16 +974,24 @@ impl GitHubClient {
         bail!("{owner}/{repository} has more releases than the {max_pages} pages read")
     }
 
-    /// Latest tag whose name is `prefix` followed by a semver version,
-    /// scanning up to 1000 tags.
+    /// Latest tag whose name is `prefix` followed by a semver version.
+    ///
+    /// The whole list is read, because GitHub does not sort tags by version and
+    /// a missed release tag would hide the range a new version has to cover.
+    /// 10,000 tags or more is an error for the same reason.
     pub fn latest_semver_tag(
         &self,
         owner: &str,
         repository: &str,
         prefix: &str,
     ) -> Result<Option<TagInfo>> {
-        const MAX_TAG_PAGES: u32 = 10;
-        let tags = self.list_tags(owner, repository, MAX_TAG_PAGES)?;
+        const MAX_TAG_PAGES: u32 = 100;
+        let (tags, complete) = self.list_tag_pages(owner, repository, MAX_TAG_PAGES)?;
+        anyhow::ensure!(
+            complete,
+            "{owner}/{repository} has more tags than the {MAX_TAG_PAGES} pages read, so its latest \
+             release tag is unknown"
+        );
         Ok(tags
             .into_iter()
             .filter_map(|tag| {
@@ -1009,12 +1061,30 @@ impl GitHubClient {
     ) -> Result<bool> {
         let encoded_ancestor = urlencoding::encode(ancestor);
         let encoded_descendant = urlencoding::encode(descendant);
-        let response = self.get_with_retry(
+        let describe = || format!("compare {ancestor}...{descendant} for {owner}/{repository}");
+        let response = self.send_read_with_retry(
             &format!(
                 "/repos/{owner}/{repository}/compare/{encoded_ancestor}...{encoded_descendant}?per_page=1"
             ),
-            || format!("compare {ancestor}...{descendant} for {owner}/{repository}"),
+            &describe,
         )?;
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            // GitHub answers this way for histories that share no commit, and
+            // for a missing commit, which stays an error.
+            let body = response.text().unwrap_or_default();
+            anyhow::ensure!(
+                body.contains("No common ancestor"),
+                "{}: resource not found ({body})",
+                describe()
+            );
+            return Ok(false);
+        }
+        let response = if status.is_success() {
+            response
+        } else {
+            self.error_from_response(response, &describe())?
+        };
         let compare = response
             .json::<CompareStatusResponse>()
             .with_context(|| format!("failed to decode compare status for {owner}/{repository}"))?;
@@ -1069,7 +1139,36 @@ impl GitHubClient {
         body: &str,
         target_commitish: &str,
     ) -> Result<ReleaseInfo> {
-        let payload = CreateReleaseRequest { tag_name, target_commitish, name, body, draft: false };
+        let payload = CreateReleaseRequest {
+            tag_name,
+            target_commitish,
+            name,
+            body,
+            draft: false,
+            make_latest: None,
+        };
+        self.post_release(owner, repository, &payload)
+    }
+
+    /// Create a release that becomes the latest one only if GitHub orders it
+    /// above the others by date and version, not because it was created last.
+    pub(crate) fn create_release_in_version_order(
+        &self,
+        owner: &str,
+        repository: &str,
+        tag_name: &str,
+        name: &str,
+        body: &str,
+        target_commitish: &str,
+    ) -> Result<ReleaseInfo> {
+        let payload = CreateReleaseRequest {
+            tag_name,
+            target_commitish,
+            name,
+            body,
+            draft: false,
+            make_latest: Some("legacy"),
+        };
         self.post_release(owner, repository, &payload)
     }
 
@@ -1084,8 +1183,36 @@ impl GitHubClient {
         body: &str,
         target_commitish: &str,
     ) -> Result<ReleaseInfo> {
-        let payload = CreateReleaseRequest { tag_name, target_commitish, name, body, draft: true };
+        let payload = CreateReleaseRequest {
+            tag_name,
+            target_commitish,
+            name,
+            body,
+            draft: true,
+            make_latest: None,
+        };
         self.post_release(owner, repository, &payload)
+    }
+
+    /// The published release of `tag_name` and its body. GitHub does not report
+    /// a draft here.
+    pub(crate) fn published_release(
+        &self,
+        owner: &str,
+        repository: &str,
+        tag_name: &str,
+    ) -> Result<Option<(ReleaseInfo, String)>> {
+        let response = self.get_with_retry_allowing_not_found(
+            &format!("/repos/{owner}/{repository}/releases/tags/{}", encode_ref_path(tag_name)),
+            || format!("fetch release {tag_name} for {owner}/{repository}"),
+        )?;
+        let Some(response) = response else {
+            return Ok(None);
+        };
+        let release = response.json::<PublishedReleaseResponse>().with_context(|| {
+            format!("failed to decode release {tag_name} for {owner}/{repository}")
+        })?;
+        Ok(Some((ReleaseInfo { url: release.html_url }, release.body.unwrap_or_default())))
     }
 
     fn post_release(
@@ -1095,18 +1222,46 @@ impl GitHubClient {
         payload: &CreateReleaseRequest<'_>,
     ) -> Result<ReleaseInfo> {
         let tag_name = payload.tag_name;
-        let response =
-            self.post_json(&format!("/repos/{owner}/{repository}/releases"), payload, || {
-                format!("create release {tag_name} for {owner}/{repository}")
-            })?;
-        let release = response.json::<CreatedReleaseResponse>().with_context(|| {
-            format!("failed to decode release response for {owner}/{repository}")
-        })?;
+        let path = format!("/repos/{owner}/{repository}/releases");
+        let describe = || format!("create release {tag_name} for {owner}/{repository}");
+        let response = if payload.draft {
+            self.post_draft(&path, payload, &describe)?
+        } else {
+            self.post_json(&path, payload, describe)?
+        };
+        let decoded = response
+            .json::<CreatedReleaseResponse>()
+            .with_context(|| format!("failed to decode release response for {owner}/{repository}"));
+        let release = if payload.draft {
+            decoded.with_context(|| draft_may_exist(tag_name))?
+        } else {
+            decoded?
+        };
         anyhow::ensure!(
             release.draft.unwrap_or(false) == payload.draft,
             "created release {tag_name} did not report the requested draft state"
         );
         Ok(ReleaseInfo { url: release.html_url })
+    }
+
+    /// GitHub refuses a second published release for a tag, but not a second
+    /// draft. So a request that may have created the draft is not sent again.
+    fn post_draft(
+        &self,
+        path: &str,
+        payload: &CreateReleaseRequest<'_>,
+        describe: &impl Fn() -> String,
+    ) -> Result<Response> {
+        let unclear = || draft_may_exist(payload.tag_name);
+        let request =
+            || self.client.post(format!("{}{path}", self.base_url)).with_auth(self).json(payload);
+        let response = self.send_raw(request, describe, false).with_context(unclear)?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        let failure = self.error_from_response(response, &describe());
+        if status.is_server_error() { failure.with_context(unclear) } else { failure }
     }
 
     pub fn ensure_token(&self) -> Result<()> {
@@ -1398,7 +1553,22 @@ impl GitHubClient {
 
     /// Send with retry/backoff and return the first non-retryable response,
     /// whatever its status. Status-specific handling lives in the wrappers.
-    fn send_raw_with_retry<F, D>(&self, mut build_request: F, describe: &D) -> Result<Response>
+    fn send_raw_with_retry<F, D>(&self, build_request: F, describe: &D) -> Result<Response>
+    where
+        F: FnMut() -> RequestBuilder,
+        D: Fn() -> String,
+    {
+        self.send_raw(build_request, describe, true)
+    }
+
+    /// `resend_unclear` also resends after a server error or a timeout, when
+    /// GitHub may have carried out the request already.
+    fn send_raw<F, D>(
+        &self,
+        mut build_request: F,
+        describe: &D,
+        resend_unclear: bool,
+    ) -> Result<Response>
     where
         F: FnMut() -> RequestBuilder,
         D: Fn() -> String,
@@ -1408,7 +1578,11 @@ impl GitHubClient {
         loop {
             match build_request().send() {
                 Ok(response) => {
-                    if Self::should_retry_response(&response) && attempt < self.max_retries {
+                    let may_resend = resend_unclear || !response.status().is_server_error();
+                    if may_resend
+                        && Self::should_retry_response(&response)
+                        && attempt < self.max_retries
+                    {
                         self.sleep_for_retry(response.headers(), attempt);
                         attempt += 1;
                         continue;
@@ -1416,7 +1590,8 @@ impl GitHubClient {
                     return Ok(response);
                 }
                 Err(error) => {
-                    if (error.is_timeout() || error.is_connect()) && attempt < self.max_retries {
+                    let may_resend = error.is_connect() || (resend_unclear && error.is_timeout());
+                    if may_resend && attempt < self.max_retries {
                         thread::sleep(self.calculate_backoff(attempt));
                         attempt += 1;
                         continue;
@@ -1619,6 +1794,18 @@ pub(crate) fn parse_version_tag(tag: &str) -> Option<Version> {
 fn normalize_token(token: &str) -> Option<String> {
     let trimmed = token.trim();
     if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+}
+
+fn draft_may_exist(tag_name: &str) -> String {
+    format!(
+        "the draft release for {tag_name} may exist already; look for it before you create one manually"
+    )
+}
+
+/// A ref or tag name as part of a request path. Its slashes separate segments,
+/// and a name can hold characters that would end the path, such as `#`.
+fn encode_ref_path(name: &str) -> String {
+    name.split('/').map(urlencoding::encode).collect::<Vec<_>>().join("/")
 }
 
 fn retry_delay_from_headers(headers: &HeaderMap) -> Option<Duration> {
@@ -2230,6 +2417,27 @@ mod tests {
         assert_eq!(tags.len(), 101);
         assert_eq!(tags[100].name, "v1.0.0");
         assert_eq!(tags[100].sha.as_deref(), Some("lasttagsha"));
+    }
+
+    #[test]
+    fn latest_semver_tag_refuses_an_incomplete_list() {
+        let mut server = Server::new();
+        let page: Vec<String> =
+            (0..100).map(|index| format!(r#"{{"name":"other-{index}"}}"#)).collect();
+        let pages = server
+            .mock("GET", mockito::Matcher::Regex(r"^/repos/acme/demo/tags\?".into()))
+            .expect(100)
+            .with_status(200)
+            .with_body(format!("[{}]", page.join(",")))
+            .create();
+
+        let error = GitHubClient::new(server.url(), None)
+            .expect("github client")
+            .latest_semver_tag("acme", "demo", "v")
+            .expect_err("the release tag may be on a later page");
+
+        assert!(error.to_string().contains("latest release tag is unknown"), "{error}");
+        pages.assert();
     }
 
     #[test]

@@ -45,20 +45,24 @@ on:
         default: v
         type: string
       update-major-alias:
-        description: Also move the moving major alias tag to the new release.
+        description: Also move the major alias tag (for example v1) forward to the new release. An alias on a later commit stays, and one that can't move forward stays with a warning on the run.
         required: false
         default: false
         type: boolean
       notes-file:
-        description: Path where generated release notes are written.
+        description: Path where generated release notes are written, including on dry runs. Replaces a file that is already there.
         required: false
         default: release_notes.md
         type: string
       dry-run:
         description: >-
           Compute and log the would-be version, tag, and file rewrites without pushing a commit, branch, tag, pull request, or GitHub Release, and
-          without dispatching workflows. Required workflows must pass for the requested commit (the PR head for a PR merge preview).
-          Previews use a read-only token; writes still require current-main push checks.
+          without dispatching workflows. The release notes are still written to notes-file in the runner workspace. Required workflows must pass for
+          the requested commit (the PR head for a PR merge preview). Previews use a read-only token. A real run needs the required workflows to
+          pass in push runs on main for the requested commit, and that commit must still be the head of main. The one exception is an automatic
+          run with create-pr. When main has moved ahead, it can still tag and release a merged, untagged version on the commit that passed those
+          checks. It commits nothing and opens no pull request then. The README section "A merged release when main moves on" lists the limits.
+          A manual run must always target current main.
         required: false
         default: false
         type: boolean
@@ -119,16 +123,16 @@ on:
         description: Immutable candidate commit actually analyzed by the preview runtime.
         value: ${{ jobs.preview.outputs.analysis-sha }}
       released:
-        description: Whether a release was created (true or false).
+        description: Whether this run created a release (true or false). Also true for an unpublished draft, so check release-draft too before you treat the release as published.
         value: ${{ jobs.release.outputs.released || jobs.preview.outputs.released || 'false' }}
       version:
-        description: The released version without the tag prefix.
+        description: Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests, skips and unpublished drafts. This run published it only when released is true and release-draft is false. Empty when nothing needs a release.
         value: ${{ jobs.release.outputs.version || jobs.preview.outputs.version }}
       tag:
-        description: The created release tag.
+        description: Tag name for that version. Also set when the run released nothing, so check released first. Empty when nothing needs a release.
         value: ${{ jobs.release.outputs.tag || jobs.preview.outputs.tag }}
       release-url:
-        description: URL of the created GitHub Release.
+        description: URL of the created GitHub Release or unpublished draft, empty unless released.
         value: ${{ jobs.release.outputs.release-url || jobs.preview.outputs.release-url }}
       release-pr-number:
         description: Number of the created or updated automated release pull request.
@@ -154,6 +158,7 @@ jobs:
     outputs:
       should-release: ${{ steps.gate.outputs.should-release }}
       target-sha: ${{ steps.target.outputs.sha }}
+      base-advanced: ${{ steps.gate.outputs.base-advanced }}
       minimum-bump: ${{ steps.dependencies.outputs.minimum-bump }}
     steps:
       # A direct release that stops between its commit and its tag cannot
@@ -182,6 +187,14 @@ jobs:
           else
             echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           fi
+      - name: Checkout the release helpers at the workflow ref
+        if: inputs.release-on-dependency-change || (inputs.create-pr && !inputs.dry-run)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || 'ThreatFlux/github_actions' }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-action
+          persist-credentials: false
       - name: Verify required workflows
         id: gate
         env:
@@ -196,13 +209,54 @@ jobs:
           CURRENT_REF: ${{ github.ref }}
           DRY_RUN: ${{ inputs.dry-run }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CREATE_PR: ${{ inputs.create-pr }}
+          TAG_PREFIX: ${{ inputs.tag-prefix }}
+          HELPERS: .release-action/scripts
         run: |
           set -euo pipefail
+          # The version this commit holds that was merged but never tagged.
+          # Only a release pull request leaves one behind on purpose.
+          pending_version() {
+            [[ "$CREATE_PR" == true ]] || return 0
+            python3 -I "$HELPERS/pending_release.py" --repo . --repository "$GITHUB_REPOSITORY" --tag-prefix="$TAG_PREFIX"
+          }
+          base_advanced=false
+          # Whether every required workflow also started for current main. A
+          # path filter can skip one, and then no run decides there.
+          current_main_decides() {
+            local workflow count workflows decided=false
+            IFS=',' read -ra workflows <<< "$REQUIRED_WORKFLOWS"
+            for workflow in "${workflows[@]}"; do
+              workflow="$(xargs <<< "$workflow")"
+              [[ -n "$workflow" ]] || continue
+              count="$(gh run list --repo="$GITHUB_REPOSITORY" --workflow="$workflow" --branch=main --event=push \
+                --commit="$main_sha" --limit=1 --json databaseId --jq length)" || return 1
+              [[ "$count" == 1 ]] || return 1
+              decided=true
+            done
+            [[ "$decided" == true ]]
+          }
+          # Stop without releasing because a check ended without success. A
+          # merged version must not wait behind a green run that skipped it.
+          stop_on_failed_check() {
+            echo "$1"
+            echo "should-release=false" >> "$GITHUB_OUTPUT"
+            [[ "$DRY_RUN" != true && "$EVENT_NAME" != workflow_dispatch ]] || return 0
+            local version
+            version="$(pending_version)"
+            [[ -n "$version" ]] || return 0
+            if [[ "$base_advanced" == true ]] && current_main_decides; then
+              echo "::warning::Version $version was merged but not tagged at $TARGET_SHA. $1. The run for current main decides now."
+              return 0
+            fi
+            echo "::error::Version $version is merged but not tagged. $1. Rerun the check or merge a fix; the next successful run on main tags it, or proposes a higher version if newer commits need one."
+            return 1
+          }
           if [[ "$DRY_RUN" != true && ( "$EVENT_NAME" == pull_request || "$EVENT_NAME" == pull_request_target ) ]]; then
             echo "should-release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [[ "$DRY_RUN" != true && "$EVENT_NAME" == workflow_run && ( "$TRIGGER_CONCLUSION" != success || "$TRIGGER_REPOSITORY" != "$GITHUB_REPOSITORY" || "$TRIGGER_EVENT" != push || "$TRIGGER_BRANCH" != main ) ]]; then
+          if [[ "$DRY_RUN" != true && "$EVENT_NAME" == workflow_run && ( "$TRIGGER_REPOSITORY" != "$GITHUB_REPOSITORY" || "$TRIGGER_EVENT" != push || "$TRIGGER_BRANCH" != main ) ]]; then
             echo "should-release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -217,14 +271,28 @@ jobs:
           if [[ "$DRY_RUN" != true ]]; then
             main_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
             if [[ "$main_sha" != "$TARGET_SHA" ]]; then
-              echo "main advanced; refusing to release stale $TARGET_SHA"
               if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+                echo "main advanced; refusing to release stale $TARGET_SHA"
                 echo "::error::The requested manual release was not performed; dispatch again against current main."
                 exit 1
               fi
-              echo "should-release=false" >> "$GITHUB_OUTPUT"
-              exit 0
+              # The checks on a merged release can take longer than the next
+              # merge. Its version can still be tagged on the commit that was
+              # reviewed and checked; nothing else is released from there.
+              version="$(pending_version)"
+              if [[ -z "$version" ]]; then
+                echo "main advanced; refusing to release stale $TARGET_SHA"
+                echo "should-release=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "main advanced; $TARGET_SHA still holds the untagged version $version"
+              base_advanced=true
+              echo "base-advanced=true" >> "$GITHUB_OUTPUT"
             fi
+          fi
+          if [[ "$DRY_RUN" != true && "$EVENT_NAME" == workflow_run && "$TRIGGER_CONCLUSION" != success ]]; then
+            stop_on_failed_check "The workflow run that started this one ended '$TRIGGER_CONCLUSION'"
+            exit
           fi
           if [[ -z "$REQUIRED_WORKFLOWS" ]]; then
             echo "should-release=true" >> "$GITHUB_OUTPUT"
@@ -237,6 +305,9 @@ jobs:
             [[ "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid PR head SHA" >&2; exit 1; }
             ci_sha="$PR_HEAD_SHA"
           fi
+          # A workflow that still runs must not hide one that already failed,
+          # so look at every required workflow before waiting.
+          checks=passed
           IFS=',' read -ra workflows <<< "$REQUIRED_WORKFLOWS"
           for workflow in "${workflows[@]}"; do
             workflow="$(xargs <<< "$workflow")"
@@ -282,32 +353,31 @@ jobs:
                   | [.[] | select(.attempt_time == $latest)]
                   | if all(.[]; .conclusion == "success") then "completed:success" else "completed:failure" end
                 end' <<< "$runs")"
-            if [[ "$status" != completed:success ]]; then
+            if [[ "$status" == completed:failure ]]; then
+              stop_on_failed_check "Required workflow '$workflow' did not succeed for $ci_sha"
+              checks=failed
+              break
+            elif [[ "$status" != completed:success ]]; then
               echo "Required workflow '$workflow' is '$status' for $ci_sha"
-              echo "should-release=false" >> "$GITHUB_OUTPUT"
-              if [[ "$EVENT_NAME" == workflow_dispatch && "$DRY_RUN" != true ]]; then
-                echo "::error::The manual release was not performed because its required checks are not successful."
-                exit 1
-              fi
-              exit 0
+              checks=waiting
             fi
           done
+          if [[ "$checks" != passed ]]; then
+            if [[ "$checks" == waiting ]]; then echo "should-release=false" >> "$GITHUB_OUTPUT"; fi
+            if [[ "$EVENT_NAME" == workflow_dispatch && "$DRY_RUN" != true ]]; then
+              echo "::error::The manual release was not performed because its required checks are not successful."
+              exit 1
+            fi
+            exit 0
+          fi
           echo "should-release=true" >> "$GITHUB_OUTPUT"
-      - name: Checkout the release helpers at the workflow ref
-        if: inputs.release-on-dependency-change && steps.gate.outputs.should-release == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository || 'ThreatFlux/github_actions' }}
-          ref: ${{ job.workflow_sha }}
-          path: .release-action
-          persist-credentials: false
-      # Reads Git objects of the validated commit as data; no caller code runs.
       - name: Check for changed published requirements
+        # Reads Git objects of the validated commit as data; no caller code runs.
         id: dependencies
         if: inputs.release-on-dependency-change && steps.gate.outputs.should-release == 'true'
         env:
           TAG_PREFIX: ${{ inputs.tag-prefix }}
-        run: python3 -I .release-action/scripts/dependency_release_gate.py --repo . --tag-prefix "$TAG_PREFIX"
+        run: python3 -I .release-action/scripts/dependency_release_gate.py --repo . --tag-prefix="$TAG_PREFIX"
   preview:
     name: Preview release without writes
     needs: check
@@ -412,8 +482,8 @@ jobs:
           echo "Plan only: assuming complete write credentials. An App ID selects the App policy; release-token and GITHUB_TOKEN use the same dispatch policy. No write credentials are read, validated or minted by this preview."
           python3 scripts/dispatch_release_workflows.py --plan-only \
             --repository "${GITHUB_REPOSITORY}" --released-by "${RELEASED_BY}" \
-            --dispatch-for-app-release "${DISPATCH_FOR_APP_RELEASE}" --tag "${TAG}" --version "${VERSION}" \
-            --workflows "${DISPATCH_WORKFLOWS}" --version-workflow "${VERSION_WORKFLOW}"
+            --dispatch-for-app-release "${DISPATCH_FOR_APP_RELEASE}" --tag="${TAG}" --version="${VERSION}" \
+            --workflows="${DISPATCH_WORKFLOWS}" --version-workflow="${VERSION_WORKFLOW}"
   release:
     name: Auto Release
     needs: check
@@ -464,6 +534,7 @@ jobs:
           PRE_V1_BREAKING_MINOR: ${{ inputs.pre-v1-breaking-minor }}
           RELEASE_ON_DEPENDENCY_CHANGE: ${{ inputs.release-on-dependency-change }}
           DRAFT_RELEASE: ${{ inputs.draft-release }}
+          BASE_ADVANCED: ${{ needs.check.outputs.base-advanced }}
         run: |
           set -euo pipefail
           image="$(awk '$1 == "FROM" { print $2; exit }' "${ACTION_ROOT}/runtime/Dockerfile")"
@@ -482,6 +553,10 @@ jobs:
           fi
           if ! grep -Fq -- '--expected-head' <<< "${help}"; then
             echo "the pinned runtime cannot enforce expected-head; use a released workflow with a guard-capable runtime" >&2
+            exit 1
+          fi
+          if [[ "${BASE_ADVANCED:-false}" == true ]] && ! grep -Fq -- '--allow-advanced-base' <<< "${help}"; then
+            echo "the pinned runtime cannot tag a merged release after main advanced; use a released workflow with a capable runtime" >&2
             exit 1
           fi
           if [[ "$DRAFT_RELEASE" == true ]] && ! grep -Fq -- '--draft-release' <<< "${help}"; then
@@ -523,6 +598,9 @@ jobs:
         with:
           command: release
           expected-head: ${{ needs.check.outputs.target-sha }}
+          # Main can also advance between the gate and this step. A manual run
+          # still fails then, because its request was for current main.
+          allow-advanced-base: ${{ inputs.create-pr && github.event_name != 'workflow_dispatch' }}
           token: ${{ steps.github-app-token.outputs.token || secrets.release-token || github.token }}
           bump: ${{ inputs.bump }}
           minimum-bump: ${{ needs.check.outputs.minimum-bump }}
@@ -557,5 +635,5 @@ jobs:
         run: >-
           python3 .release-action/scripts/dispatch_release_workflows.py
           --repository "${GITHUB_REPOSITORY}" --released-by "${RELEASED_BY}"
-          --dispatch-for-app-release "${DISPATCH_FOR_APP_RELEASE}" --tag "${TAG}" --version "${VERSION}"
-          --workflows "${DISPATCH_WORKFLOWS}" --version-workflow "${VERSION_WORKFLOW}"
+          --dispatch-for-app-release "${DISPATCH_FOR_APP_RELEASE}" --tag="${TAG}" --version="${VERSION}"
+          --workflows="${DISPATCH_WORKFLOWS}" --version-workflow="${VERSION_WORKFLOW}"

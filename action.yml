@@ -33,7 +33,7 @@ inputs:
     required: false
     default: ""
   dry-run:
-    description: Analyze and report without writing files, commits, tags, releases, or pull requests. (all commands)
+    description: Analyze and report without changing repository files or creating commits, tags, releases, or pull requests. The one file a dry run of release does write is its release notes, at notes-file (default release_notes.md in the working directory), which replaces a file already there. Choose another path to keep it. (all commands)
     required: false
     default: "false"
   create-pr:
@@ -113,9 +113,13 @@ inputs:
     required: false
     default: "false"
   expected-head:
-    description: Exact branch commit validated by the caller. Fail before release analysis or writes if the branch head differs. Leave empty for manual release analysis. (release only)
+    description: Exact branch commit validated by the caller. By default, fail before release analysis or writes if the branch head differs. The one exception is allow-advanced-base with create-pr, which can still tag the merged version on this commit after the branch has moved past it; that input lists the conditions. Leave empty for manual release analysis. (release only)
     required: false
     default: ""
+  allow-advanced-base:
+    description: With expected-head and create-pr, still tag the merged version that commit holds after the branch has moved past it. Works only with phase all and without extra-files. Nothing else is written from an older commit. The version is not tagged when it is too low for its commits, when the branch went to a lower one after that commit, or when the run can't confirm that it did not. The run reads up to 100 later states of the branch, and each needs a readable Cargo.toml. Fails when expected-head is missing or blank. (release only)
+    required: false
+    default: "false"
   analysis-sha:
     description: Immutable candidate commit for a dry-run preview. Consulted Cargo data must match this commit. Cannot be combined with expected-head or a real release.
     required: false
@@ -141,11 +145,11 @@ inputs:
     required: false
     default: ""
   update-major-alias:
-    description: Also move the moving major alias tag (for example v1) to the new release. (release only)
+    description: Also move the major alias tag (for example v1) forward to the new release. An alias on a later commit stays, and one that can't move forward stays with a warning on the run. (release only)
     required: false
     default: "false"
   notes-file:
-    description: Path where generated release notes are written, including on dry runs. Leave empty to use the default ("release_notes.md"). (release only)
+    description: Path where generated release notes are written, including on dry runs. Replaces a file that is already there. Leave empty to use the default ("release_notes.md"). (release only)
     required: false
     default: ""
   release-branch:
@@ -178,15 +182,15 @@ outputs:
   analysis-sha:
     description: Immutable candidate commit actually analyzed by the preview runtime; empty for legacy runtimes or normal releases.
   released:
-    description: Whether a release was created (true or false). Release-command output; empty for other commands.
+    description: Whether this run created a release (true or false). Also true for an unpublished draft, so check release-draft too before you treat the release as published. Release-command output; empty for other commands.
   version:
-    description: The released version without the tag prefix, empty when skipped without a computed version. Release-command output; empty for other commands.
+    description: Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests, skips and unpublished drafts. This run published it only when released is true and release-draft is false. Empty when nothing needs a release. Release-command output; empty for other commands.
   tag:
-    description: The created release tag, empty when skipped without a computed version. Release-command output; empty for other commands.
+    description: Tag name for that version. Also set when the run released nothing, so check released first. Empty when nothing needs a release. Release-command output; empty for other commands.
   commit:
-    description: SHA of the commit the release created, which for the bump phase is the version commit the follow-up tag phase builds on. Release-command output; empty for other commands.
+    description: SHA of the commit the run tagged, committed, or proposed in the release pull request. For the bump phase it is the version commit the follow-up tag phase builds on. Empty on dry runs. Release-command output; empty for other commands.
   release-url:
-    description: URL of the created GitHub Release, empty unless released. Release-command output; empty for other commands.
+    description: URL of the created GitHub Release or unpublished draft, empty unless released. Release-command output; empty for other commands.
   notes-file:
     description: Path to the generated release notes file, empty when no notes were generated. Release-command output; empty for other commands.
   release-pr-number:

@@ -6,7 +6,14 @@ import unittest
 from pathlib import Path
 
 from fixtures import CI, policy, target, upgraded
-from adapters import EARLY_SHELL, REVIEWED_SHELLS, patch_file, render, validate_file
+from adapters import (
+    ACTION_PIN,
+    EARLY_SHELL,
+    REVIEWED_SHELLS,
+    patch_file,
+    render,
+    validate_file,
+)
 from api import PolicyError
 from control import select_repositories, validate_policy
 
@@ -130,6 +137,120 @@ class AdapterTests(unittest.TestCase):
                         patch_file(before + original + after, [adapter], upgraded()),
                         before + expected + after,
                     )
+
+    def test_action_pin_moves_do_not_stop_the_compiler_selector_beside_them(self):
+        adapter = {
+            "kind": "plain",
+            "count": 1,
+            "template": f"      - uses: dtolnay/rust-toolchain@{ACTION_PIN}\n"
+            "        with:\n          toolchain: @@RUST_VALUE@@\n",
+        }
+        layout = (
+            "      - uses: dtolnay/rust-toolchain@{}\n"
+            "        with:\n          toolchain: {}\n"
+        )
+        for pin in [
+            "6" * 40 + " # v1",
+            "d" * 40 + "  # v1",
+            "d" * 40 + " # pinned master commit",
+            "d" * 40,
+        ]:
+            with self.subTest(pin=pin):
+                self.assertEqual(
+                    patch_file(layout.format(pin, "1.100.0"), [adapter], upgraded()),
+                    layout.format(pin, "1.101.0"),
+                )
+        for pin in ["v1", "stable", "d" * 39, "d" * 41, "D" * 40, "d" * 40 + " v1"]:
+            with self.subTest(pin=pin), self.assertRaises(PolicyError):
+                patch_file(layout.format(pin, "1.100.0"), [adapter], upgraded())
+        other = layout.format("d" * 40, "1.100.0").replace("dtolnay", "someone")
+        with self.assertRaises(PolicyError):
+            patch_file(other, [adapter], upgraded())
+
+    def matrix_selector(self):
+        """The reviewed openai_rust_sdk selector and a workflow that holds it."""
+        catalog = json.loads(
+            Path(__file__).resolve().parents[1].joinpath("policy.json").read_text()
+        )
+        adapters = [
+            adapter
+            for repository in catalog["repositories"]
+            if repository["repository"] == "ThreatFlux/openai_rust_sdk"
+            for file in repository["files"]
+            if file["path"] == ".github/workflows/ci.yml"
+            for adapter in file["adapters"]
+            if "matrix.rust == 'stable'" in adapter["template"]
+        ]
+        self.assertEqual(len(adapters), 1)
+        line = (
+            "      RUSTUP_TOOLCHAIN: ${{ matrix.rust == 'stable' && '1.100.0' || "
+            "matrix.rust == 'nightly' && 'nightly-2026-12-28' || matrix.rust }}\n"
+        )
+        workflow = (
+            "jobs:\n  test:\n    env:\n      # Nightly is pinned.\n"
+            + line
+            + "    steps: []\n"
+        )
+        return adapters, line, workflow
+
+    def test_matrix_selector_moves_with_or_without_comments_above_it(self):
+        adapters, _, workflow = self.matrix_selector()
+        comment = "      # Nightly is pinned.\n"
+        for comments in ["", comment, comment * 2]:
+            layout = workflow.replace(comment, comments)
+            with self.subTest(comments=comments):
+                self.assertEqual(
+                    patch_file(layout, adapters, upgraded()),
+                    layout.replace("1.100.0", "1.101.0"),
+                )
+
+    def test_matrix_selector_checks_everything_but_the_nightly_date(self):
+        adapters, _, workflow = self.matrix_selector()
+        nightly = "matrix.rust == 'nightly' && 'nightly-2026-12-28' || "
+        fallback = "|| matrix.rust }}"
+        self.assertIn(nightly, workflow)
+        self.assertIn(fallback, workflow)
+        for moved in [nightly.replace("12-28", "12-31"), ""]:
+            layout = workflow.replace(nightly, moved)
+            with self.subTest(nightly=moved):
+                self.assertEqual(
+                    patch_file(layout, adapters, upgraded()),
+                    layout.replace("1.100.0", "1.101.0"),
+                )
+        for layout in [
+            workflow.replace(fallback, "|| '1.100.0' }}"),
+            workflow.replace(fallback, "|| 'stable' }}"),
+            workflow.replace(fallback, fallback + "-extra"),
+            workflow.replace("nightly-2026-12-28", "1.99.0"),
+            workflow.replace("matrix.rust == 'nightly'", "matrix.rust == 'beta'"),
+        ]:
+            with self.subTest(layout=layout), self.assertRaises(PolicyError):
+                patch_file(layout, adapters, upgraded())
+
+    def test_matrix_selector_outside_the_job_environment_stops_the_plan(self):
+        adapters, line, workflow = self.matrix_selector()
+        text = workflow.replace("    env:\n", "    name: |\n")
+        nested = workflow.replace("    env:\n", "    env:\n      OTHER: |\n")
+        for layout in [text, nested, workflow.replace("    env:\n", "")]:
+            self.assertIn(line, layout)
+            with self.subTest(layout=layout), self.assertRaises(PolicyError):
+                patch_file(layout, adapters, upgraded())
+
+    def test_commented_out_matrix_selector_stops_the_plan(self):
+        adapters, line, workflow = self.matrix_selector()
+        for commented in ["#" + line, "# " + line, "      #" + line, "x" + line]:
+            with self.subTest(line=commented), self.assertRaises(PolicyError):
+                patch_file(workflow.replace(line, commented), adapters, upgraded())
+
+    def test_reviewed_templates_never_name_a_literal_action_pin(self):
+        catalog = json.loads(
+            Path(__file__).resolve().parents[1].joinpath("policy.json").read_text()
+        )
+        for repository in catalog["repositories"]:
+            for file in repository["files"]:
+                for adapter in file["adapters"]:
+                    with self.subTest(repository["repository"], path=file["path"]):
+                        self.assertNotRegex(adapter["template"], r"@[0-9a-f]{40}\b")
 
     def test_same_number_msrv_beta_nightly_and_cargo_floor_stay_unchanged(self):
         config = upgraded()
