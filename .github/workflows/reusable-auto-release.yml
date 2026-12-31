@@ -58,7 +58,11 @@ on:
         description: >-
           Compute and log the would-be version, tag, and file rewrites without pushing a commit, branch, tag, pull request, or GitHub Release, and
           without dispatching workflows. The release notes are still written to notes-file in the runner workspace. Required workflows must pass for
-          the requested commit (the PR head for a PR merge preview). Previews use a read-only token; writes still require current-main push checks.
+          the requested commit (the PR head for a PR merge preview). Previews use a read-only token. A real run needs the required workflows to
+          pass in push runs on main for the requested commit, and that commit must still be the head of main. The one exception is an automatic
+          run with create-pr. When main has moved ahead, it can still tag and release a merged, untagged version on the commit that passed those
+          checks. It commits nothing and opens no pull request then. The README section "A merged release when main moves on" lists the limits.
+          A manual run must always target current main.
         required: false
         default: false
         type: boolean
@@ -119,16 +123,16 @@ on:
         description: Immutable candidate commit actually analyzed by the preview runtime.
         value: ${{ jobs.preview.outputs.analysis-sha }}
       released:
-        description: Whether a release was created (true or false).
+        description: Whether this run created a release (true or false). Also true for an unpublished draft, so check release-draft too before you treat the release as published.
         value: ${{ jobs.release.outputs.released || jobs.preview.outputs.released || 'false' }}
       version:
-        description: Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests and skips, so check released before you treat it as published. Empty when nothing needs a release.
+        description: Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests, skips and unpublished drafts. This run published it only when released is true and release-draft is false. Empty when nothing needs a release.
         value: ${{ jobs.release.outputs.version || jobs.preview.outputs.version }}
       tag:
-        description: Tag name for that version. Also set when no tag was created, so check released first. Empty when nothing needs a release.
+        description: Tag name for that version. Also set when the run released nothing, so check released first. Empty when nothing needs a release.
         value: ${{ jobs.release.outputs.tag || jobs.preview.outputs.tag }}
       release-url:
-        description: URL of the created GitHub Release.
+        description: URL of the created GitHub Release or unpublished draft, empty unless released.
         value: ${{ jobs.release.outputs.release-url || jobs.preview.outputs.release-url }}
       release-pr-number:
         description: Number of the created or updated automated release pull request.

@@ -69,13 +69,13 @@ outputs:
   release-draft:
     description: True only for a created draft release object; native asset completion and publication remain pending.
   released:
-    description: Whether a release was created (true or false).
+    description: Whether this run created a release (true or false). Also true for an unpublished draft, so check release-draft too before you treat the release as published.
   version:
-    description: Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests and skips, so check released before you treat it as published. Empty when nothing needs a release.
+    description: Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests, skips and unpublished drafts. This run published it only when released is true and release-draft is false. Empty when nothing needs a release.
   tag:
-    description: Tag name for that version. Also set when no tag was created, so check released first. Empty when nothing needs a release.
+    description: Tag name for that version. Also set when the run released nothing, so check released first. Empty when nothing needs a release.
   release-url:
-    description: URL of the created GitHub Release, empty unless released.
+    description: URL of the created GitHub Release or unpublished draft, empty unless released.
   notes-file:
     description: Path to the generated release notes file, empty when no notes were generated.
   release-pr-number:

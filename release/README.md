@@ -133,8 +133,8 @@ pull-request merge preview gates on the actual PR head's CI and analyzes the
 immutable merge candidate. The same candidate SHA binds commit history, local
 Cargo data and the proposed rewrite map. Candidate code and Git configuration
 are never executed. Real releases still require exact-current-main validation,
-with one exception: with `create-pr`, a merged release is tagged on the commit
-that passed its checks even when main has moved on since. See
+with one exception: with `create-pr`, an automatic run tags a merged release on
+the commit that passed its checks even when main has moved on since. See
 [A merged release when main moves on](../README.md#a-merged-release-when-main-moves-on).
 A queued manual write request fails if main advanced or its required checks are
 not successful; it does not report an unperformed requested bump as a green skip.
@@ -292,10 +292,10 @@ These are the inputs of the action. The reusable workflow has [its own](#reusabl
 
 | Output | Description |
 |---|---|
-| `released` | `true` when a release was created, otherwise `false`. |
-| `version` | Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests and skips, so check `released` before you treat it as published. |
-| `tag` | Tag name for that version. Also set when no tag was created, so check `released` first. |
-| `release-url` | URL of the created GitHub Release. |
+| `released` | `true` when this run created a release, otherwise `false`. Also `true` for an unpublished draft, so check `release-draft` too before you treat the release as published. |
+| `version` | Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests, skips and unpublished drafts. This run published it only when `released` is `true` and `release-draft` is `false`. |
+| `tag` | Tag name for that version. Also set when the run released nothing, so check `released` first. |
+| `release-url` | URL of the created GitHub Release or unpublished draft; empty unless `released`. |
 | `release-draft` | True only for a newly created unpublished draft; does not mean native assets are complete. |
 | `release-pr-number` | Number of the created or updated automated release pull request. |
 | `release-pr-url` | URL of the created or updated automated release pull request. |
@@ -320,7 +320,10 @@ tag-triggered (`on: push: tags:`) workflows. Pick one of:
      run: gh workflow run release.yml --ref "${{ steps.release.outputs.tag }}"
    ```
 
-   The dispatching job needs `permissions: actions: write`.
+   The dispatching job needs `permissions: actions: write`. With
+   `draft-release`, `released` is also `true` for an unpublished draft. A job
+   that announces or uses the published release must also check
+   `release-draft != 'true'`.
 
 2. **GitHub App or PAT token:** pass it as `token` and the created tag
    triggers `on: push: tags:` workflows natively.

@@ -182,15 +182,15 @@ outputs:
   analysis-sha:
     description: Immutable candidate commit actually analyzed by the preview runtime; empty for legacy runtimes or normal releases.
   released:
-    description: Whether a release was created (true or false). Release-command output; empty for other commands.
+    description: Whether this run created a release (true or false). Also true for an unpublished draft, so check release-draft too before you treat the release as published. Release-command output; empty for other commands.
   version:
-    description: Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests and skips, so check released before you treat it as published. Empty when nothing needs a release. Release-command output; empty for other commands.
+    description: Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests, skips and unpublished drafts. This run published it only when released is true and release-draft is false. Empty when nothing needs a release. Release-command output; empty for other commands.
   tag:
-    description: Tag name for that version. Also set when no tag was created, so check released first. Empty when nothing needs a release. Release-command output; empty for other commands.
+    description: Tag name for that version. Also set when the run released nothing, so check released first. Empty when nothing needs a release. Release-command output; empty for other commands.
   commit:
     description: SHA of the commit the run tagged, committed, or proposed in the release pull request. For the bump phase it is the version commit the follow-up tag phase builds on. Empty on dry runs. Release-command output; empty for other commands.
   release-url:
-    description: URL of the created GitHub Release, empty unless released. Release-command output; empty for other commands.
+    description: URL of the created GitHub Release or unpublished draft, empty unless released. Release-command output; empty for other commands.
   notes-file:
     description: Path to the generated release notes file, empty when no notes were generated. Release-command output; empty for other commands.
   release-pr-number:

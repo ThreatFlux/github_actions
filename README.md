@@ -414,12 +414,12 @@ the other commands.
 |---|---|
 | `version-pins-checked` | Set by `status` and `update` with `version-pins`: how many pins were looked up. Empty when the runtime image predates the feature. |
 | `update-digest` | Set by `update` with `version-pins`: SHA-256 of the paths and new contents of the updates. Set even when there is nothing to update. |
-| `released` | `true` when a release was created, otherwise `false`. |
+| `released` | `true` when this run created a release, otherwise `false`. Also `true` for an unpublished draft, so check `release-draft` too before you treat the release as published. |
 | `release-draft` | `true` only for a newly created unpublished draft; native asset completion and publication remain pending. |
-| `version` | Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests and skips, so check `released` before you treat it as published. |
-| `tag` | Tag name for that version. Also set when no tag was created, so check `released` first. |
+| `version` | Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests, skips and unpublished drafts. This run published it only when `released` is `true` and `release-draft` is `false`. |
+| `tag` | Tag name for that version. Also set when the run released nothing, so check `released` first. |
 | `commit` | SHA of the commit the run tagged, committed, or proposed in the release pull request; empty on dry runs. With `phase: bump` this is the version commit the `tag` phase builds on. |
-| `release-url` | URL of the created GitHub Release. |
+| `release-url` | URL of the created GitHub Release or unpublished draft; empty unless `released`. |
 | `notes-file` | Path to the generated notes file, empty when no notes were generated. |
 | `release-pr-number` | Number of the created or updated release pull request. |
 | `release-pr-url` | URL of the created or updated release pull request. |
@@ -603,7 +603,9 @@ GitHub suppresses workflow triggers for events created with the default
 1. **Same-workflow chaining (no extra secrets):** gate follow-on jobs on
    `steps.release.outputs.released == 'true'`, or dispatch the tag pipelines
    explicitly — `workflow_dispatch` is exempt from the suppression rule. The
-   dispatching job needs `permissions: actions: write`.
+   dispatching job needs `permissions: actions: write`. With `draft-release`,
+   `released` is also `true` for an unpublished draft. A job that announces or
+   uses the published release must also check `release-draft != 'true'`.
 2. **GitHub App or PAT token:** pass it as `token` and the created tag triggers
    `on: push: tags:` workflows natively.
 3. **No downstream pipelines:** the default `GITHUB_TOKEN` is all you need.
@@ -895,8 +897,10 @@ What a dry run does, in either mode:
   merge preview checks its actual PR head's CI while analyzing manifests
   and lockfiles fetched from the merge revision. Configured write checks must
   be successful main-push runs, and every write must target the exact current
-  main SHA, except the tag of a merged release described above. Missing, pending, failed, or potentially truncated required
-  histories stop the gate with a diagnostic.
+  main SHA. The one exception is an automatic run that tags a
+  [merged release when main moves on](#a-merged-release-when-main-moves-on).
+  Missing, pending, failed, or potentially truncated required histories stop
+  the gate with a diagnostic.
   First attempts are ordered by creation time and reruns by their latest
   attempt start, never by completion time. Any eligible in-flight run or
   ambiguous attempt timestamp blocks the gate; tied latest attempts must all
