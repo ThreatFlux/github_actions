@@ -51,7 +51,8 @@ A context that includes a neighbouring action writes its commit pin as
 routine action updates don't stop the rollout. A tag or a short commit still
 does, and the pin itself is never rewritten. `@@OPTIONAL_COMMENT_LINES@@` skips
 whole comment lines, so a selector stays bound to the key above it when a note
-between them changes.
+between them changes. `@@OPTIONAL_NIGHTLY_BRANCH@@` accepts a dated nightly in a
+matrix selector, or none, while the rest of the expression must match.
 
 ## Credentials and activation
 

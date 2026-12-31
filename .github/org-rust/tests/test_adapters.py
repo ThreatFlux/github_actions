@@ -204,6 +204,29 @@ class AdapterTests(unittest.TestCase):
                     layout.replace("1.100.0", "1.101.0"),
                 )
 
+    def test_matrix_selector_checks_everything_but_the_nightly_date(self):
+        adapters, _, workflow = self.matrix_selector()
+        nightly = "matrix.rust == 'nightly' && 'nightly-2026-12-28' || "
+        fallback = "|| matrix.rust }}"
+        self.assertIn(nightly, workflow)
+        self.assertIn(fallback, workflow)
+        for moved in [nightly.replace("12-28", "12-31"), ""]:
+            layout = workflow.replace(nightly, moved)
+            with self.subTest(nightly=moved):
+                self.assertEqual(
+                    patch_file(layout, adapters, upgraded()),
+                    layout.replace("1.100.0", "1.101.0"),
+                )
+        for layout in [
+            workflow.replace(fallback, "|| '1.100.0' }}"),
+            workflow.replace(fallback, "|| 'stable' }}"),
+            workflow.replace(fallback, fallback + "-extra"),
+            workflow.replace("nightly-2026-12-28", "1.99.0"),
+            workflow.replace("matrix.rust == 'nightly'", "matrix.rust == 'beta'"),
+        ]:
+            with self.subTest(layout=layout), self.assertRaises(PolicyError):
+                patch_file(layout, adapters, upgraded())
+
     def test_matrix_selector_outside_the_job_environment_stops_the_plan(self):
         adapters, line, workflow = self.matrix_selector()
         text = workflow.replace("    env:\n", "    name: |\n")

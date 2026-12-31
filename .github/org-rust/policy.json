@@ -1748,7 +1748,7 @@
             },
             {
               "kind": "plain",
-              "template": "    env:\n@@OPTIONAL_COMMENT_LINES@@      RUSTUP_TOOLCHAIN: ${{ matrix.rust == 'stable' && '@@RUST_VALUE@@' || ",
+              "template": "    env:\n@@OPTIONAL_COMMENT_LINES@@      RUSTUP_TOOLCHAIN: ${{ matrix.rust == 'stable' && '@@RUST_VALUE@@' || @@OPTIONAL_NIGHTLY_BRANCH@@matrix.rust }}\n",
               "count": 1,
               "job": "test"
             }
