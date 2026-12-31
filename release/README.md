@@ -385,7 +385,9 @@ always another run's tag, and this run skips.
 
 A run that skips or stops can leave a tag whose GitHub Release you do not see.
 It can still be coming from another run, or exist as a draft, which only people
-with write access see. To avoid a second one:
+with write access see. The steps below avoid a second one. Encode special
+characters of a tag in the request paths, for example `release%231.2.3` for
+`release#1.2.3`.
 
 1. Wait until no release run is active for the version.
 2. List the releases of the tag, drafts included:
@@ -395,12 +397,56 @@ with write access see. To avoid a second one:
      --jq '.[] | select(.tag_name == "<tag>") | [.html_url, .draft] | @tsv'
    ```
 
-3. If there is one, continue with it. If there are two drafts, keep one.
-4. Only if there is none, create it with `gh release create <tag> --verify-tag`,
-   and add `--draft` when the workflow uses `draft-release`.
-5. Do by hand what the stopped run did not: move the major alias, and start the
-   jobs that wait for `released=true`, where your workflow has them. A rerun finds
-   the tag and skips.
+3. Check whether a newer version came out in the meantime:
+
+   ```bash
+   gh release view --json tagName --jq .tagName
+   ```
+
+   If it did, the version you recover is an older one. Then add `--latest=false`
+   to each command in step 4, or GitHub may show the older version as the latest.
+4. Continue with the release that is there. If there are two drafts, keep one.
+   Create one only if there is none. Add `--draft` when the workflow uses
+   `draft-release`:
+
+   ```bash
+   gh release create <tag> --verify-tag [--draft] [--latest=false]
+   ```
+
+   A draft does not keep the latest setting. So decide again when you publish it,
+   after its assets are complete:
+
+   ```bash
+   gh release edit <tag> --draft=false [--latest=false]
+   ```
+
+5. If the workflow uses `update-major-alias`, the alias may only move forward, as
+   in the action. Find out how it relates to the recovered commit:
+
+   ```bash
+   commit="$(gh api "repos/<owner>/<repo>/commits/<tag>" --jq .sha)"
+   gh api "repos/<owner>/<repo>/compare/refs%2Ftags%2F<alias>...${commit}" --jq .status
+   ```
+
+   - `ahead`: the alias is on an ancestor of the commit. Advance it. GitHub
+     refuses the update if the alias has moved past the commit since:
+
+     ```bash
+     gh api -X PATCH "repos/<owner>/<repo>/git/refs/tags/<alias>" \
+       -f sha="${commit}" -F force=false
+     ```
+
+   - `identical`, `behind` or `diverged`: leave the alias alone.
+   - Not found: create the alias, but only if the first command prints nothing:
+
+     ```bash
+     git ls-remote "https://github.com/<owner>/<repo>" "refs/tags/<alias>"
+     gh api "repos/<owner>/<repo>/git/refs" \
+       -f ref="refs/tags/<alias>" -f sha="${commit}"
+     ```
+
+6. Start the jobs that wait for `released=true`, where your workflow has them. A
+   rerun of the release finds the tag and skips.
 
 ## Pinning This Action
 
