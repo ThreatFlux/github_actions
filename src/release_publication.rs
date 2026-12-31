@@ -14,8 +14,6 @@ use anyhow::{Result, ensure};
 use super::{PreparedRelease, ReleaseAction, ReleaseOptions, ReleasePublisher, TagStyle};
 use crate::github::ReleaseInfo;
 
-const RUN_MARKER_PREFIX: &str = "<!-- automated-release-run: ";
-
 /// Which run created the version tag.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum TagCreator {
@@ -41,21 +39,16 @@ impl ReleasePublisher {
         if creator == TagCreator::AnotherRun {
             return Ok(None);
         }
-        // Only a run that may not own the tag signs its release. So the run
-        // that created the tag knows an unsigned release as its own, and every
-        // run knows a release that another one signed.
-        let marker = (creator == TagCreator::Unclear).then(run_marker);
-        let body = marker
-            .as_ref()
-            .map_or_else(|| notes.to_owned(), |marker| format!("{notes}\n\n{marker}"));
         if self.draft_release {
             ensure!(
-                marker.is_none(),
+                creator == TagCreator::ThisRun,
                 "tag {} is on this commit, but the answer to its creation was lost or another run created it. GitHub allows several drafts for one tag, so this run creates none. Check that no other release run is active for this version, then create the draft release manually",
                 prepared.tag
             );
-            return self.create_release_object(options, prepared, commit_sha, &body).map(Some);
+            return self.create_release_object(options, prepared, commit_sha, notes).map(Some);
         }
+        let marker = run_marker();
+        let body = format!("{notes}\n\n{marker}");
         let error = match self.create_release_object(options, prepared, commit_sha, &body) {
             Ok(release) => return Ok(Some(release)),
             Err(error) => error,
@@ -66,11 +59,7 @@ impl ReleasePublisher {
         let Ok(Some((release, published_body))) = published else {
             return Err(error);
         };
-        let is_own = marker.map_or_else(
-            || !published_body.contains(RUN_MARKER_PREFIX),
-            |marker| published_body.contains(&marker),
-        );
-        Ok(is_own.then_some(release))
+        Ok(published_body.contains(&marker).then_some(release))
     }
 
     fn create_release_object(
@@ -123,19 +112,18 @@ impl ReleasePublisher {
         let Ok(Some(existing)) = self.github.reference_sha(owner, repo, &tag_ref) else {
             return Err(error);
         };
-        let only_tags = prepared.file_updates.is_empty()
-            && matches!(prepared.action, ReleaseAction::TagManifestVersion { .. });
+        // Two runs can get the same annotated tag object, and even make the same
+        // release commit, when they do it in the same second.
         if existing == tag_target {
-            // No other run can tag a commit that this run just made. For a
-            // commit from the branch, two runs can even get the same annotated
-            // tag object, when they create it in the same second.
-            return Ok(if only_tags { TagCreator::Unclear } else { TagCreator::ThisRun });
+            return Ok(TagCreator::Unclear);
         }
         let full_ref = format!("refs/{tag_ref}");
         let on_same_line = |ancestor: &str, descendant: &str| {
             self.github.is_ancestor(owner, repo, ancestor, descendant).unwrap_or(false)
         };
         // A run that committed something first cannot leave that untagged.
+        let only_tags = prepared.file_updates.is_empty()
+            && matches!(prepared.action, ReleaseAction::TagManifestVersion { .. });
         if only_tags && (on_same_line(commit_sha, &full_ref) || on_same_line(&full_ref, commit_sha))
         {
             return Ok(TagCreator::AnotherRun);
@@ -148,5 +136,5 @@ impl ReleasePublisher {
 /// show it on the release page.
 fn run_marker() -> String {
     let random = || RandomState::new().build_hasher().finish();
-    format!("{RUN_MARKER_PREFIX}{:016x}{:016x} -->", random(), random())
+    format!("<!-- automated-release-run: {:016x}{:016x} -->", random(), random())
 }

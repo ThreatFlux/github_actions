@@ -688,7 +688,7 @@ impl GitHubClient {
 
     pub fn branch_head_sha(&self, owner: &str, repository: &str, branch: &str) -> Result<String> {
         let response = self.get_with_retry(
-            &format!("/repos/{owner}/{repository}/git/ref/heads/{branch}"),
+            &format!("/repos/{owner}/{repository}/git/ref/heads/{}", encode_ref_path(branch)),
             || format!("fetch branch ref for {owner}/{repository}:{branch}"),
         )?;
         let reference = response.json::<ReferenceResponse>().with_context(|| {
@@ -768,7 +768,7 @@ impl GitHubClient {
         ref_path: &str,
     ) -> Result<Option<String>> {
         let response = self.get_with_retry_allowing_not_found(
-            &format!("/repos/{owner}/{repository}/git/ref/{ref_path}"),
+            &format!("/repos/{owner}/{repository}/git/ref/{}", encode_ref_path(ref_path)),
             || format!("fetch ref {ref_path} for {owner}/{repository}"),
         )?;
         let Some(response) = response else {
@@ -871,7 +871,7 @@ impl GitHubClient {
     ) -> Result<()> {
         let payload = UpdateReferenceRequest { sha, force };
         self.patch_json(
-            &format!("/repos/{owner}/{repository}/git/refs/{ref_path}"),
+            &format!("/repos/{owner}/{repository}/git/refs/{}", encode_ref_path(ref_path)),
             &payload,
             || format!("update ref {ref_path} for {owner}/{repository}"),
         )?;
@@ -892,8 +892,9 @@ impl GitHubClient {
             || {
                 self.client
                     .patch(format!(
-                        "{}/repos/{owner}/{repository}/git/refs/{ref_path}",
-                        self.base_url
+                        "{}/repos/{owner}/{repository}/git/refs/{}",
+                        self.base_url,
+                        encode_ref_path(ref_path)
                     ))
                     .with_auth(self)
                     .json(&payload)
@@ -1202,7 +1203,7 @@ impl GitHubClient {
         tag_name: &str,
     ) -> Result<Option<(ReleaseInfo, String)>> {
         let response = self.get_with_retry_allowing_not_found(
-            &format!("/repos/{owner}/{repository}/releases/tags/{tag_name}"),
+            &format!("/repos/{owner}/{repository}/releases/tags/{}", encode_ref_path(tag_name)),
             || format!("fetch release {tag_name} for {owner}/{repository}"),
         )?;
         let Some(response) = response else {
@@ -1745,6 +1746,12 @@ pub(crate) fn parse_version_tag(tag: &str) -> Option<Version> {
 fn normalize_token(token: &str) -> Option<String> {
     let trimmed = token.trim();
     if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+}
+
+/// A ref or tag name as part of a request path. Its slashes separate segments,
+/// and a name can hold characters that would end the path, such as `#`.
+fn encode_ref_path(name: &str) -> String {
+    name.split('/').map(urlencoding::encode).collect::<Vec<_>>().join("/")
 }
 
 fn retry_delay_from_headers(headers: &HeaderMap) -> Option<Duration> {

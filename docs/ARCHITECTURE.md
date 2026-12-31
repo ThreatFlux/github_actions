@@ -32,7 +32,8 @@ That keeps the original intent visible while making the executed dependency immu
 - `src/conventional.rs`: conventional-commit classification and semver bump computation
 - `src/versioning.rs`, `src/versioning_nested.rs`: release version rewriting across workspace manifests, `Cargo.lock`, and separately locked consumers such as `fuzz/`
 - `src/release_cli.rs`: arguments and outputs of the `release` command
-- `src/release.rs`: release orchestration — commit range analysis, race-guarded commit/tag/release publishing, and notes generation
+- `src/release.rs`: release orchestration — commit range analysis, race-guarded commits and release pull requests, the major alias, and notes generation
+- `src/release_publication.rs`: creates the version tag and its GitHub Release exactly once, and finds out what happened when a request was refused or its answer was lost
 - `src/remote.rs`: remote branch, commit, and pull request publishing for update mode
 - `src/input_env.rs`: normalizes the container action's `INPUT_<NAME>` variables and empty flag values before clap parses the command line
 - `src/main.rs`: Clap-based CLI entrypoint

@@ -356,22 +356,27 @@ their `released=false` race result. A manual workflow request also fails when
 its queued source is stale or its required checks are not successful. An
 already-existing computed tag remains an idempotent skip, without editing the
 existing release. That includes a tag for the same merged version that another
-run creates while this one checks, as long as both commits are on the same line
-of history.
+run puts on an earlier or later commit of the same line of history while this
+one checks. A tag that appears on the same commit can also be this run's own, so
+it is handled as described next.
 
-When GitHub refuses the tag of a merged version, but that exact tag is there, a
-run cannot tell whether only the answer to its own request was lost or another
-run for the same commit was first. GitHub allows one published release for a
-tag, so the release decides:
+When GitHub refuses the tag, but exactly that tag is there, a run cannot tell
+whether only the answer to its own request was lost or another run for the same
+commit was first. GitHub allows one published release for a tag, so the release
+decides:
 
-- The run that gets to publish the release reports `released=true` and moves the
-  alias. In this unclear case the release text ends with a hidden comment that
-  names the run.
-- Every other run skips with `released=false`. A run whose own release request
-  went through, although the answer was lost, recognizes its release and
-  finishes.
+- The run that gets to publish the release reports `released=true`. With
+  `update-major-alias` it then also moves the alias, unless the alias cannot move
+  forward, so `released=true` does not mean that the alias moved.
+- Every other run skips with `released=false`.
+- Each published release ends with a hidden comment that names its run. A run
+  whose release request went through, although the answer was lost, recognizes
+  its own release by it and finishes.
 - With `draft-release`, the run stops with an error, because GitHub allows
   several drafts for one tag.
+
+For a merged version, a different annotated tag object on the same commit is
+always another run's tag, and this run skips.
 
 A skip does not mean that the other run is done. If the GitHub Release is
 missing, check that no release run is still active for the version before you

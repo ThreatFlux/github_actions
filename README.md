@@ -822,11 +822,19 @@ even if the version is valid:
 - main moved during each of the three checks that the run makes.
 
 The log says why a version was not tagged. The version then belongs to the run
-for current main. Once every required workflow has passed there, that run either
-tags the version on its own commit or, when later commits need a higher version,
-opens or updates a release pull request with that version instead. To see which
-one happened, look at the latest runs of the calling workflow, the tag and the
-open release pull request:
+for current main. Once every required workflow has passed there, that run does
+one of these:
+
+- It tags the version on its own commit.
+- It opens or updates a release pull request with a higher version, when later
+  commits need one.
+- It ends without either, when main went back to an earlier version and no commit
+  since that release needs a new one.
+- It fails, when `Cargo.toml` on current main is missing or unreadable. It
+  releases nothing until a commit fixes the file.
+
+To see which one happened, look at the latest runs of the calling workflow, the
+tag and the open release pull request:
 
 ```bash
 gh run list --workflow <calling-workflow>.yml --branch main --limit 5
