@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `update --create-pr` works with the default `--repo .` and other relative paths. It created the branch and then failed with "failed to derive repository-relative path"
 - `reusable-auto-release.yml` with `create-pr` tags a merged release on the commit that passed its checks even when main has moved on since, instead of skipping it. Versions could be merged and never published, because the checks often took longer than the next merge. A version that main went back from after that commit is not tagged there, even if a later commit brings it back, and the run says why it tagged nothing. The release tool does this with the new `--allow-advanced-base` option
 - `reusable-auto-release.yml` with `create-pr` fails and names the version when a required workflow fails or is cancelled on main while a merged version is not tagged yet, instead of ending in a green run. When main has already moved past the commit and every required workflow also started for current main, the run only warns and stays green, because the run for current main decides; check that run
 - `release --update-major-alias` only moves the alias forward, instead of always forcing it. A release that finishes after a newer one no longer moves `v1` back to older code. An alias on a separate history stays, with a warning on the run

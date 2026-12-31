@@ -10,7 +10,7 @@ mod cli_tests;
 
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use github_actions_maintainer::{
     CargoUpdateOptions, CargoUpdater, CratesIoClient, FileUpdate, GitHubClient, PinMode,
@@ -433,7 +433,10 @@ fn run_update(
     crates_api_base_url: Option<String>,
 ) -> Result<()> {
     let repo_args = args.repo;
-    let repo_root = repo_args.repo.clone();
+    // The updates name files below the canonical root.
+    let repo_root = repo_args.repo.canonicalize().with_context(|| {
+        format!("failed to resolve repository root '{}'", repo_args.repo.display())
+    })?;
     let workflows_path = repo_args.workflows_path.clone();
     let token = repo_args.token.clone();
     let remote_mode = repo_args.create_pr;
