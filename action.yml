@@ -113,7 +113,7 @@ inputs:
     required: false
     default: "false"
   expected-head:
-    description: Exact branch commit validated by the caller. Fail before release analysis or writes if the branch head differs. Leave empty for manual release analysis. (release only)
+    description: Exact branch commit validated by the caller. By default, fail before release analysis or writes if the branch head differs. The one exception is allow-advanced-base with create-pr, which can still tag the merged version on this commit after the branch has moved past it; that input lists the conditions. Leave empty for manual release analysis. (release only)
     required: false
     default: ""
   allow-advanced-base:

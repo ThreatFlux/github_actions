@@ -43,8 +43,10 @@ pub struct ReleaseArgs {
     #[arg(long, env = "INPUT_BASE-BRANCH")]
     pub base_branch: Option<String>,
 
-    /// Exact branch head validated by the caller; fail before preparing a
-    /// release when the branch has advanced. Omit for manual release analysis.
+    /// Exact branch head validated by the caller. By default, fail before
+    /// preparing a release when the branch has advanced. The one exception is
+    /// `--allow-advanced-base` with `--create-pr`, under the conditions listed
+    /// there. Omit for manual release analysis.
     #[arg(long, env = "INPUT_EXPECTED-HEAD")]
     pub expected_head: Option<String>,
 
