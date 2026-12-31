@@ -331,7 +331,14 @@ impl ReleasePublisher {
 
     /// Analyze the commits since the latest release tag and release, propose,
     /// or (on a dry run) report the next version according to `options`.
+    ///
+    /// Fails when [`Self::with_advanced_base`] is set: nobody named the commit
+    /// that passed validation, so a branch that moves on must end the run.
     pub fn release(&self, options: &ReleaseOptions) -> Result<ReleaseReport> {
+        anyhow::ensure!(
+            !self.allow_advanced_base,
+            "an advanced base requires the expected head that was validated"
+        );
         self.release_with_expected_head(options, None, None)
     }
 

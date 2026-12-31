@@ -498,6 +498,27 @@ fn a_minimum_bump_needs_a_release_pull_request() {
 }
 
 #[test]
+fn an_advanced_base_needs_a_nonempty_expected_head() {
+    for expected in [None, Some(""), Some("  ")] {
+        with_env(&[], || {
+            let repo = tempfile::tempdir().expect("tempdir");
+            let mut server = mockito::Server::new();
+            let no_request = server.mock("GET", mockito::Matcher::Any).expect(0).create();
+            let mut args = mock_release_args(repo.path());
+            args.create_pr = true;
+            args.allow_advanced_base = true;
+            args.expected_head = expected.map(str::to_owned);
+            let error = super::release_cli::run_release(args, Some(server.url()))
+                .expect_err("no commit was validated");
+            assert!(error.to_string().contains("requires the expected head"), "{error:#}");
+            no_request.assert();
+            drop(server);
+            assert!(!repo.path().join("outputs").exists());
+        });
+    }
+}
+
+#[test]
 fn analysis_sha_cannot_disable_the_real_release_guard_or_write_outputs() {
     for (dry_run, expected) in [(false, None), (true, Some("validatedsha"))] {
         with_env(&[], || {

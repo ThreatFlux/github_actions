@@ -51,6 +51,7 @@ pub struct ReleaseArgs {
     /// With `--expected-head` and `--create-pr`, still tag the merged version
     /// that commit holds after the branch has moved past it. Nothing else is
     /// written from an older commit: no bump, no commit, no pull request.
+    /// Fails when `--expected-head` is missing or blank.
     #[arg(long, env = "INPUT_ALLOW-ADVANCED-BASE", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
     pub allow_advanced_base: bool,
 

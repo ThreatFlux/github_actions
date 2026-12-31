@@ -199,6 +199,28 @@ fn a_merge_during_the_run_does_not_stop_the_tag() {
     assert_all(&[first, second, relation]);
 }
 
+/// The same timing, but nobody named a validated commit. The exception must
+/// not apply to whatever head the run happened to read first.
+#[test]
+fn a_run_without_an_expected_head_cannot_use_the_exception() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let _first = mock_head_ref(&mut server, "validatedsha", 1);
+    let _second = mock_head_ref(&mut server, "advancedsha", 1);
+    let _relation = mock_relation(&mut server, "ahead", 1);
+    let _manifest = mock_manifest(&mut server, "0.2.3");
+    let _range = mock_range(&mut server, TAGS_V022, "v0.2.2", FIX_THEN_MERGED_RELEASE);
+    let _lookup = mock_tag_lookup(&mut server, "v0.2.3", 404, NOT_FOUND);
+    let no_writes = mock_no_writes(&mut server);
+
+    let result =
+        publisher(&server).with_advanced_base(true).release(&create_pr_options(temp_dir.path()));
+
+    assert_all(&no_writes);
+    let error = result.expect_err("the exception needs a validated commit");
+    assert!(error.to_string().contains("requires the expected head"), "{error:#}");
+}
+
 /// The commit merged during the run is released first and holds the major
 /// alias. The older release must not take the alias or the latest mark back,
 /// whether the merge shows on the last read of the branch or comes after it.

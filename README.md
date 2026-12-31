@@ -83,7 +83,7 @@ Options:
 - `--phase`: `all` (default), `bump` to commit the version bump without tagging it, or `tag` to release the version the manifest already holds
 - `--draft-release`: leave a new release unpublished for separately verified native assets; defaults to `false`
 - `--expected-head`: optional exact branch commit that passed validation; fail before release analysis or writes if the branch head differs
-- `--allow-advanced-base`: with `--expected-head` and `--create-pr`, still tag the merged version that commit holds after the branch has moved past it; defaults to `false`
+- `--allow-advanced-base`: with `--expected-head` and `--create-pr`, still tag the merged version that commit holds after the branch has moved past it; defaults to `false`, and fails without a nonempty `--expected-head`
 - `--analysis-sha`: immutable candidate commit for a read-only preview; bind commit history and consulted Cargo data to this source, never the moving main head
 
 Command behavior:
@@ -354,7 +354,7 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `check-policies` | `policy` | `true` | Report unpinned actions, permission, and job timeout findings. |
 | `fail-on-findings` | `policy` | `false` | Fail the action when the scan reports any finding. |
 | `expected-head` | `release` | none | Exact validated branch commit; reject a different branch head before release analysis or writes. |
-| `allow-advanced-base` | `release` | `false` | With `expected-head` and `create-pr`, still tag the merged version that commit holds after the branch has moved past it. Nothing else is written from an older commit. |
+| `allow-advanced-base` | `release` | `false` | With `expected-head` and `create-pr`, still tag the merged version that commit holds after the branch has moved past it. Nothing else is written from an older commit. Fails when `expected-head` is missing or blank. |
 | `analysis-sha` | `release` | none | Immutable commit for a dry-run preview; cannot enable writes or be combined with `expected-head`. |
 | `bump` | `release` | `auto` | `auto`, `major`, `minor`, or `patch`. |
 | `minimum-bump` | `release` | none | Lowest bump to release with `auto`: `major`, `minor`, or `patch`. Requires `create-pr`. |
