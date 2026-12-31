@@ -278,7 +278,7 @@ cargo run -- release \
 `release` runs entirely through the GitHub REST API — no `git`, `gh`, or `cargo` binaries are needed at runtime — so it works inside minimal containers:
 
 1. Reads the current version from `Cargo.toml` (`[package].version`, falling back to `[workspace.package].version`).
-2. Finds the latest `--tag-prefix` semver tag and classifies the conventional commits since it (`feat:` → minor, `fix:` → patch, `!`/`BREAKING CHANGE` → major). Merge commits are skipped. When no commit warrants a release it exits successfully with `released=false`; `--bump major|minor|patch` forces a release.
+2. Finds the latest `--tag-prefix` semver tag and classifies the conventional commits since it (`feat:` → minor, `fix:` → patch, `!`/`BREAKING CHANGE` → major). Merge commits are skipped, except that with `--create-pr` a breaking-change marker on one counts. When no commit warrants a release it exits successfully with `released=false`; `--bump major|minor|patch` forces a release.
 3. Rewrites the version across workspace member manifests, internal dependency pins, and `Cargo.lock`. Independently locked tracked consumers such as `fuzz/` also update the owned path package and its explicit lock references; their own package versions remain unchanged.
 4. Creates the release commit directly on the base branch (fast-forward only — if the branch advanced past the analyzed head, the run skips cleanly), the `vX.Y.Z` tag (annotated by default so provenance checks like `git cat-file -t` pass; `--tag-style lightweight` opts out), an optional moving major alias tag (`--update-major-alias`), and the GitHub Release with grouped release notes: Breaking Changes, Features, and Bug Fixes. A release with none of those (for example `--bump patch` over `ci:`, `build:`, `chore:`, and `docs:` commits) lists its other conventional commits under Maintenance instead, leaving out the tool's own `chore: release vX.Y.Z` bump commit.
 5. Writes release notes to `--notes-file` and `released`/`version`/`tag`/`commit`/`release-url`/`notes-file` outputs to `$GITHUB_OUTPUT` when set.
@@ -320,7 +320,7 @@ Splitting the release breaks the cycle:
 2. Build and publish whatever has to carry that version. It is built from a tree whose manifest already reads the released version.
 3. `--phase tag` releases the version the manifest already holds — no second bump — and stages `--extra-files` into the commit the tag points at, so a digest resolved in step 2 lands inside the tag.
 
-The tagged tree and the artifact's source then differ only in the files staged in step 3. `--phase tag` skips when the manifest version is already tagged and uses the previously chosen version regardless of the commit range. With `--create-pr`, `--phase bump` only proposes a version change, and `--phase tag --extra-files …` only proposes the supplied files on the release branch. After both merge, `--phase tag` with no extra files publishes the existing reviewed commit.
+The tagged tree and the artifact's source then differ only in the files staged in step 3. `--phase tag` skips when the manifest version is already tagged and never bumps. Without `--create-pr` it uses the previously chosen version regardless of the commit range. With `--create-pr` it fails when the commits since the last tag need a higher version, and `--phase bump` then proposes the correction. In that mode `--phase bump` only proposes a version change, and `--phase tag --extra-files …` only proposes the supplied files on the release branch. After both merge, `--phase tag` with no extra files publishes the existing reviewed commit.
 
 This repository's own `auto-release.yml` runs both phases; see [Release flow](#release-flow).
 
@@ -695,14 +695,15 @@ Consequences worth knowing:
   means the tag is absent; permission, transport, and server errors stop the
   run. An explicit tag request for an existing version is a no-op before
   publication. The publisher also rechecks tag existence after validation.
-- **Both phases require successful CI, Security, and Docker runs on their
-  exact current head.** The most recently updated push or manually dispatched
-  run of each workflow is authoritative, with creation time and run ID breaking
-  ties; a failed rerun blocks release. CI runs on every main push, including
-  documentation-only changes. PR and scheduled
-  runs cannot substitute. Both reviewed merges need their own successful checks.
-  The tag path also requires the signature, image revision, pin and version
-  proofs. Every release call passes the validated SHA as `expected-head`.
+- **Both phases require successful CI, Security, and Docker runs on their exact
+  current head.** The latest push or manually dispatched run of each workflow
+  decides. First attempts are ordered by creation time and reruns by their start
+  time, never by completion time. A run still in flight blocks the release, tied
+  latest runs must all succeed, and a failed rerun blocks it. CI runs on every
+  main push, including documentation-only changes. PR and scheduled runs cannot
+  substitute. Both reviewed merges need their own successful checks. The tag
+  path also requires the signature, image revision, pin and version proofs.
+  Every release call passes the validated SHA as `expected-head`.
 
 The version name in a `FROM name:version@sha256:digest` pin can be prospective:
 [BuildKit 0.35.0 resolves image references through containerd](https://github.com/moby/buildkit/blob/v0.35.0/util/imageutil/config.go),
@@ -930,8 +931,8 @@ deprecated.
 Every `release/` input keeps its name and default on the unified action, and
 every `release/` output is unchanged, so migrating is the two-line edit above.
 
-Pin the unified action to `v0.7.0` or newer. Earlier refs pin a runtime image
-that ignores most inputs, including `create-pr`: `command: release` with
+Pin the unified action to `v0.7.0` or newer. `v0.6.0` and earlier pin a runtime
+image that ignores most inputs, including `create-pr`: `command: release` with
 `create-pr: "true"` would then publish directly instead of opening a pull request.
 
 ### Deprecation timeline

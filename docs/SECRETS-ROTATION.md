@@ -76,7 +76,7 @@ Every crate published from a ThreatFlux repository publishes through trusted pub
 curl -fsS -A 'ThreatFlux secrets audit' https://crates.io/api/v1/crates/NAME | jq '.crate.trustpub_only'
 ```
 
-A new crate's first version still has to be published by hand, because crates.io cannot add a trusted publisher to a crate that does not exist yet; [RELEASING.md](RELEASING.md#setting-up-cratesio-trusted-publishing) describes that publish, which uses a short-lived token that is deleted afterwards. Turn on **Require trusted publishing** as soon as the trusted publisher is added.
+A new crate's first version still has to be published by hand, because crates.io cannot add a trusted publisher to a crate that does not exist yet. Follow [the four setup steps in RELEASING.md](RELEASING.md#setting-up-cratesio-trusted-publishing) in order. Step 2 is that publish, with a short-lived token that is deleted afterwards. Steps 3 and 4 add the trusted publisher and, only once a release has published through it, turn on **Require trusted publishing**.
 
 ## Retiring `GIT_TOKEN` and `CODECOV_TOKEN`
 
@@ -119,12 +119,12 @@ Rotate on the cadence above, immediately if a value may have leaked, and wheneve
 | Secret | Issue a new value at | Prove it works |
 | --- | --- | --- |
 | `TF_AUTOMATION_APP_PRIVATE_KEY` | The App's settings page; follow the [App key runbook](#app-key-runbook) | The script dispatches Automation App Health |
-| `DOCKERHUB_TOKEN` | Docker Hub, Account settings, Personal access tokens (read and write, scoped to `threatflux`) | Dispatch a `docker.yml` that publishes to Docker Hub |
+| `DOCKERHUB_TOKEN` | Docker Hub, as [step 2 of Docker Hub publishing](RELEASING.md#docker-hub-publishing) describes: preferably an organization access token that can push only to the repositories in use | Dispatch a `docker.yml` that publishes to Docker Hub |
 | `GITLEAKS_LICENSE` | The Gitleaks license portal | Rerun `security.yml` in lifeflux or openai_rust_sdk |
 | `ANTHROPIC_API_KEY` | The Anthropic console, API keys | Rerun the anthropic_rust_sdk tests that use it |
 | `THREATFLUX_REGISTRY_PASSWORD` | The ThreatFlux registry's user settings | Log in with `docker login` before deleting the old password |
 
-`DOCKERHUB_USERNAME` only holds a name and needs no rotation. `GIT_TOKEN` and `CODECOV_TOKEN` are [being retired](#retiring-git_token-and-codecov_token) instead of rotated.
+`DOCKERHUB_USERNAME` only holds a name. Change it only when the new token logs in under another one: the organization name for an organization access token, otherwise the Docker Hub user. `GIT_TOKEN` and `CODECOV_TOKEN` are [being retired](#retiring-git_token-and-codecov_token) instead of rotated.
 
 ## App key runbook
 

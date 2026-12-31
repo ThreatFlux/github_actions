@@ -113,11 +113,15 @@ base branch:
     release-branch: automation/release
 ```
 
-PR mode requires `contents: write` and `pull-requests: write`, and force-refreshes that automation-owned branch from the analyzed base,
-then opens or updates the matching open PR. It does not move tags or publish a
-GitHub Release; those happen in the follow-on release workflow after merge.
-The action exposes `release-pr-number`, `release-pr-url`, and `release-branch`
-outputs, while `released` remains `false`.
+PR mode requires `contents: write` and `pull-requests: write`. It moves that
+automation-owned branch forward to a proposal built on the analyzed base, never
+by force, then opens or updates the matching pull request. If the base has moved
+past the one GitHub recorded for the open pull request, the run closes it and
+opens a replacement. A run that proposes a version tags and publishes nothing:
+`released` is `false`, and the `release-pr-number`, `release-pr-url` and
+`release-branch` outputs name the pull request. After it merges, the next run on
+the base branch tags the version and publishes its GitHub Release, or proposes a
+higher version if later commits need one.
 
 ## Reusable workflow inputs
 
@@ -252,7 +256,8 @@ subject line:
 The strongest match wins. The bump applies to the version in `Cargo.toml`
 (`[package].version`, falling back to `[workspace.package].version`), and the
 rewrite covers workspace member manifests, internal dependency version pins,
-and `Cargo.lock` entries for workspace packages. Merge commits are ignored.
+and `Cargo.lock` entries for workspace packages. Merge commits are ignored,
+except that with `create-pr` a breaking-change marker on one counts.
 `bump: major|minor|patch` forces a release when no commit qualifies.
 
 The run fails before computing anything when the manifest version is lower
@@ -331,13 +336,14 @@ App) to the bypass list, or set `create-pr: true` to
 [release through a pull request](#automated-release-pull-requests). With the
 default `GITHUB_TOKEN`, that needs **Allow GitHub Actions to create and approve
 pull requests** turned on in the repository's Actions settings; a GitHub App
-token or PAT with write access to pull requests does not. The option only opens
-the pull request; the merged version still has to be tagged. The reusable
-workflow does that, on a commit that holds the version and passed its checks.
-[A merged release when main moves on](../README.md#a-merged-release-when-main-moves-on)
-says which commit that can be. The raw action example in Quick Start skips
-`chore: release` commits, so with it you need another job that tags the merged
-version.
+token or PAT with write access to pull requests does not. The run that opens the
+pull request tags nothing. After the merge, the next run on the base branch tags
+the version. In the reusable workflow that is a run for a commit that holds the
+version and passed its checks
+([which commit gets the tag](../README.md#a-merged-release-when-main-moves-on)).
+The raw action example in Quick Start skips a push whose head commit starts with
+`chore: release`. If your release merges do, remove that condition, or the tag
+waits for the next other push.
 
 ## Concurrency and Races
 

@@ -35,7 +35,7 @@ the normal review steps.
 
 ## Manual Release
 
-Use this when the automated flow is insufficient (e.g., pre-release versions, hotfixes from a release branch).
+Use this when the automated flow is insufficient (e.g., pre-release versions). The release commit must be on `main`: `release.yml` refuses any other source, so a release branch cannot be released from directly. While `main` holds a pre-release version, automated release runs fail.
 
 ### Pre-flight
 
@@ -102,9 +102,9 @@ The `crates-io` environment only admits `v*` tags, so a real `release.yml` run m
 If a release is defective:
 
 1. Delete the GitHub Release (draft state or full delete).
-2. Delete the Git tag: `git push --delete origin v1.2.3`
+2. Leave the Git tag in place. While `Cargo.toml` still holds 1.2.3, automation takes an untagged version for an unfinished release, and would tag and publish the defective one again.
 3. Yank from crates.io if published: `cargo yank --version 1.2.3 github-actions-maintainer`
-4. Fix, then re-release with the next patch version.
+4. Merge the fix as a `fix:` commit. Automation then proposes the next patch version.
 
 ### Setting up crates.io trusted publishing
 
