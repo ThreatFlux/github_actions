@@ -1,12 +1,14 @@
 """Run the dependency release gate against real, throwaway Git histories."""
 
 import os
+import shlex
 import subprocess  # nosec B404
 import tempfile
 import unittest
 from pathlib import Path
 
 from dependency_release_gate import decide
+from test_reusable_release_gate import WORKFLOW, run_gate_script
 
 MANIFEST = """[package]
 name = "base"
@@ -210,8 +212,7 @@ class DependencyReleaseGateTests(unittest.TestCase):
                 self.assertEqual(self.bump(), expected)
 
     def test_the_workflow_step_takes_any_tag_prefix(self):
-        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/reusable-auto-release.yml"
-        step = workflow.read_text(encoding="utf-8").split("      - name: Check for changed published requirements\n", 1)[1]
+        step = WORKFLOW.read_text(encoding="utf-8").split("      - name: Check for changed published requirements\n", 1)[1]
         command = step.split("        run: ", 1)[1].split("\n", 1)[0]
         (self.root / ".release-action").mkdir()
         (self.root / ".release-action/scripts").symlink_to(Path(__file__).resolve().parent)
@@ -225,9 +226,9 @@ class DependencyReleaseGateTests(unittest.TestCase):
         for prefix in ["v", "sdk-v", "-v", "--list", "", " "]:
             with self.subTest(prefix=prefix):
                 output.write_text("", encoding="utf-8")
-                result = subprocess.run(  # nosec B603 B607: the checked-in step on a test-owned repository
-                    ["bash", "-c", command], cwd=self.root, capture_output=True, text=True, check=False,
-                    env={**os.environ, "TAG_PREFIX": prefix, "GITHUB_OUTPUT": str(output)},
+                result = run_gate_script(
+                    f"cd {shlex.quote(str(self.root))}\n{command}\n",
+                    {**os.environ, "TAG_PREFIX": prefix, "GITHUB_OUTPUT": str(output)},
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(output.read_text(encoding="utf-8"), "minimum-bump=patch\n")

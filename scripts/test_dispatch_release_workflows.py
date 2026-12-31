@@ -4,8 +4,9 @@ import contextlib
 import io
 import os
 import re
+import shlex
 
-# B404: runs only the checked-in workflow steps, with a fake gh.
+# B404: only CalledProcessError is referenced; the script under test runs gh.
 import subprocess  # nosec B404
 import sys
 import tempfile
@@ -14,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from dispatch_release_workflows import Release, main, parse_workflows, plan_dispatch
+from test_reusable_release_gate import run_gate_script
 
 WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "reusable-auto-release.yml"
 
@@ -232,12 +234,12 @@ class WorkflowWiringTests(unittest.TestCase):
                 run = re.split(r"        run: (?:\||>-)\n", self.step(name), maxsplit=1)[1]
                 lines = [line[10:] for line in run.splitlines() if line.startswith(" " * 10)]
                 script = ("\n" if "--plan-only" in run else " ").join(lines)
-                result = subprocess.run(  # nosec B603 B607: the checked-in step with a fake gh
-                    ["bash", "-c", script], cwd=root, capture_output=True, text=True, check=False,
-                    env={"PATH": f"{root}{os.pathsep}{os.environ['PATH']}", "GH_LOG": str(root / "log"),
-                         "GITHUB_REPOSITORY": "acme/demo", "RELEASED_BY": "github-token",
-                         "DISPATCH_FOR_APP_RELEASE": "false", "TAG": "-v1.2.3", "VERSION": "1.2.3",
-                         "DISPATCH_WORKFLOWS": "release.yml", "VERSION_WORKFLOW": "release.yml"},
+                result = run_gate_script(
+                    f"cd {shlex.quote(str(root))}\n{script}\n",
+                    {"PATH": f"{root}{os.pathsep}{os.environ['PATH']}", "GH_LOG": str(root / "log"),
+                     "GITHUB_REPOSITORY": "acme/demo", "RELEASED_BY": "github-token",
+                     "DISPATCH_FOR_APP_RELEASE": "false", "TAG": "-v1.2.3", "VERSION": "1.2.3",
+                     "DISPATCH_WORKFLOWS": "release.yml", "VERSION_WORKFLOW": "release.yml"},
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 call = "workflow run release.yml --repo acme/demo --ref -v1.2.3 -f version=1.2.3"
