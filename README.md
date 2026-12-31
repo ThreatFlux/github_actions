@@ -137,7 +137,7 @@ Cargo update support currently manages registry-backed dependencies that declare
 
 The updater preserves the existing requirement operator where possible and skips unsupported forms such as multi-range requirements, `path` dependencies, `git` dependencies, and `workspace = true` references.
 
-Applying cargo updates to a checkout also runs `cargo update --workspace` for each `Cargo.lock`, so `cargo` must be on the `PATH`. The container action has no `cargo`: use `create-pr` or `dry-run` for cargo updates there. A pull request opened with `--create-pr` changes the manifests only, so refresh `Cargo.lock` on its branch before you merge it.
+Applying cargo updates to a checkout also runs `cargo update --workspace` for each `Cargo.lock`, so `cargo` must be on the `PATH`. Without it the run fails before it changes any file. The container action has no `cargo`: use `create-pr` or `dry-run` for cargo updates there. A pull request opened with `--create-pr` changes the manifests only, so refresh `Cargo.lock` on its branch before you merge it.
 
 Policy scanning reports:
 
@@ -504,7 +504,9 @@ checkout, so the job itself needs no write permission — but the *token* does.
 Updating files under `.github/workflows/` requires the `workflow` scope, which
 the default `GITHUB_TOKEN` does not have; use a PAT or GitHub App token there.
 Without `create-pr`, `update` edits the checked-out workflow files and you commit
-them; cargo updates need `create-pr` here, because the image has no `cargo`.
+them. Cargo updates need `create-pr` here when the repository has a `Cargo.lock`,
+because the image has no `cargo`; without `create-pr` the run fails and changes
+nothing.
 
 ### `command: release`
 

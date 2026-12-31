@@ -156,3 +156,42 @@ fn a_pull_request_works_from_the_default_root() {
     pull.assert();
     assert_eq!(read(&dir, ".github/workflows/ci.yml"), WORKFLOW);
 }
+
+#[test]
+fn applying_without_cargo_changes_no_file() {
+    let (dir, empty) = (checkout(), tempfile::tempdir().expect("tempdir"));
+    let (server, _mocks) = server();
+    for target in ["--cargo", "--all"] {
+        let output = update(dir.path(), &server, Some(empty.path()), &[target]);
+        let printed = text(&output);
+        assert!(!output.status.success(), "{printed}");
+        assert!(
+            printed.contains("no file was changed") && printed.contains("create-pr"),
+            "{printed}"
+        );
+        assert_eq!(read(&dir, "Cargo.toml"), MANIFEST, "{target}");
+        assert_eq!(read(&dir, "Cargo.lock"), LOCKFILE, "{target}");
+        assert_eq!(read(&dir, ".github/workflows/ci.yml"), WORKFLOW, "{target}");
+    }
+}
+
+#[test]
+fn applying_without_a_lockfile_needs_no_cargo() {
+    let (dir, empty) = (checkout(), tempfile::tempdir().expect("tempdir"));
+    fs::remove_file(dir.path().join("Cargo.lock")).expect("remove lockfile");
+    let (server, _mocks) = server();
+    let output = update(dir.path(), &server, Some(empty.path()), &["--cargo"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(read(&dir, "Cargo.toml"), MANIFEST.replace("1.0.0", "1.1.0"));
+}
+
+#[test]
+fn applying_with_cargo_updates_every_file() {
+    let dir = checkout();
+    let (server, _mocks) = server();
+    let output = update(dir.path(), &server, None, &["--all"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(read(&dir, "Cargo.toml"), MANIFEST.replace("1.0.0", "1.1.0"));
+    assert!(read(&dir, "Cargo.lock").contains(NEW_CHECKSUM));
+    assert!(read(&dir, ".github/workflows/ci.yml").contains("# v5"));
+}

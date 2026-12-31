@@ -444,6 +444,21 @@ fn run_update(
     let update_mode =
         if args.dry_run || remote_mode { UpdateMode::DryRun } else { UpdateMode::Apply };
 
+    // Cargo goes first: it stops before it writes when `cargo` is missing, and
+    // the workflows must not have changed by then.
+    let cargo_report = if targets.cargo {
+        let crates_io = CratesIoClient::new(
+            crates_api_base_url.unwrap_or_else(|| String::from("https://crates.io/api/v1")),
+        )?;
+        let updater = CargoUpdater::new(crates_io);
+        Some(
+            updater
+                .update(&CargoUpdateOptions { repo_root: repo_root.clone(), mode: update_mode })?,
+        )
+    } else {
+        None
+    };
+
     let action_report = if targets.github_actions {
         let github = GitHubClient::new(
             github_api_base_url.clone().unwrap_or_else(|| String::from("https://api.github.com")),
@@ -455,19 +470,6 @@ fn run_update(
             workflows_path,
             mode: update_mode,
         })?)
-    } else {
-        None
-    };
-
-    let cargo_report = if targets.cargo {
-        let crates_io = CratesIoClient::new(
-            crates_api_base_url.unwrap_or_else(|| String::from("https://crates.io/api/v1")),
-        )?;
-        let updater = CargoUpdater::new(crates_io);
-        Some(
-            updater
-                .update(&CargoUpdateOptions { repo_root: repo_root.clone(), mode: update_mode })?,
-        )
     } else {
         None
     };

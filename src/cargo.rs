@@ -5,7 +5,7 @@ use std::{
     process::Command,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use semver::{BuildMetadata, Version};
 use toml_edit::{DocumentMut, InlineTable, Item, Table, Value, value};
 use walkdir::{DirEntry, WalkDir};
@@ -101,8 +101,13 @@ impl CargoUpdater {
         }
 
         if options.mode == UpdateMode::Apply && !file_updates.is_empty() {
+            let lockfile_manifests = discover_lockfile_manifests(&repo_root);
+            ensure!(
+                lockfile_manifests.is_empty() || cargo_runs(&repo_root),
+                "cargo updates also refresh Cargo.lock, and `cargo` could not be run; no file was changed. Install cargo, or open a pull request (`create-pr`) instead. The container action has no cargo"
+            );
             write_file_updates(&file_updates)?;
-            refresh_lockfiles(&repo_root)?;
+            refresh_lockfiles(&lockfile_manifests)?;
         }
 
         Ok(CargoUpdateReport {
@@ -529,15 +534,21 @@ pub(crate) fn get_item_mut<'a>(item: &'a mut Item, path: &[String]) -> Option<&'
     get_item_mut(next, &path[1..])
 }
 
-fn refresh_lockfiles(repo_root: &Path) -> Result<()> {
-    let manifest_paths = discover_lockfile_manifests(repo_root);
+fn cargo_runs(directory: &Path) -> bool {
+    Command::new("cargo")
+        .arg("--version")
+        .current_dir(directory)
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
 
+fn refresh_lockfiles(manifest_paths: &[PathBuf]) -> Result<()> {
     for manifest_path in manifest_paths {
         let output = Command::new("cargo")
             .arg("update")
             .arg("--workspace")
             .arg("--manifest-path")
-            .arg(&manifest_path)
+            .arg(manifest_path)
             .current_dir(
                 manifest_path
                     .parent()
