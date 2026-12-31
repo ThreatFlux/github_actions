@@ -45,7 +45,7 @@ inputs:
     required: false
     default: "false"
   notes-file:
-    description: Path where generated release notes are written, including on dry runs.
+    description: Path where generated release notes are written, including on dry runs. Replaces a file that is already there.
     required: false
     default: "release_notes.md"
   commit-message:
@@ -61,7 +61,7 @@ inputs:
     required: false
     default: "automation/release"
   dry-run:
-    description: Analyze and report without creating any commit, tag, or release.
+    description: Analyze and report without creating any commit, tag, release, or pull request. The release notes are still written to notes-file and replace a file already there.
     required: false
     default: "false"
 
@@ -71,9 +71,9 @@ outputs:
   released:
     description: Whether a release was created (true or false).
   version:
-    description: The released version without the tag prefix, empty when skipped without a computed version.
+    description: Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests and skips, so check released before you treat it as published. Empty when nothing needs a release.
   tag:
-    description: The created release tag, empty when skipped without a computed version.
+    description: Tag name for that version. Also set when no tag was created, so check released first. Empty when nothing needs a release.
   release-url:
     description: URL of the created GitHub Release, empty unless released.
   notes-file:

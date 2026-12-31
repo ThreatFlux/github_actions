@@ -95,6 +95,7 @@ pub struct ReleaseArgs {
     pub update_major_alias: bool,
 
     /// Path where generated release notes are written, including on dry runs.
+    /// Replaces a file that is already there.
     #[arg(long, env = "INPUT_NOTES-FILE", default_value = "release_notes.md")]
     pub notes_file: PathBuf,
 
@@ -136,7 +137,9 @@ pub struct ReleaseArgs {
     #[arg(long, env = "INPUT_PHASE", value_enum, default_value_t = PhaseArg::All)]
     pub phase: PhaseArg,
 
-    /// Analyze and report without creating any commit, tag, or release.
+    /// Analyze and report without creating any commit, tag, release, or pull
+    /// request. The release notes are still written to `--notes-file` and
+    /// replace a file already there.
     #[arg(long, env = "INPUT_DRY-RUN", default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
     pub dry_run: bool,
 }

@@ -146,11 +146,11 @@ not successful; it does not report an unperformed requested bump as a green skip
 | `pre-v1-breaking-minor` | `false` | Use a minor bump for breaking changes while the major version is zero. |
 | `tag-prefix` | `v` | Prefix for release tags. |
 | `update-major-alias` | `false` | Also move the major alias tag forward. |
-| `notes-file` | `release_notes.md` | Where generated release notes are written. |
+| `notes-file` | `release_notes.md` | Where generated release notes are written, also on dry runs. Replaces a file that is already there. |
 | `create-pr` | `false` | Create or update a release pull request instead of publishing directly. |
 | `release-branch` | `automation/release` | Automation-owned branch; must be `automation/release` or start with `automation/release/`. |
 | `draft-release` | `false` | Create a draft release that the caller completes and publishes. |
-| `dry-run` | `false` | Report the would-be release without writing anything. See [Dry runs](../README.md#dry-runs). |
+| `dry-run` | `false` | Report the would-be release without writing anything to the repository. The notes still go to `notes-file`. See [Dry runs](../README.md#dry-runs). |
 | `required-workflows` | empty | Comma-separated workflow names that must pass for the target commit. |
 | `dispatch-workflows` | empty | Comma-separated workflow files to dispatch on the new tag. |
 | `dispatch-version-workflow` | empty | The one of those workflow files that takes the released version as a `version` input. |
@@ -281,20 +281,20 @@ These are the inputs of the action. The reusable workflow has [its own](#reusabl
 | `bump` | `auto` | `auto`, `major`, `minor`, or `patch`. |
 | `tag-prefix` | `v` | Prefix for release tags. |
 | `update-major-alias` | `false` | Also move the moving major alias tag (for example `v1`) to the release commit. It only moves forward: an alias on a later commit stays, and one that cannot move stays with a warning on the run. |
-| `notes-file` | `release_notes.md` | Where generated release notes are written (also on dry runs). |
+| `notes-file` | `release_notes.md` | Where generated release notes are written, also on dry runs. Replaces a file that is already there. |
 | `commit-message` | `chore: release v{version}` | Release commit message template. |
 | `create-pr` | `false` | Create or update an automated release pull request instead of publishing directly. |
 | `draft-release` | `false` | Create an unpublished draft object for a separate verified native-asset publication step. |
 | `release-branch` | `automation/release` | Automation-owned branch; must be `automation/release` or start with `automation/release/`. |
-| `dry-run` | `false` | Analyze and report the would-be version and tag without writing anything to the repository. See [Dry runs](../README.md#dry-runs) for what each mode computes. |
+| `dry-run` | `false` | Analyze and report the would-be version and tag without writing anything to the repository. The notes still go to `notes-file`. See [Dry runs](../README.md#dry-runs) for what each mode computes. |
 
 ## Outputs
 
 | Output | Description |
 |---|---|
 | `released` | `true` when a release was created, otherwise `false`. |
-| `version` | Version without the tag prefix (also set on dry runs and tag-exists skips). |
-| `tag` | Release tag name. |
+| `version` | Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests and skips, so check `released` before you treat it as published. |
+| `tag` | Tag name for that version. Also set when no tag was created, so check `released` first. |
 | `release-url` | URL of the created GitHub Release. |
 | `release-draft` | True only for a newly created unpublished draft; does not mean native assets are complete. |
 | `release-pr-number` | Number of the created or updated automated release pull request. |

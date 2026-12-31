@@ -33,7 +33,7 @@ inputs:
     required: false
     default: ""
   dry-run:
-    description: Analyze and report without writing files, commits, tags, releases, or pull requests. (all commands)
+    description: Analyze and report without changing repository files or creating commits, tags, releases, or pull requests. The one file a dry run of release does write is its release notes, at notes-file (default release_notes.md in the working directory), which replaces a file already there. Choose another path to keep it. (all commands)
     required: false
     default: "false"
   create-pr:
@@ -149,7 +149,7 @@ inputs:
     required: false
     default: "false"
   notes-file:
-    description: Path where generated release notes are written, including on dry runs. Leave empty to use the default ("release_notes.md"). (release only)
+    description: Path where generated release notes are written, including on dry runs. Replaces a file that is already there. Leave empty to use the default ("release_notes.md"). (release only)
     required: false
     default: ""
   release-branch:
@@ -184,11 +184,11 @@ outputs:
   released:
     description: Whether a release was created (true or false). Release-command output; empty for other commands.
   version:
-    description: The released version without the tag prefix, empty when skipped without a computed version. Release-command output; empty for other commands.
+    description: Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests and skips, so check released before you treat it as published. Empty when nothing needs a release. Release-command output; empty for other commands.
   tag:
-    description: The created release tag, empty when skipped without a computed version. Release-command output; empty for other commands.
+    description: Tag name for that version. Also set when no tag was created, so check released first. Empty when nothing needs a release. Release-command output; empty for other commands.
   commit:
-    description: SHA of the commit the release created, which for the bump phase is the version commit the follow-up tag phase builds on. Release-command output; empty for other commands.
+    description: SHA of the commit the run tagged, committed, or proposed in the release pull request. For the bump phase it is the version commit the follow-up tag phase builds on. Empty on dry runs. Release-command output; empty for other commands.
   release-url:
     description: URL of the created GitHub Release, empty unless released. Release-command output; empty for other commands.
   notes-file:

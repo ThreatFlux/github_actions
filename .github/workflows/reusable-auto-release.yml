@@ -50,15 +50,15 @@ on:
         default: false
         type: boolean
       notes-file:
-        description: Path where generated release notes are written.
+        description: Path where generated release notes are written, including on dry runs. Replaces a file that is already there.
         required: false
         default: release_notes.md
         type: string
       dry-run:
         description: >-
           Compute and log the would-be version, tag, and file rewrites without pushing a commit, branch, tag, pull request, or GitHub Release, and
-          without dispatching workflows. Required workflows must pass for the requested commit (the PR head for a PR merge preview).
-          Previews use a read-only token; writes still require current-main push checks.
+          without dispatching workflows. The release notes are still written to notes-file in the runner workspace. Required workflows must pass for
+          the requested commit (the PR head for a PR merge preview). Previews use a read-only token; writes still require current-main push checks.
         required: false
         default: false
         type: boolean
@@ -122,10 +122,10 @@ on:
         description: Whether a release was created (true or false).
         value: ${{ jobs.release.outputs.released || jobs.preview.outputs.released || 'false' }}
       version:
-        description: The released version without the tag prefix.
+        description: Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests and skips, so check released before you treat it as published. Empty when nothing needs a release.
         value: ${{ jobs.release.outputs.version || jobs.preview.outputs.version }}
       tag:
-        description: The created release tag.
+        description: Tag name for that version. Also set when no tag was created, so check released first. Empty when nothing needs a release.
         value: ${{ jobs.release.outputs.tag || jobs.preview.outputs.tag }}
       release-url:
         description: URL of the created GitHub Release.

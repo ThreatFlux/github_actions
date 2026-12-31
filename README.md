@@ -110,7 +110,7 @@ Options for `release`, which also takes `--repo`, `--token`, `--owner`, `--repo-
 - `--tag-prefix`: prefix for release tags, defaults to `v`
 - `--tag-style`: `annotated` (default) or `lightweight`
 - `--update-major-alias`: also move the major alias tag, such as `v0`, forward
-- `--notes-file`: where release notes are written, defaults to `release_notes.md`
+- `--notes-file`: where release notes are written, defaults to `release_notes.md`. A dry run writes them too, and a file already there is replaced
 - `--create-pr`: stage the release on a pull request instead of publishing directly
 - `--release-branch`: branch for that pull request, defaults to `automation/release`
 - `--extra-files`: comma-separated files to stage into the release commit alongside the version rewrites
@@ -374,7 +374,7 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `owner` / `repo-name` | all | from `GITHUB_REPOSITORY` | Target repository coordinates. |
 | `repo` | all | `.` | Path to the checked-out repository. |
 | `base-branch` | `update`, `release` | repository default branch | Base of the dependency pull request, or the branch to release from. |
-| `dry-run` | all | `false` | Analyze and report without writing files, commits, tags, releases, or pull requests. |
+| `dry-run` | all | `false` | Analyze and report without changing repository files or creating commits, tags, releases, or pull requests. A dry run of `release` still writes its notes to `notes-file` and replaces a file already there. |
 | `create-pr` | `update`, `release` | `false` | Open a dependency-update pull request, or stage the release on a release pull request instead of publishing directly. |
 | `draft-release` | `release` | `false` | Create an unpublished draft object; the native caller owns verified asset completion and explicit publication. |
 | `commit-message` | `update`, `release` | per command | `Update dependencies` for `update`; `chore: release v{version}` for `release`. |
@@ -400,7 +400,7 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `tag-prefix` | `release` | `v` | Prefix for release tags. |
 | `tag-style` | `release` | `annotated` | `annotated` or `lightweight`. |
 | `update-major-alias` | `release` | `false` | Also move the major alias tag (for example `v0`) forward to the new release. An alias on a later commit stays, and one that can't move forward stays with a warning on the run. |
-| `notes-file` | `release` | `release_notes.md` | Where generated release notes are written, including on dry runs. |
+| `notes-file` | `release` | `release_notes.md` | Where generated release notes are written, including on dry runs. Replaces a file that is already there. |
 | `release-branch` | `release` | `automation/release` | Automation-owned branch used with `create-pr`; must use the `automation/release` prefix. |
 | `extra-files` | `release` | none | Comma-separated repository-relative files to stage into the release commit, for values that can only be resolved at release time. |
 | `phase` | `release` | `all` | `all`, `bump` (commit the version bump without tagging), or `tag` (release the version the manifest already holds). |
@@ -416,9 +416,9 @@ the other commands.
 | `update-digest` | Set by `update` with `version-pins`: SHA-256 of the paths and new contents of the updates. Set even when there is nothing to update. |
 | `released` | `true` when a release was created, otherwise `false`. |
 | `release-draft` | `true` only for a newly created unpublished draft; native asset completion and publication remain pending. |
-| `version` | Released version without the tag prefix (also set on dry runs and tag-exists skips). |
-| `tag` | Created release tag. |
-| `commit` | SHA of the commit the release created; with `phase: bump` this is the version commit the `tag` phase builds on. |
+| `version` | Version the run worked out, without the tag prefix. Also set on dry runs, release pull requests and skips, so check `released` before you treat it as published. |
+| `tag` | Tag name for that version. Also set when no tag was created, so check `released` first. |
+| `commit` | SHA of the commit the run tagged, committed, or proposed in the release pull request; empty on dry runs. With `phase: bump` this is the version commit the `tag` phase builds on. |
 | `release-url` | URL of the created GitHub Release. |
 | `notes-file` | Path to the generated notes file, empty when no notes were generated. |
 | `release-pr-number` | Number of the created or updated release pull request. |
@@ -920,8 +920,9 @@ What a dry run does, in either mode:
   path applies. It assumes valid write credentials instead of validating or
   minting them.
 - **Local files only.** The would-be release notes are written to
-  `notes-file` in the runner workspace, and the outputs are written to
-  `$GITHUB_OUTPUT`.
+  `notes-file` (default `release_notes.md`) in the runner workspace, where they
+  replace a file already there. Choose another path to keep it. The outputs are
+  written to `$GITHUB_OUTPUT`.
 - **Outputs.** `released` is `false`; `version` and `tag` carry the would-be
   version and tag (empty when nothing would be released); `release-url`,
   `release-pr-number`, `release-pr-url`, and `release-branch` are empty.
