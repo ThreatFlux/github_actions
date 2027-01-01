@@ -290,6 +290,29 @@ fn a_local_registry_in_the_checkout_is_found() {
     }
 }
 
+/// Cargo reads the configuration in its home directory everywhere, also if that is a link.
+#[cfg(unix)]
+#[test]
+fn a_linked_cargo_home_above_allows_the_temporary_directory() {
+    let dir = checkout_below_settings();
+    let link = dir.path().join(".cargo");
+    fs::remove_dir_all(&link).expect("remove configuration");
+    std::os::unix::fs::symlink("home", &link).expect("link");
+    let workspace = "[workspace]\nmembers = []\nexclude = [\"app\"]\nresolver = \"3\"\n";
+    fs::write(dir.path().join("Cargo.toml"), workspace).expect("workspace");
+    let (server, _mocks) = server();
+    for home in [".cargo", "home"] {
+        fs::write(dir.path().join("app/Cargo.toml"), MANIFEST).expect("manifest");
+        fs::write(dir.path().join("app/Cargo.lock"), LOCKFILE).expect("lockfile");
+        let output = update_command(&dir.path().join("app"), &server, None, &["--cargo"])
+            .env("CARGO_HOME", dir.path().join(home))
+            .output()
+            .expect("run the command");
+        assert!(output.status.success(), "{home}: {}", text(&output));
+        assert!(read(&dir, "app/Cargo.lock").contains(NEW_CHECKSUM));
+    }
+}
+
 /// The workspace above claims a copy next to the checkout, so this one is in the temporary
 /// directory, which is a part of the checkout.
 #[test]

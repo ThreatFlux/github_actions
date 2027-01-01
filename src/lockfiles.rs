@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt, fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -206,7 +207,8 @@ fn settings_above(repo_root: &Path) -> Option<PathBuf> {
             [".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"]
                 .map(|name| directory.join(name))
         })
-        .find(|file| file.is_file() && file.parent() != home.as_deref())
+        .filter(|file| file.is_file())
+        .find(|file| file.parent().and_then(|place| place.canonicalize().ok()) != home)
 }
 
 /// Copy the checkout with the updated manifests to a new directory.
@@ -425,7 +427,7 @@ fn as_printed(path: &str) -> &str {
 #[derive(Debug)]
 enum CargoProblem {
     Missing,
-    /// It is there and fails, for example because of a toolchain that is not installed.
+    /// It is there and fails, for example because its toolchain is not installed.
     Failed(String),
 }
 
@@ -435,24 +437,26 @@ impl fmt::Display for CargoProblem {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Missing => formatter.write_str("`cargo` could not be run"),
-            Self::Failed(reason) => write!(formatter, "`cargo --version` failed: {reason}"),
+            Self::Failed(reason) => formatter.write_str(reason),
         }
     }
 }
 
 fn check_cargo(directory: &Path) -> Result<(), CargoProblem> {
-    let output = Command::new("cargo")
-        .arg("--version")
-        .current_dir(directory)
-        .output()
-        .map_err(|_| CargoProblem::Missing)?;
+    let output = Command::new("cargo").arg("--version").current_dir(directory).output().map_err(
+        |error| match error.kind() {
+            ErrorKind::NotFound => CargoProblem::Missing,
+            _ => CargoProblem::Failed(format!("`cargo` could not be started: {error}")),
+        },
+    )?;
     if output.status.success() {
         return Ok(());
     }
     // The first line says what is wrong, and the others can be long
     let printed = String::from_utf8_lossy(&output.stderr);
     let line = printed.lines().map(str::trim).find(|line| !line.is_empty());
-    Err(CargoProblem::Failed(line.map_or_else(|| output.status.to_string(), str::to_owned)))
+    let reason = line.map_or_else(|| output.status.to_string(), str::to_owned);
+    Err(CargoProblem::Failed(format!("`cargo --version` failed: {reason}")))
 }
 
 /// Refresh the lockfile of the workspace in the copy. `resolver.lockfile-path` can name a

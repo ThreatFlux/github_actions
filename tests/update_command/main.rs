@@ -227,7 +227,7 @@ fn applying_without_cargo_changes_no_file() {
     }
 }
 
-/// As with a toolchain file that names a toolchain which is not installed.
+/// As with a toolchain that is not installed, or a file without the permission to run.
 #[cfg(unix)]
 #[test]
 fn a_cargo_that_fails_is_not_reported_as_missing() {
@@ -238,20 +238,24 @@ fn a_cargo_that_fails_is_not_reported_as_missing() {
     let cargo = path.path().join("cargo");
     let script = "#!/bin/sh\necho >&2\necho 'error: toolchain 1.0 is not installed' >&2\necho 'help: more' >&2\nexit 1\n";
     fs::write(&cargo, script).expect("script");
-    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("executable");
     let (server, _mocks) = server();
-    let output = update(dir.path(), &server, Some(path.path()), &["--cargo"]);
-    let printed = text(&output);
-    assert!(!output.status.success(), "{printed}");
-    assert!(printed.contains("`cargo --version` failed: error: toolchain 1.0 is not installed"));
-    assert!(printed.contains("no file was changed") && printed.contains("`--create-pr`"));
-    assert!(!printed.contains("Install cargo") && !printed.contains("help: more"), "{printed}");
-    assert_eq!(read(&dir, "Cargo.toml"), MANIFEST);
-    assert_eq!(read(&dir, "Cargo.lock"), LOCKFILE);
+    for (mode, reason) in [
+        (0o755, "`cargo --version` failed: error: toolchain 1.0 is not installed"),
+        (0o644, "`cargo` could not be started: Permission denied"),
+    ] {
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(mode)).expect("permissions");
+        let output = update(dir.path(), &server, Some(path.path()), &["--cargo"]);
+        let printed = text(&output);
+        assert!(!output.status.success() && printed.contains(reason), "{printed}");
+        assert!(printed.contains("no file was changed") && printed.contains("`--create-pr`"));
+        assert!(!printed.contains("Install cargo") && !printed.contains("help: more"), "{printed}");
+        assert_eq!(read(&dir, "Cargo.toml"), MANIFEST);
+        assert_eq!(read(&dir, "Cargo.lock"), LOCKFILE);
 
-    let args = ["--cargo", "--create-pr", "--dry-run"];
-    let printed = text(&update(dir.path(), &server, Some(path.path()), &args));
-    assert!(printed.contains("Reason: `cargo --version` failed: error: toolchain"), "{printed}");
+        let args = ["--cargo", "--create-pr", "--dry-run"];
+        let printed = text(&update(dir.path(), &server, Some(path.path()), &args));
+        assert!(printed.contains(&format!("Reason: {reason}")), "{printed}");
+    }
 }
 
 #[test]
