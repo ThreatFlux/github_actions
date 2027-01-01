@@ -39,11 +39,13 @@ pub struct LockfilePlan {
 }
 
 /// The lockfiles of a copy that differ from the checkout, and the files of the checkout that
-/// decide on them: manifests, and configurations with patches or overrides.
+/// decide on them: manifests, and configurations that lead to patches or overrides.
 #[derive(Debug, Default)]
 struct Refresh {
     updates: Vec<FileUpdate>,
     sources: BTreeSet<PathBuf>,
+    /// Every configuration of Cargo in the checkout.
+    settings: BTreeSet<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -81,7 +83,12 @@ pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Resu
         Ok(refresh) => {
             plan.updates = refresh.updates;
             let lockfiles = manifests.iter().map(|manifest| manifest.with_file_name("Cargo.lock"));
-            for file in lockfiles.chain(refresh.sources) {
+            // The base branch can have patches where the checkout has none
+            let settings = refresh.settings.into_iter().filter(|file| {
+                relative_repository_path(&repo_root, file)
+                    .is_ok_and(|file| tracking(&repo_root, Path::new(&file)) == Tracking::Tracked)
+            });
+            for file in lockfiles.chain(refresh.sources).chain(settings) {
                 let content = read(&file)?;
                 plan.sources.insert(file, content);
             }
@@ -134,8 +141,20 @@ pub fn refresh_lockfiles(
 }
 
 /// A file that only the checkout has, such as a new package or ignored settings, can change a
-/// lockfile so that it does not fit the base branch.
+/// lockfile so that it does not fit the base branch. So can one that is missing here.
 fn ensure_tracked(repo_root: &Path, files: &BTreeSet<PathBuf>) -> Result<()> {
+    let output = Command::new("git")
+        .args(["ls-files", "--deleted", "-z", "--"])
+        .args([":(glob)**/Cargo.toml", ":(glob)**/.cargo/**"])
+        .current_dir(repo_root)
+        .output()
+        .context("failed to run git")?;
+    let missing = String::from_utf8_lossy(&output.stdout);
+    if let Some(file) = missing.split('\0').find(|file| !file.is_empty()) {
+        bail!(
+            "the lockfile can depend on '{file}', which Git tracks and the checkout does not have"
+        );
+    }
     for file in files {
         let file = PathBuf::from(relative_repository_path(repo_root, file)?);
         ensure!(
@@ -260,12 +279,12 @@ fn refresh_copy(
     manifest_updates: &[FileUpdate],
     manifests: &[PathBuf],
 ) -> Result<Refresh> {
-    let (named, mut sources) = check_configurations(repo_root, copy, manifests)?;
+    let (named, settings) = check_configurations(repo_root, copy, manifests)?;
     let outdated = manifest_updates
         .iter()
         .map(|update| update.file.canonicalize())
         .collect::<std::io::Result<BTreeSet<_>>>()?;
-    let mut updates = Vec::new();
+    let (mut updates, mut sources) = (Vec::new(), settings.deciding);
     for manifest in manifests {
         let copied = copy.join(relative_repository_path(repo_root, manifest)?);
         let used = refresh_workspace((repo_root, manifest), (copy, &copied), &outdated, &named)
@@ -286,7 +305,7 @@ fn refresh_copy(
             updates.push(FileUpdate { file, updated_content });
         }
     }
-    Ok(Refresh { updates, sources })
+    Ok(Refresh { updates, sources, settings: settings.all })
 }
 
 /// Refresh the lockfile next to a manifest in the copy, and return the manifests of the

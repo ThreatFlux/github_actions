@@ -6,8 +6,8 @@ use mockito::Matcher;
 use tempfile::TempDir;
 
 use super::{
-    BRANCH, LOCKFILE, MANIFEST, NEW_CHECKSUM, PROPOSE, base, blob, checkout, pull_request, read,
-    server, text, track, update_command,
+    BRANCH, LOCKFILE, MANIFEST, NEW_CHECKSUM, PROPOSE, SETTINGS, base, blob, checkout,
+    pull_request, read, server, text, track, update_command,
 };
 
 const MEMBER: &str = "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
@@ -201,45 +201,115 @@ fn a_leftover_lockfile_of_a_member_stays() {
     }
 }
 
+struct Proposal {
+    printed: String,
+    succeeded: bool,
+    has_branch: bool,
+    has_lockfile: bool,
+}
+
+/// Open a pull request from a checkout where the base branch has these files.
+fn propose(dir: &TempDir, on_base: &[(&str, &str)]) -> Proposal {
+    let (mut server, mocks) = server();
+    let _base = base(&mut server, on_base);
+    let _manifest = blob(&mut server, r#"leaf = \\"1\.1\.0"#, 1);
+    let lockfile = blob(&mut server, NEW_CHECKSUM, 1);
+    let _pull = pull_request(&mut server, Matcher::Any);
+    let args = [&PROPOSE[..], &["--cargo"]].concat();
+    let output = update_command(dir.path(), &server, None, &args).output().expect("run");
+    Proposal {
+        printed: text(&output),
+        succeeded: output.status.success(),
+        has_branch: mocks[BRANCH].matched(),
+        has_lockfile: lockfile.matched(),
+    }
+}
+
+/// The lockfile fits only the files that `message` does not name.
+fn assert_proposal(case: &str, proposal: &Proposal, message: &str) {
+    let Proposal { printed, .. } = proposal;
+    let is_different = message.contains("differs");
+    assert!(printed.contains(message), "{case}: {printed}");
+    assert_eq!(proposal.succeeded, !is_different, "{case}: {printed}");
+    assert_eq!(proposal.has_branch, !is_different, "{case}: {printed}");
+    assert_eq!(proposal.has_lockfile, message.is_empty(), "{case}: {printed}");
+}
+
 /// The update does not change these files, but the lockfile has to fit them on the base branch.
 #[test]
 fn a_pull_request_needs_the_other_files_that_cargo_read() {
     let workspace = format!("{MANIFEST}[workspace]\nmembers = [\"member*\"]\n");
     let member = format!("{MEMBER}[features]\nnew = []\n");
-    let settings = read(&checkout(), ".cargo/config.toml") + &patch_to("'member'");
+    let settings = SETTINGS.to_owned() + &patch_to("'member'");
     for (case, ignored, member_on_base, settings_on_base, message) in [
         ("same", "", &*member, &*settings, ""),
         ("another member", "", MEMBER, &settings, "'member/Cargo.toml' on the base branch differs"),
         ("other patches", "", &member, "", "'.cargo/config.toml' on the base branch differs"),
         ("new package", "member2", &member, &settings, "'member2/Cargo.toml', which Git does not"),
         ("own patches", ".cargo", &member, &settings, "'.cargo/config.toml', which Git does not"),
+        ("deleted", "", &member, &settings, "'member3/Cargo.toml', which Git tracks"),
     ] {
         let dir = checkout();
         fs::write(dir.path().join("Cargo.toml"), &workspace).expect("workspace");
         fs::write(dir.path().join(".cargo/config.toml"), &settings).expect("settings");
         package(&dir, "member", &member);
-        if case == "new package" {
-            package(&dir, "member2", &MEMBER.replace("member", "member2"));
+        for (name, place) in [("new package", "member2"), ("deleted", "member3")] {
+            if case == name {
+                package(&dir, place, &MEMBER.replace("member", place));
+            }
         }
         track(dir.path(), ignored);
-        let (mut server, mocks) = server();
+        if case == "deleted" {
+            fs::remove_dir_all(dir.path().join("member3")).expect("remove package");
+        }
         let files = [
             ("Cargo.toml", &*workspace),
             ("Cargo.lock", LOCKFILE),
             ("member/Cargo.toml", member_on_base),
             (".cargo/config.toml", settings_on_base),
         ];
-        let _base = base(&mut server, &files);
-        let _manifest = blob(&mut server, r#"leaf = \\"1\.1\.0"#, 1);
-        let lockfile = blob(&mut server, NEW_CHECKSUM, 1);
-        let _pull = pull_request(&mut server, Matcher::Any);
-        let args = [&PROPOSE[..], &["--cargo"]].concat();
-        let output = update_command(dir.path(), &server, None, &args).output().expect("run");
-        let printed = text(&output);
-        let is_different = message.contains("differs");
-        assert_eq!(output.status.success(), !is_different, "{case}: {printed}");
-        assert!(printed.contains(message), "{case}: {printed}");
-        assert_eq!(mocks[BRANCH].matched(), !is_different, "{case}");
-        assert_eq!(lockfile.matched(), message.is_empty(), "{case}");
+        assert_proposal(case, &propose(&dir, &files), message);
+    }
+}
+
+/// The file with the patches is the same, and the one that includes it decides whether Cargo
+/// reads it. Settings without patches can be private.
+#[test]
+fn a_pull_request_needs_the_settings_that_include_patches() {
+    let including = |name: &str| format!("include = [\"{name}\"]\n{SETTINGS}");
+    let differs = "'.cargo/config.toml' on the base branch differs";
+    for (case, ignored, included, on_base, message) in [
+        ("same", "", "patch.toml", Some("patch.toml"), ""),
+        ("another include", "", "patch.toml", Some("other.toml"), differs),
+        ("no more patches", "", "plain.toml", Some("patch.toml"), differs),
+        ("private include", "config.toml", "patch.toml", None, "'.cargo/config.toml', which Git"),
+        ("private patches", "patch.toml", "patch.toml", Some("patch.toml"), "'.cargo/patch.toml'"),
+        ("private settings", "config.toml", "plain.toml", None, ""),
+    ] {
+        let dir = checkout();
+        package(&dir, "member", MEMBER);
+        package(&dir, "other", MEMBER);
+        let files = [
+            ("Cargo.toml", MANIFEST.to_owned() + "[workspace]\n"),
+            (".cargo/config.toml", including(included)),
+            (".cargo/patch.toml", patch_to("'member'")),
+            (".cargo/other.toml", patch_to("'other'")),
+            (".cargo/plain.toml", String::from("[build]\njobs = 2\n")),
+            ("member/Cargo.toml", MEMBER.to_owned()),
+            ("Cargo.lock", LOCKFILE.to_owned()),
+        ];
+        for (file, content) in &files {
+            fs::write(dir.path().join(file), content).expect(file);
+        }
+        track(dir.path(), ignored);
+        let settings_on_base = on_base.map(including);
+        let on_base = files
+            .iter()
+            .filter_map(|(file, content)| match *file {
+                ".cargo/config.toml" => Some((*file, settings_on_base.as_deref()?)),
+                file => Some((file, &**content)),
+            })
+            .collect::<Vec<_>>();
+        assert_proposal(case, &propose(&dir, &on_base), message);
     }
 }

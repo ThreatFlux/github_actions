@@ -39,6 +39,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0000000000000000000000000000000000000000000000000000000000000000"
 "#;
 const NEW_CHECKSUM: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const SETTINGS: &str =
+    "[source.crates-io]\nreplace-with = \"local\"\n[source.local]\ndirectory = \"vendor\"\n";
 const WORKFLOW: &str = "steps:\n  - uses: actions/checkout@v4\n";
 
 /// A checkout whose dependency `leaf` can go from 1.0.0 to 1.1.0. Cargo finds
@@ -51,10 +53,7 @@ fn checkout() -> TempDir {
         ("Cargo.lock", LOCKFILE),
         ("src/lib.rs", "//! Demo.\n"),
         (".github/workflows/ci.yml", WORKFLOW),
-        (
-            ".cargo/config.toml",
-            "[source.crates-io]\nreplace-with = \"local\"\n[source.local]\ndirectory = \"vendor\"\n",
-        ),
+        (".cargo/config.toml", SETTINGS),
         (
             "vendor/leaf/Cargo.toml",
             "[package]\nname = \"leaf\"\nversion = \"1.1.0\"\nedition = \"2024\"\n",
@@ -124,10 +123,13 @@ fn blob(server: &mut ServerGuard, content: &str, uploads: usize) -> Mock {
 }
 
 /// The files on the base branch of the repository, at most one directory deep.
+/// Unless `files` has others, the settings of [`checkout`] are there too.
 fn base(server: &mut ServerGuard, files: &[(&str, &str)]) -> Vec<Mock> {
     let mut trees = BTreeMap::from([(String::from("basetree"), BTreeSet::new())]);
     let mut mocks = Vec::new();
-    for (path, content) in files {
+    let settings = (".cargo/config.toml", SETTINGS);
+    let has_others = files.iter().any(|(path, _)| *path == settings.0);
+    for (path, content) in files.iter().chain((!has_others).then_some(&settings)) {
         let sha = format!("on-base-{}", path.replace('/', "-"));
         mocks.push(
             server
