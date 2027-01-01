@@ -167,25 +167,28 @@ fn is_deciding(document: &DocumentMut) -> bool {
         || registries.any(|(_, registry)| registry.get("index").is_some())
 }
 
-/// Whether the paths in a configuration lead to the same places if Cargo finds it by another
-/// name. They start from where that is, and not from where a link leads.
+/// Whether Cargo gets the same paths from a configuration if it finds that by another name. They
+/// start from there, and not from where a link leads. The same place by another path is not
+/// enough, because Cargo looks for a workspace above the path of a package. Included files only
+/// have to be the same.
 pub fn is_same_from(file: &Path, other_name: &Path) -> bool {
     configured_packages(None, vec![(file.to_path_buf(), other_name.to_path_buf())]).is_ok()
 }
 
 /// Whether a path in a copy of the checkout leads to the same place as the one in the checkout,
 /// where `roots` has both directories. Nothing is the same as nothing.
-fn leads_to_the_same(roots: Option<(&Path, &Path)>, paths: [&Path; 2]) -> bool {
+fn leads_to_the_same((root, copy): (&Path, &Path), paths: [&Path; 2]) -> bool {
     let [named, copied] = paths.map(|path| path.canonicalize().ok());
-    let inside = |(root, copy): (&Path, &Path)| {
+    let inside = || {
         let copied = copied.as_ref()?.strip_prefix(copy.canonicalize().ok()?).ok()?;
         Some(copied == named.as_ref()?.strip_prefix(root).ok()?)
     };
-    named == copied || roots.and_then(inside) == Some(true)
+    named == copied || inside() == Some(true)
 }
 
 /// The overrides and the patches of configurations, and of the files that they include. Each
 /// comes with the path that Cargo reads from the copy, where `roots` has the checkout and that.
+/// Without them, the paths are two names of the same configurations.
 /// Stop if the copy does not have a file or directory which the original names, or leads to
 /// another one: Cargo says nothing if an optional include or the path of an override is missing,
 /// and could then use another source than in the checkout.
@@ -211,8 +214,13 @@ fn configured_packages(roots: Option<(&Path, &Path)>, files: Vec<Paths>) -> Resu
                 let [named, copied] = [&file, &copied].map(|file| {
                     join(file.ancestors().nth(levels).unwrap_or(file), Path::new(&name))
                 });
+                let is_same = match roots {
+                    Some(roots) => leads_to_the_same(roots, [&named, &copied]),
+                    None if levels == 1 => named.canonicalize().ok() == copied.canonicalize().ok(),
+                    None => named == copied,
+                };
                 ensure!(
-                    leads_to_the_same(roots, [&named, &copied]),
+                    is_same,
                     "the Cargo configuration '{}' names '{name}', which a copy of the checkout does not have",
                     file.display()
                 );
