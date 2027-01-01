@@ -17,11 +17,54 @@ fn package(dir: &TempDir, place: &str, manifest: &str) {
     fs::write(directory.join("Cargo.toml"), manifest).expect("manifest");
 }
 
-/// Update in `app/`, which depends on a package next to it. That one is either `app/member`,
-/// or depends on it, so only the copy of `app` has the new version of its manifest.
+/// A project in `app/` with the package `app/member`, where `leaf` can go to 1.1.0. Both
+/// versions of `leaf` are there, so an old manifest resolves as well.
+fn checkout_with_member() -> TempDir {
+    let dir = checkout();
+    let app = dir.path().join("app");
+    fs::create_dir(&app).expect("directory");
+    for name in ["Cargo.lock", ".cargo", "vendor"] {
+        fs::rename(dir.path().join(name), app.join(name)).expect(name);
+    }
+    fs::remove_file(dir.path().join("Cargo.toml")).expect("remove manifest");
+    let old = "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2024\"\n";
+    package(&dir, "app/vendor/leaf-1.0.0", old);
+    let checksum = read(&dir, "app/vendor/leaf/.cargo-checksum.json").replace('1', "0");
+    fs::write(app.join("vendor/leaf-1.0.0/.cargo-checksum.json"), checksum).expect("checksum");
+    package(&dir, "app/member", &format!("{MEMBER}[dependencies]\nleaf = \"=1.0.0\"\n"));
+    dir
+}
+
+/// Let `app` use its member in one of several ways.
+fn depend_on_member(dir: &TempDir, case: &str) {
+    let member = dir.path().join("app/member").canonicalize().expect("canonical path");
+    let member = toml_path(&member);
+    let (mut dependency, mut more) = (String::from("{ path = \"member\" }"), String::new());
+    match case {
+        "absolute" => dependency = format!("{{ path = {member} }}"),
+        "patch" => {
+            dependency = String::from("\"0.1.0\"");
+            more = format!("[patch.crates-io]\nmember = {{ path = {member} }}\n");
+        }
+        "override" => {
+            let settings = format!("paths = [{member}]\n{}", read(dir, "app/.cargo/config.toml"));
+            fs::write(dir.path().join("app/.cargo/config.toml"), settings).expect("configuration");
+        }
+        "outside" => {
+            dependency = String::from("{ path = \"../outside\", package = \"outside\" }");
+            let back = "[dependencies]\nmember = { path = \"../app/member\" }\n";
+            package(dir, "outside", &(MEMBER.replace("member", "outside") + back));
+        }
+        _ => {}
+    }
+    let manifest = MANIFEST.replace("leaf = \"1.0.0\"", &format!("member = {dependency}"));
+    package(dir, "app", &format!("{manifest}{more}[workspace]\n"));
+}
+
+/// Only the copy of the checkout has the new manifest of the member, and these paths do not
+/// lead there.
 #[test]
 fn a_path_back_to_the_checkout_stops_the_update() {
-    let leaf = "[dependencies]\nleaf = \"=1.0.0\"\n";
     for (case, is_found) in [
         ("relative", true),
         ("absolute", false),
@@ -29,50 +72,10 @@ fn a_path_back_to_the_checkout_stops_the_update() {
         ("override", false),
         ("outside", false),
     ] {
-        let dir = checkout();
+        let dir = checkout_with_member();
+        depend_on_member(&dir, case);
         let app = dir.path().join("app");
-        fs::create_dir(&app).expect("directory");
-        for name in ["Cargo.lock", ".cargo", "vendor"] {
-            fs::rename(dir.path().join(name), app.join(name)).expect(name);
-        }
-        fs::remove_file(dir.path().join("Cargo.toml")).expect("remove manifest");
-        // Both versions are there, so the wrong manifest resolves as well
-        let old = "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2024\"\n";
-        package(&dir, "app/vendor/leaf-1.0.0", old);
-        let checksum = read(&dir, "app/vendor/leaf/.cargo-checksum.json").replace('1', "0");
-        fs::write(app.join("vendor/leaf-1.0.0/.cargo-checksum.json"), checksum).expect("checksum");
-        package(&dir, "app/member", &format!("{MEMBER}{leaf}"));
-        let member = app.join("member").canonicalize().expect("canonical path");
-        let member = toml_path(&member);
-        let (dependency, more) = match case {
-            "relative" => (String::from("{ path = \"member\" }"), String::new()),
-            "absolute" => (format!("{{ path = {member} }}"), String::new()),
-            "patch" => (
-                String::from("\"0.1.0\""),
-                format!("[patch.crates-io]\nmember = {{ path = {member} }}\n"),
-            ),
-            "override" => {
-                let settings = read(&dir, "app/.cargo/config.toml");
-                fs::write(
-                    app.join(".cargo/config.toml"),
-                    format!("paths = [{member}]\n{settings}"),
-                )
-                .expect("configuration");
-                (String::from("{ path = \"member\" }"), String::new())
-            }
-            _ => {
-                let manifest = MEMBER.replace("member", "outside");
-                let back = "[dependencies]\nmember = { path = \"../app/member\" }\n";
-                package(&dir, "outside", &format!("{manifest}{back}"));
-                (String::from("{ path = \"../outside\", package = \"outside\" }"), String::new())
-            }
-        };
-        let manifest = MANIFEST.replace("leaf = \"1.0.0\"", &format!("member = {dependency}"));
-        let manifest = format!("{manifest}{more}[workspace]\n");
-        package(&dir, "app", &manifest);
         track(&app, "");
-        let lockfile = read(&dir, "app/Cargo.lock");
-
         let (mut server, _mocks) = server();
         let body = r#"{"crate":{"id":"member","name":"member","max_version":"0.1.0","max_stable_version":"0.1.0","newest_version":"0.1.0"}}"#;
         let _member = server.mock("GET", "/crates/member").with_body(body).create();
@@ -81,20 +84,15 @@ fn a_path_back_to_the_checkout_stops_the_update() {
             (output.status.success(), text(&output))
         };
         let (_, printed) = run(&["--cargo", "--create-pr", "--dry-run"]);
-        assert_eq!(
-            printed.contains("would not update `Cargo.lock`"),
-            !is_found,
-            "{case}: {printed}"
-        );
+        let is_stale = printed.contains("would not update `Cargo.lock`");
+        assert_eq!(is_stale, !is_found, "{case}: {printed}");
         let (succeeded, printed) = run(&["--cargo"]);
         assert_eq!(succeeded, is_found, "{case}: {printed}");
-        if is_found {
-            assert!(read(&dir, "app/Cargo.lock").contains(NEW_CHECKSUM), "{case}");
-            continue;
-        }
-        assert!(printed.contains("and not to its copy"), "{case}: {printed}");
-        assert!(read(&dir, "app/member/Cargo.toml").contains("=1.0.0"), "{case}");
-        assert_eq!(read(&dir, "app/Cargo.lock"), lockfile, "{case}");
+        assert_eq!(printed.contains("and not to its copy"), !is_found, "{case}: {printed}");
+        let version = if is_found { "=1.1.0" } else { "=1.0.0" };
+        assert!(read(&dir, "app/member/Cargo.toml").contains(version), "{case}");
+        assert_eq!(read(&dir, "app/Cargo.lock").contains(NEW_CHECKSUM), is_found, "{case}");
+        assert!(is_found || read(&dir, "app/Cargo.lock") == LOCKFILE, "{case}");
     }
 }
 
