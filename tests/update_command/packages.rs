@@ -212,7 +212,7 @@ struct Proposal {
 fn propose(dir: &TempDir, on_base: &[(&str, &str)]) -> Proposal {
     let (mut server, mocks) = server();
     let _base = base(&mut server, on_base);
-    let _manifest = blob(&mut server, r#"leaf = \\"1\.1\.0"#, 1);
+    let _manifest = blob(&mut server, r"leaf = ..1\.1\.0", 1);
     let lockfile = blob(&mut server, NEW_CHECKSUM, 1);
     let _pull = pull_request(&mut server, Matcher::Any);
     let args = [&PROPOSE[..], &["--cargo"]].concat();
