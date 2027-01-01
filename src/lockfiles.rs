@@ -240,29 +240,35 @@ fn refresh_copy(copy: &Path, repo_root: &Path, manifests: &[PathBuf]) -> Result<
 }
 
 /// Copy what `cargo update` reads. It looks only at the names of Rust files, to
-/// find the targets of each package, so those are created empty.
+/// find the targets of each package, so those are created empty. A linked file is
+/// copied like any other, because Cargo reads paths in it from where the link is.
 fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
+    let mut links = Vec::new();
     for entry in WalkDir::new(repo_root).into_iter().filter_entry(should_scan_entry) {
         let entry = entry.context("failed to list the repository")?;
         let path = entry.path();
-        let in_cargo_directory =
-            path.parent().and_then(Path::file_name).is_some_and(|name| name == ".cargo");
-        let has_contents = match entry.file_name().to_str() {
-            Some(
-                "Cargo.toml"
-                | "Cargo.lock"
-                | ".cargo-checksum.json"
-                | "rust-toolchain"
-                | "rust-toolchain.toml",
-            ) => true,
-            Some("config" | "config.toml") => in_cargo_directory,
-            _ => false,
-        };
+        if entry.file_type().is_symlink() && path.is_dir() {
+            links.push(path.to_path_buf());
+        }
+        let inside = path.strip_prefix(repo_root)?;
+        // The Cargo configuration can include other files of its directory
+        let is_configuration = inside.components().any(|part| part.as_os_str() == ".cargo");
+        let has_contents = is_configuration
+            || matches!(
+                entry.file_name().to_str(),
+                Some(
+                    "Cargo.toml"
+                        | "Cargo.lock"
+                        | ".cargo-checksum.json"
+                        | "rust-toolchain"
+                        | "rust-toolchain.toml"
+                )
+            );
         let is_rust = path.extension().is_some_and(|extension| extension == "rs");
-        if !entry.file_type().is_file() || !(has_contents || is_rust) {
+        if !path.is_file() || !(has_contents || is_rust) {
             continue;
         }
-        let target = copy.join(path.strip_prefix(repo_root)?);
+        let target = copy.join(inside);
         fs::create_dir_all(target.parent().unwrap_or(copy))
             .and_then(|()| {
                 if has_contents {
@@ -273,7 +279,24 @@ fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
             })
             .with_context(|| format!("failed to copy '{}'", path.display()))?;
     }
-    Ok(())
+    links.iter().try_for_each(|link| copy_directory_link(repo_root, copy, link))
+}
+
+/// Link to the same directory, or to its copy if it has one. Without the link, Cargo
+/// could miss a package or use other settings than in the checkout.
+fn copy_directory_link(repo_root: &Path, copy: &Path, link: &Path) -> Result<()> {
+    let new_link = copy.join(link.strip_prefix(repo_root)?);
+    fs::create_dir_all(new_link.parent().unwrap_or(copy))
+        .and_then(|()| {
+            let directory = link.canonicalize()?;
+            let copied = directory.strip_prefix(repo_root).map(|inside| copy.join(inside));
+            let target = copied.ok().filter(|copied| copied.is_dir()).unwrap_or(directory);
+            #[cfg(unix)]
+            return std::os::unix::fs::symlink(target, new_link);
+            #[cfg(windows)]
+            return std::os::windows::fs::symlink_dir(target, new_link);
+        })
+        .with_context(|| format!("failed to copy the directory link '{}'", link.display()))
 }
 
 /// A private scratch directory for resolver inputs, including Cargo configuration.

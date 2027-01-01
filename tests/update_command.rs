@@ -66,10 +66,10 @@ fn checkout() -> TempDir {
 }
 
 /// Let Git track the files of a checkout, without the `ignored` one.
-fn track(dir: &TempDir, ignored: &str) {
-    fs::write(dir.path().join(".gitignore"), ignored).expect("gitignore");
+fn track(dir: &Path, ignored: &str) {
+    fs::write(dir.join(".gitignore"), ignored).expect("gitignore");
     for args in [&["init", "--quiet"][..], &["add", "."]] {
-        let git = Command::new("git").args(args).current_dir(dir.path()).status().expect("git");
+        let git = Command::new("git").args(args).current_dir(dir).status().expect("git");
         assert!(git.success());
     }
 }
@@ -256,7 +256,7 @@ fn applying_with_cargo_updates_every_file() {
 #[test]
 fn a_pull_request_contains_the_refreshed_lockfile() {
     let dir = checkout();
-    track(&dir, "");
+    track(dir.path(), "");
     let (mut server, _mocks) = server();
     let _base = base(&mut server, &[("Cargo.toml", MANIFEST), ("Cargo.lock", LOCKFILE)]);
     let manifest = blob(&mut server, r#"leaf = \\"1\.1\.0"#, 1);
@@ -287,7 +287,7 @@ fn path_with_git() -> TempDir {
 #[test]
 fn a_pull_request_without_cargo_names_the_stale_lockfile() {
     let (dir, path) = (checkout(), path_with_git());
-    track(&dir, "");
+    track(dir.path(), "");
     let (mut server, _mocks) = server();
     let _base = base(&mut server, &[("Cargo.toml", MANIFEST), ("Cargo.lock", LOCKFILE)]);
     let manifest = blob(&mut server, r#"leaf = \\"1\.1\.0"#, 1);
@@ -311,7 +311,7 @@ fn a_stale_manifest_alone_publishes_nothing() {
         for on_base in [format!("{MANIFEST}\n"), MANIFEST.to_owned()] {
             let dir = checkout();
             fs::write(dir.path().join("Cargo.lock"), lockfile).expect("lockfile");
-            track(&dir, "");
+            track(dir.path(), "");
             let (mut server, mocks) = server();
             let _base = base(&mut server, &[("Cargo.toml", &on_base), ("Cargo.lock", lockfile)]);
             let is_same = on_base == MANIFEST;
@@ -330,7 +330,7 @@ fn a_stale_manifest_alone_publishes_nothing() {
 #[test]
 fn a_pull_request_leaves_an_ignored_lockfile_out() {
     let dir = checkout();
-    track(&dir, "Cargo.lock\n");
+    track(dir.path(), "Cargo.lock\n");
     let (mut server, _mocks) = server();
     let _base = base(&mut server, &[("Cargo.toml", MANIFEST)]);
     let manifest = blob(&mut server, r#"leaf = \\"1\.1\.0"#, 1);
@@ -378,7 +378,7 @@ fn a_stale_checkout_publishes_nothing() {
     ] {
         let dir = checkout();
         fs::write(dir.path().join("Cargo.lock"), checked_out).expect("lockfile");
-        track(&dir, "");
+        track(dir.path(), "");
         let (mut server, mocks) = server();
         let _base = base(&mut server, &on_base);
         let output = update(dir.path(), &server, None, &[&PROPOSE[..], &["--cargo"]].concat());
@@ -462,7 +462,11 @@ fn checkout_below_settings() -> TempDir {
 
 /// Apply cargo updates in `app/`. Returns whether it succeeded, and what it printed.
 fn update_app(dir: &TempDir, server: &ServerGuard) -> (bool, String) {
-    let output = update_command(&dir.path().join("app"), server, None, &["--cargo"])
+    update_app_with(dir, server, &["--cargo"])
+}
+
+fn update_app_with(dir: &TempDir, server: &ServerGuard, args: &[&str]) -> (bool, String) {
+    let output = update_command(&dir.path().join("app"), server, None, args)
         .env("CARGO_HOME", dir.path().join("home"))
         .output()
         .expect("run the command");
@@ -503,4 +507,104 @@ fn a_checkout_can_be_excluded_from_a_workspace_above() {
     let (succeeded, printed) = update_app(&dir, &server);
     assert!(succeeded, "{printed}");
     assert!(read(&dir, "app/Cargo.lock").contains(NEW_CHECKSUM));
+}
+
+/// The configuration is a link in `app/.cargo`, or that directory is one.
+#[cfg(unix)]
+#[test]
+fn linked_settings_of_the_checkout_apply() {
+    use std::os::unix::fs::symlink;
+
+    for is_directory in [false, true] {
+        let dir = checkout_below_settings();
+        let (shared, link) = (dir.path().join("shared"), dir.path().join("app/.cargo"));
+        fs::rename(dir.path().join(".cargo"), &shared).expect("move configuration");
+        let settings = read(&dir, "shared/config.toml");
+        let vendor = dir.path().join("vendor").display().to_string();
+        fs::write(shared.join("config.toml"), settings.replace("vendor", &vendor)).expect("path");
+        let link = if is_directory {
+            symlink(&shared, &link).expect("link");
+            link
+        } else {
+            fs::create_dir(&link).expect("directory");
+            symlink(shared.join("config.toml"), link.join("config.toml")).expect("link");
+            link.join("config.toml")
+        };
+
+        let (server, _mocks) = server();
+        let (succeeded, printed) = update_app(&dir, &server);
+        assert!(!succeeded, "{printed}");
+        assert!(printed.contains("no matching package named `leaf` found"), "{printed}");
+        assert_eq!(read(&dir, "app/Cargo.toml"), MANIFEST);
+        assert_eq!(read(&dir, "app/Cargo.lock"), LOCKFILE);
+
+        fs::remove_file(link).expect("remove link");
+        let (succeeded, printed) = update_app(&dir, &server);
+        assert!(succeeded, "{printed}");
+        assert!(read(&dir, "app/Cargo.lock").contains(NEW_CHECKSUM));
+    }
+}
+
+#[test]
+fn included_settings_of_the_checkout_apply() {
+    let dir = checkout_below_settings();
+    let app = dir.path().join("app/.cargo");
+    fs::rename(dir.path().join(".cargo"), &app).expect("move configuration");
+    let source = read(&dir, "app/.cargo/config.toml").replace("vendor", "../vendor");
+    fs::write(app.join("source.toml"), source).expect("source");
+    fs::write(app.join("config.toml"), "include = [\"source.toml\"]\n").expect("configuration");
+    let (server, _mocks) = server();
+    let (succeeded, printed) = update_app(&dir, &server);
+    assert!(!succeeded, "{printed}");
+    assert!(printed.contains("no matching package named `leaf` found"), "{printed}");
+    assert_eq!(read(&dir, "app/Cargo.lock"), LOCKFILE);
+}
+
+/// A workspace whose member is a link to a directory, inside the checkout or outside.
+#[cfg(unix)]
+#[test]
+fn a_linked_package_is_found() {
+    for target in ["../packages/member", "../../member"] {
+        let dir = checkout_below_settings();
+        fs::remove_file(dir.path().join(".cargo/config.toml")).expect("remove configuration");
+        let app = dir.path().join("app");
+        let member = app.join("members").join(target);
+        fs::create_dir_all(app.join("members")).expect("directory");
+        fs::create_dir_all(app.join("packages")).expect("directory");
+        fs::create_dir_all(member.join("src")).expect("directory");
+        fs::write(member.join("src/lib.rs"), "").expect("library");
+        let manifest = "[package]\nname = \"member\"\nversion = \"0.1.0\"\n";
+        fs::write(member.join("Cargo.toml"), manifest).expect("manifest");
+        std::os::unix::fs::symlink(target, app.join("members/linked")).expect("link");
+        let workspace = format!("{MANIFEST}\n[workspace]\nmembers = [\"members/linked\"]\n");
+        fs::write(app.join("Cargo.toml"), workspace).expect("workspace");
+
+        let (server, _mocks) = server();
+        let (succeeded, printed) = update_app(&dir, &server);
+        assert!(succeeded, "{target}: {printed}");
+        let lockfile = read(&dir, "app/Cargo.lock");
+        assert!(lockfile.contains(NEW_CHECKSUM) && lockfile.contains("\"member\""), "{lockfile}");
+    }
+}
+
+#[test]
+fn a_pull_request_with_a_missing_version_names_the_reason() {
+    let dir = checkout_below_settings();
+    track(&dir.path().join("app"), "");
+    let (mut server, _mocks) = server();
+    let _base = base(&mut server, &[("Cargo.toml", MANIFEST), ("Cargo.lock", LOCKFILE)]);
+    let manifest = blob(&mut server, r#"leaf = \\"1\.1\.0"#, 1);
+    let lockfile = blob(&mut server, "name = .{1,2}leaf", 0);
+    let note = Matcher::Regex(String::from("does not update `Cargo.lock`"));
+    let pull = pull_request(&mut server, note);
+    let (succeeded, printed) =
+        update_app_with(&dir, &server, &[&PROPOSE[..], &["--cargo"]].concat());
+    // Applying the same update is an error, see above
+    assert!(succeeded, "{printed}");
+    assert!(printed.contains("::warning::This pull request does not update"), "{printed}");
+    assert!(printed.contains("no matching package named `leaf` found"), "{printed}");
+    manifest.assert();
+    lockfile.assert();
+    pull.assert();
+    assert_eq!(read(&dir, "app/Cargo.toml"), MANIFEST);
 }
