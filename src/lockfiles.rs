@@ -409,12 +409,22 @@ fn refresh_workspace(
     outdated: &BTreeSet<PathBuf>,
     named: &[Paths],
 ) -> Result<(bool, Vec<PathBuf>)> {
-    let workspace = Workspace::of(manifest)?;
+    let (workspace, in_original) = (Workspace::of(manifest)?, Workspace::of(original)?);
     let (real_copy, root) = (copy.canonicalize()?, workspace.root.canonicalize()?);
+    // A workspace above the checkout can have it as a member, and then Cargo reads the lockfile
+    // there. A copy of a member elsewhere is a package of its own.
+    let real_root = in_original.root.canonicalize()?;
+    for (root, place) in [(&root, &*real_copy), (&real_root, repo_root)] {
+        ensure!(
+            root.starts_with(place),
+            "the workspace in '{}' is outside of the checkout",
+            root.display()
+        );
+    }
     ensure!(
-        root.starts_with(&real_copy),
-        "the workspace in '{}' is outside of the checkout",
-        root.display()
+        root.strip_prefix(&real_copy)? == real_root.strip_prefix(repo_root)?,
+        "a copy of the checkout would use another workspace than the one in '{}'",
+        real_root.display()
     );
     let roots = [copy, &real_copy].map(|path| path.display().to_string());
     let in_checkout = |file: PathBuf| {
@@ -431,7 +441,7 @@ fn refresh_workspace(
     if real_copy.parent() != repo_root.parent() {
         // Relative paths can lead to another package with the same name from there
         let named = named.iter().map(|(named, _)| named.clone()).collect();
-        let known = Workspace::of(original)?.manifests(&BTreeSet::new(), named)?;
+        let known = in_original.manifests(&BTreeSet::new(), named)?;
         let [used, known] = [&used, &known].map(|files| {
             files.iter().filter_map(|file| file.canonicalize().ok()).collect::<BTreeSet<_>>()
         });

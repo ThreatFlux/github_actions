@@ -318,7 +318,10 @@ fn applying_with_cargo_updates_every_file() {
     let output = update(dir.path(), &server, None, &["--all", "--dry-run"]);
     let printed = text(&output);
     assert!(printed.contains("Would apply 2 dependency updates across 2 files."), "{printed}");
-    assert!(printed.contains("also refreshes `Cargo.lock`"), "{printed}");
+    assert!(
+        printed.contains("also refreshes each of these that Cargo uses: `Cargo.lock`"),
+        "{printed}"
+    );
     assert_eq!(read(&dir, "Cargo.toml"), MANIFEST);
     let output = update(dir.path(), &server, None, &["--all"]);
     let printed = text(&output);

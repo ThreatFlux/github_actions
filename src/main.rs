@@ -516,7 +516,7 @@ fn apply_updates(plan: &PlannedUpdates, repo_root: &Path, dry_run: bool) -> Resu
         let lockfiles = find_lockfiles(repo_root)?;
         if !lockfiles.is_empty() {
             println!(
-                "Not counted or checked: applying them also refreshes {} with cargo.",
+                "Not counted or checked: applying them also refreshes each of these that Cargo uses: {}.",
                 names_of(&lockfiles)
             );
         }

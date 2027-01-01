@@ -182,6 +182,35 @@ pub fn toml_path(path: &Path) -> String {
     format!("'{}'", path.strip_prefix(r"\\?\").unwrap_or(&path))
 }
 
+/// The checkout is a member of a workspace above it, which has the lockfile that Cargo reads. A
+/// copy elsewhere would be a package of its own, and refresh the one that is left in the checkout.
+#[test]
+fn a_leftover_lockfile_below_the_workspace_stays() {
+    for is_member in [true, false] {
+        let dir = checkout_with_member();
+        let list = if is_member { "members" } else { "exclude" };
+        let workspace = format!("[workspace]\n{list} = [\"app\"]\nresolver = \"3\"\n");
+        fs::write(dir.path().join("Cargo.toml"), workspace).expect("workspace");
+        let app = dir.path().join("app");
+        package(&dir, "app", MANIFEST);
+        fs::write(dir.path().join("Cargo.lock"), LOCKFILE).expect("lockfile");
+        track(&app, "");
+        let (server, _mocks) = server();
+        for args in [&["--cargo", "--create-pr", "--dry-run"][..], &["--cargo"]] {
+            assert_eq!(read(&dir, "app/Cargo.lock"), LOCKFILE);
+            let mut command = update_command(&app, &server, None, args);
+            let output = command.env("CARGO_HOME", dir.path().join("home")).output().expect("run");
+            let printed = text(&output);
+            assert_eq!(output.status.success(), !is_member || args.len() > 1, "{printed}");
+            let message = "outside of the checkout";
+            assert_eq!(printed.contains(message), is_member, "{printed}");
+        }
+        assert_eq!(read(&dir, "app/Cargo.toml") != MANIFEST, !is_member);
+        assert_eq!(read(&dir, "app/Cargo.lock").contains(NEW_CHECKSUM), !is_member);
+        assert_eq!(read(&dir, "Cargo.lock"), LOCKFILE);
+    }
+}
+
 /// Cargo reads only the lockfile next to the manifest of the workspace.
 #[test]
 fn a_leftover_lockfile_of_a_member_stays() {
@@ -195,8 +224,17 @@ fn a_leftover_lockfile_of_a_member_stays() {
             fs::remove_file(dir.path().join("Cargo.lock")).expect("remove lockfile");
         }
         let (server, _mocks) = server();
-        let output = update_command(dir.path(), &server, None, &["--cargo"]).output().expect("run");
-        assert!(output.status.success(), "{}", text(&output));
+        let run = |args: &[&str]| {
+            let output = update_command(dir.path(), &server, None, args).output().expect("run");
+            assert!(output.status.success(), "{}", text(&output));
+            text(&output)
+        };
+        let names =
+            if has_lockfile { "`Cargo.lock`, `member/Cargo.lock`" } else { "`member/Cargo.lock`" };
+        let preview = run(&["--cargo", "--dry-run"]);
+        let message = format!("refreshes each of these that Cargo uses: {names}");
+        assert!(preview.contains(&message), "{preview}");
+        run(&["--cargo"]);
         assert_eq!(read(&dir, "member/Cargo.lock"), LOCKFILE);
         assert!(read(&dir, "Cargo.toml").contains("1.1.0"));
         assert_eq!(dir.path().join("Cargo.lock").exists(), has_lockfile);
