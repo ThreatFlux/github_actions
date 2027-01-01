@@ -112,6 +112,7 @@ fn server() -> (ServerGuard, Vec<Mock>) {
         ("PATCH", "/repos/acme/demo/git/refs/heads/updates", r#"{"object":{"sha":"commit"}}"#),
         ("POST", "/repos/acme/demo/issues/7/labels", "{}"),
         ("GET", "/crates/mid", r#"{"crate":{"id":"mid","name":"mid","max_version":"1.0.0","max_stable_version":"1.0.0","newest_version":"1.0.0"}}"#),
+        ("GET", "/crates/lints", r#"{"crate":{"id":"lints","name":"lints","max_version":"1.0.0","max_stable_version":"1.0.0","newest_version":"1.0.0"}}"#),
     ]
     .map(|(method, path, body)| server.mock(method, path).with_body(body).create());
     (server, mocks.into())

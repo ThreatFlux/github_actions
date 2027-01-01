@@ -30,6 +30,7 @@ pub struct Settings {
     /// Every place where it looks for one, also if there is none.
     pub all: BTreeSet<PathBuf>,
     /// Those with patches or overrides, those that include them, and those that hide another.
+    /// Also the manifests of workspaces that a package in a package source inherits from.
     pub deciding: BTreeSet<PathBuf>,
     /// The manifests in the package sources that Cargo reads from the copy, and those of the
     /// workspaces that they can inherit from.
@@ -39,6 +40,19 @@ pub struct Settings {
 }
 
 impl Settings {
+    fn add_sources(&mut self, sources: Vec<Paths>) {
+        for (named, copied) in sources {
+            let (manifests, workspaces) = packaged_manifests(&copied);
+            self.packaged.extend(manifests.into_iter().chain(workspaces));
+            // The packages are compared on their own. Cargo read the workspaces that are there
+            for place in packaged_manifests(&named).1 {
+                let files = if place.is_file() { &mut self.deciding } else { &mut self.all };
+                files.insert(place);
+            }
+            self.sources.insert(named);
+        }
+    }
+
     /// Stop if a package source has one of the `outdated` manifests, which are those in the
     /// checkout that have an updated copy. An absolute path leads there, and so does a home
     /// directory in the checkout.
@@ -118,12 +132,7 @@ pub fn check_configurations(
     }
     files.all.extend(places);
     files.deciding.extend(selected);
-    for (named, copied) in sources {
-        let (manifests, workspaces) = packaged_manifests(&copied);
-        files.packaged.extend(manifests.into_iter().chain(workspaces));
-        files.all.extend(packaged_manifests(&named).1);
-        files.sources.insert(named);
-    }
+    files.add_sources(sources);
     Ok((packages, files))
 }
 
@@ -138,7 +147,9 @@ fn packaged_manifests(source: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let manifest = package.join("Cargo.toml");
         let Ok(text) = fs::read_to_string(&manifest) else { continue };
         let document = text.parse::<DocumentMut>().unwrap_or_default();
-        if inherits(document.as_table()) {
+        // The lints do not matter for a lockfile
+        let tables = document.iter().filter(|(name, _)| *name != "lints");
+        if tables.filter_map(|(_, item)| item.as_table_like()).any(inherits) {
             places.extend(workspace_places(&package, &document));
         }
         manifests.push(manifest);
@@ -168,10 +179,9 @@ fn workspace_places(package: &Path, document: &DocumentMut) -> Vec<PathBuf> {
     places
 }
 
-/// Whether a manifest takes a dependency, its version or something else from a workspace. The
-/// lints do not matter for a lockfile.
+/// Whether something in a table of a manifest comes from a workspace.
 fn inherits(table: &dyn TableLike) -> bool {
-    table.iter().filter(|(name, _)| *name != "lints").any(|(name, item)| {
+    table.iter().any(|(name, item)| {
         name == "workspace" && item.as_bool() == Some(true)
             || item.as_table_like().is_some_and(inherits)
     })

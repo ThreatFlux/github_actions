@@ -137,12 +137,12 @@ fn checkout_with_new_dependency(dependency: &str) -> TempDir {
 }
 
 /// Open a pull request from a checkout with another home directory of Cargo, where the base
-/// branch is the same except for one file.
-fn propose_with_change(dir: &TempDir, home: &str, change: (&str, &str)) -> Proposal {
+/// branch is the same except for one file, and Git ignores some.
+fn propose_with_change(dir: &TempDir, home: &str, change: (&str, &str), ignored: &str) -> Proposal {
     if home != ".cargo" {
         fs::rename(dir.path().join(".cargo"), dir.path().join(home)).expect("settings");
     }
-    track(dir.path(), "");
+    track(dir.path(), ignored);
     let settings = format!("{home}/config.toml");
     let mut files = packaged_files(dir);
     files.push((String::from(".cargo/config.toml"), ABSENT.to_owned()));
@@ -188,13 +188,63 @@ fn a_pull_request_needs_the_same_package_source() {
         let case = format!("{home}, {file}, {dependency}");
         let dir = checkout_with_new_dependency(dependency);
         let Proposal { printed, succeeded, has_branch, has_lockfile } =
-            propose_with_change(&dir, home, (file, on_base));
+            propose_with_change(&dir, home, (file, on_base), "");
         assert_eq!(
             [succeeded, has_branch, has_lockfile],
             [message.is_none(); 3],
             "{case}: {printed}"
         );
         assert!(message.is_none_or(|message| printed.contains(message)), "{case}: {printed}");
+    }
+}
+
+/// Each case has another reason why the base branch has another workspace for a package.
+#[test]
+fn a_pull_request_needs_the_inherited_workspace() {
+    let dependency = "[dependencies]\nlints.workspace = true\n";
+    let version = PACKAGED.replace("version = \"1.1.0\"", "version.workspace = true");
+    let pinned = |version: &str| {
+        format!(
+            "[workspace]\nmembers = [\"leaf\"]\n[workspace.dependencies]\nlints = \"={version}\"\n[workspace.lints.rust]\nunused = \"allow\"\n"
+        )
+    };
+    let versioned = "[workspace]\nmembers = [\"leaf\"]\n[workspace.package]\nversion = \"1.1.0\"\n";
+    for (leaf, workspace, ignored, on_base, message) in [
+        (&format!("{PACKAGED}{dependency}"), &*pinned("1.0.0"), "", &*pinned("1.0.0"), ""),
+        (
+            &format!("{PACKAGED}{dependency}"),
+            &pinned("1.0.0"),
+            "",
+            &pinned("1.0.1"),
+            "on the base branch differs",
+        ),
+        (
+            &format!("{PACKAGED}[lints]\nworkspace = true\n"),
+            &pinned("1.0.0"),
+            "",
+            &pinned("1.0.1"),
+            "",
+        ),
+        (
+            &version,
+            versioned,
+            "vendor/Cargo.toml",
+            ABSENT,
+            "'vendor/Cargo.toml', which Git does not track",
+        ),
+    ] {
+        let dir = checkout();
+        package(&dir, "vendor/leaf", leaf);
+        package(&dir, "vendor/lints", "[package]\nname = \"lints\"\nversion = \"1.0.0\"\n");
+        let checksum = packaged_checksum(&"2".repeat(64));
+        fs::write(dir.path().join("vendor/lints/.cargo-checksum.json"), checksum)
+            .expect("checksum");
+        fs::write(dir.path().join("vendor/Cargo.toml"), workspace).expect("workspace");
+        let Proposal { printed, has_branch, has_lockfile, .. } =
+            propose_with_change(&dir, "cargo-home", ("vendor/Cargo.toml", on_base), ignored);
+        assert!(printed.contains(message), "{leaf}: {printed}");
+        assert_eq!(has_lockfile, message.is_empty(), "{leaf}: {printed}");
+        assert_eq!(has_branch, !message.contains("differs"), "{leaf}: {printed}");
     }
 }
 
@@ -216,7 +266,7 @@ fn a_pull_request_needs_the_same_inherited_version() {
         fs::write(dir.path().join("vendor/Cargo.toml"), workspace("1.1.0")).expect("workspace");
         let on_base = workspace(version);
         let Proposal { printed, has_branch, has_lockfile, .. } =
-            propose_with_change(&dir, home, ("vendor/Cargo.toml", &on_base));
+            propose_with_change(&dir, home, ("vendor/Cargo.toml", &on_base), "");
         assert_eq!([has_branch, has_lockfile], [is_same; 2], "{home}, {version}: {printed}");
         assert_eq!(printed.contains("'vendor/Cargo.toml' on the base"), !is_same, "{printed}");
     }
