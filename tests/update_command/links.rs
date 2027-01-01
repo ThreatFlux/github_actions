@@ -5,9 +5,9 @@ use std::{fs, os::unix::fs::symlink};
 use tempfile::TempDir;
 
 use super::{
-    ABSENT, LOCKFILE, MANIFEST, SETTINGS, checkout,
-    packages::{MEMBER, Proposal, package, patch_to, propose},
-    track,
+    ABSENT, LOCKFILE, MANIFEST, NEW_CHECKSUM, SETTINGS, checkout,
+    packages::{MEMBER, Proposal, package, patch_to, propose, propose_with_home, toml_path},
+    read, server, text, track, update,
 };
 
 /// Link to settings, where the target is in the checkout and on the base branch.
@@ -105,4 +105,167 @@ fn private_settings_do_not_hide_those_of_the_base_branch() {
         assert!(printed.contains(message), "{private}: {printed}");
         assert!(!has_lockfile, "{private}: {printed}");
     }
+}
+
+/// Nothing in the checkout shows that `.cargo` is a link to the settings on the base branch.
+#[test]
+fn a_pull_request_needs_a_link_that_only_the_base_branch_has() {
+    let patches = SETTINGS.to_owned() + &patch_to("'member'");
+    let dir = checkout();
+    package(&dir, "member", MEMBER);
+    fs::rename(dir.path().join(".cargo"), dir.path().join("settings")).expect("move settings");
+    track(dir.path(), "");
+    let home = tempfile::tempdir().expect("tempdir");
+    let vendor = toml_path(&dir.path().join("vendor"));
+    fs::write(home.path().join("config.toml"), SETTINGS.replace("\"vendor\"", &vendor))
+        .expect("settings");
+    let others = [("settings/config.toml", &*patches), (".cargo/config.toml", ABSENT)];
+    for (link, is_same) in [(ABSENT, true), ("-> settings", false)] {
+        let files = [("Cargo.toml", MANIFEST), ("Cargo.lock", LOCKFILE), (".cargo", link)];
+        let files = [&files[..], &others].concat();
+        let proposal = propose_with_home(&dir, &files, Some(home.path()));
+        let Proposal { printed, succeeded, has_branch, has_lockfile } = proposal;
+        assert_eq!([succeeded, has_branch, has_lockfile], [is_same; 3], "{link}: {printed}");
+        assert_eq!(
+            printed.contains("'.cargo' is a link on the base branch"),
+            !is_same,
+            "{printed}"
+        );
+    }
+}
+
+/// A package in `alias/`, whose manifest is a link to the one in `actual/` that needs `leaf`
+/// 1.0.0. The source has both versions, so Cargo finds the old one as well.
+fn checkout_with_linked_manifest() -> TempDir {
+    let dir = checkout();
+    package(
+        &dir,
+        "vendor/leaf-1.0.0",
+        "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2024\"\n",
+    );
+    let checksum = read(&dir, "vendor/leaf/.cargo-checksum.json").replace('1', "0");
+    fs::write(dir.path().join("vendor/leaf-1.0.0/.cargo-checksum.json"), checksum)
+        .expect("checksum");
+    for place in ["actual", "alias"] {
+        package(&dir, place, LINKED);
+    }
+    fs::remove_file(dir.path().join("alias/Cargo.toml")).expect("remove manifest");
+    symlink("../actual/Cargo.toml", dir.path().join("alias/Cargo.toml")).expect("link");
+    dir
+}
+
+const LINKED: &str = "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nleaf = \"=1.0.0\"\n";
+
+/// The lockfile of a project that uses only the package in `alias/`.
+fn linked_lockfile() -> String {
+    let member =
+        "[[package]]\nname = \"member\"\nversion = \"0.1.0\"\ndependencies = [\n \"leaf\",\n]\n";
+    format!("{}\n{member}", LOCKFILE.replace(" \"leaf\",", " \"member\","))
+}
+
+#[test]
+fn a_linked_manifest_changes_with_the_one_that_it_leads_to() {
+    let manifest = MANIFEST.replace("leaf = \"1.0.0\"", "member = { path = \"alias\" }");
+    let lockfile = linked_lockfile();
+    let prepare = || {
+        let dir = checkout_with_linked_manifest();
+        fs::write(dir.path().join("Cargo.toml"), &manifest).expect("manifest");
+        fs::write(dir.path().join("Cargo.lock"), &lockfile).expect("lockfile");
+        track(dir.path(), "");
+        dir
+    };
+    for (on_base, is_same) in [("-> ../actual/Cargo.toml", true), (LINKED, false)] {
+        let files = [
+            ("Cargo.toml", &*manifest),
+            ("Cargo.lock", &lockfile),
+            ("actual/Cargo.toml", LINKED),
+            ("alias/Cargo.toml", on_base),
+        ];
+        let Proposal { printed, succeeded, has_lockfile, .. } = propose(&prepare(), &files);
+        assert_eq!([succeeded, has_lockfile], [is_same; 2], "{on_base}: {printed}");
+    }
+
+    let dir = prepare();
+    let (server, _mocks) = server();
+    let output = update(dir.path(), &server, None, &["--cargo"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(read(&dir, "alias/Cargo.toml").contains("=1.1.0"));
+    assert!(dir.path().join("alias/Cargo.toml").is_symlink());
+    assert!(read(&dir, "Cargo.lock").contains(NEW_CHECKSUM), "{}", read(&dir, "Cargo.lock"));
+}
+
+/// The directory of a linked manifest can have a lockfile of its own.
+#[test]
+fn a_lockfile_next_to_a_linked_manifest_is_refreshed() {
+    let own = LOCKFILE.replace("demo", "member");
+    let dir = checkout_with_linked_manifest();
+    for file in ["Cargo.toml", "Cargo.lock"] {
+        fs::remove_file(dir.path().join(file)).expect("remove file");
+    }
+    track(dir.path(), "");
+    let files = [
+        ("actual/Cargo.toml", LINKED),
+        ("alias/Cargo.toml", "-> ../actual/Cargo.toml"),
+        ("alias/Cargo.lock", &*own),
+    ];
+    let proposal = propose(&dir, &files);
+    assert!(!proposal.has_branch, "{}", proposal.printed);
+    assert!(
+        proposal.printed.contains("'alias/Cargo.lock' is on the base branch"),
+        "{}",
+        proposal.printed
+    );
+
+    fs::write(dir.path().join("alias/Cargo.lock"), &own).expect("lockfile");
+    track(dir.path(), "");
+    let proposal = propose(&dir, &files);
+    assert!(proposal.has_lockfile, "{}", proposal.printed);
+    let (server, _mocks) = server();
+    let output = update(dir.path(), &server, None, &["--cargo"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(read(&dir, "alias/Cargo.lock").contains(NEW_CHECKSUM));
+}
+
+/// An update would replace the link with a file, or change a file that it does not name.
+#[test]
+fn a_linked_lockfile_is_left_to_the_user() {
+    for (content, ignored) in [(Some(LOCKFILE), ""), (Some(LOCKFILE), "Cargo.lock"), (None, "")] {
+        let dir = checkout();
+        fs::remove_file(dir.path().join("Cargo.lock")).expect("remove lockfile");
+        if let Some(content) = content {
+            fs::write(dir.path().join("real.lock"), content).expect("lockfile");
+        }
+        symlink("real.lock", dir.path().join("Cargo.lock")).expect("link");
+        track(dir.path(), ignored);
+        let mut files = vec![("Cargo.toml", MANIFEST)];
+        if ignored.is_empty() {
+            files.push(("Cargo.lock", "-> real.lock"));
+        }
+        let Proposal { printed, succeeded, has_lockfile, .. } = propose(&dir, &files);
+        assert!(succeeded && !has_lockfile, "{printed}");
+        let reason = "'Cargo.lock' is a symbolic link";
+        assert_eq!(printed.contains(reason), ignored.is_empty(), "{printed}");
+        assert!(printed.contains("`Cargo.lock`"), "{printed}");
+
+        let (server, _mocks) = server();
+        let output = update(dir.path(), &server, None, &["--cargo"]);
+        assert!(!output.status.success(), "{}", text(&output));
+        assert!(text(&output).contains(reason), "{}", text(&output));
+        assert_eq!(read(&dir, "Cargo.toml"), MANIFEST);
+        assert_eq!(dir.path().join("real.lock").exists(), content.is_some());
+    }
+}
+
+/// Cargo does not read it, and it leads to the one that it reads.
+#[test]
+fn a_member_can_link_to_the_lockfile_of_its_workspace() {
+    let dir = checkout();
+    package(&dir, "member", MEMBER);
+    let workspace = format!("{MANIFEST}[workspace]\nmembers = [\"member\"]\n");
+    fs::write(dir.path().join("Cargo.toml"), workspace).expect("workspace");
+    symlink("../Cargo.lock", dir.path().join("member/Cargo.lock")).expect("link");
+    let (server, _mocks) = server();
+    let output = update(dir.path(), &server, None, &["--cargo"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(read(&dir, "member/Cargo.lock").contains(NEW_CHECKSUM));
 }

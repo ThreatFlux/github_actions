@@ -1,6 +1,9 @@
 //! Path dependencies and workspaces. The lockfile has to fit the manifests that are written.
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use mockito::Matcher;
 use tempfile::TempDir;
@@ -174,7 +177,7 @@ fn a_path_back_to_the_checkout_stops_the_update() {
     }
 }
 
-fn toml_path(path: &std::path::Path) -> String {
+pub fn toml_path(path: &Path) -> String {
     let path = path.display().to_string();
     format!("'{}'", path.strip_prefix(r"\\?\").unwrap_or(&path))
 }
@@ -210,13 +213,19 @@ pub struct Proposal {
 
 /// Open a pull request from a checkout where the base branch has these files.
 pub fn propose(dir: &TempDir, on_base: &[(&str, &str)]) -> Proposal {
+    propose_with_home(dir, on_base, None)
+}
+
+/// The same with another home directory of Cargo.
+pub fn propose_with_home(dir: &TempDir, on_base: &[(&str, &str)], home: Option<&Path>) -> Proposal {
     let (mut server, mocks) = server();
     let _base = base(&mut server, on_base);
-    let _manifest = blob(&mut server, r"leaf = ..1\.1\.0", 1);
+    let _manifest = blob(&mut server, r"leaf = ..=?1\.1\.0", 1);
     let lockfile = blob(&mut server, NEW_CHECKSUM, 1);
     let _pull = pull_request(&mut server, Matcher::Any);
     let args = [&PROPOSE[..], &["--cargo"]].concat();
-    let output = update_command(dir.path(), &server, None, &args).output().expect("run");
+    let mut command = update_command(dir.path(), &server, None, &args);
+    let output = command.envs(home.map(|home| ("CARGO_HOME", home))).output().expect("run");
     Proposal {
         printed: text(&output),
         succeeded: output.status.success(),

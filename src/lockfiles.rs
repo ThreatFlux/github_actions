@@ -149,18 +149,25 @@ fn sort_lockfiles(
     Ok(manifests)
 }
 
-/// The places next to the updated manifests, and above, where a workspace could have a
-/// lockfile and the checkout has none.
-fn absent_lockfiles<'a>(
-    repo_root: &'a Path,
-    manifest_updates: &'a [FileUpdate],
-) -> impl Iterator<Item = PathBuf> + 'a {
-    let directories = manifest_updates.iter().flat_map(|update| update.file.ancestors().skip(1));
+/// The places next to the updated manifests, and links to them, and above, where a workspace
+/// could have a lockfile and the checkout has none.
+fn absent_lockfiles(
+    repo_root: &Path,
+    manifest_updates: &[FileUpdate],
+) -> impl Iterator<Item = PathBuf> {
+    let updated = manifest_updates.iter().map(|update| update.file.clone()).collect::<Vec<_>>();
+    let links = files_named(repo_root, "Cargo.toml")
+        .filter(|manifest| manifest.is_symlink())
+        .filter(|link| link.canonicalize().is_ok_and(|manifest| updated.contains(&manifest)))
+        .collect::<Vec<_>>();
+    let directories = updated.iter().chain(&links).flat_map(|file| file.ancestors().skip(1));
     directories
-        .filter(move |directory| directory.starts_with(repo_root))
+        .filter(|directory| directory.starts_with(repo_root))
         .filter(|directory| directory.join("Cargo.toml").exists())
         .map(|directory| directory.join("Cargo.lock"))
-        .filter(|lockfile| !lockfile.exists())
+        .filter(|lockfile| lockfile.symlink_metadata().is_err())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
 }
 
 /// The lockfiles that [`refresh_lockfiles`] handles, relative to the repository.
@@ -332,6 +339,11 @@ fn refresh_copy(
         };
         sources.extend(used);
         let file = manifest.with_file_name("Cargo.lock");
+        ensure!(
+            !file.is_symlink(),
+            "'{}' is a symbolic link, which cannot be refreshed here; replace it with a file",
+            relative_repository_path(repo_root, &file)?
+        );
         let updated_content = read(&copied.with_file_name("Cargo.lock"))?;
         let content = read(&file)?;
         lost.extend(&local_packages(&content) - &local_packages(&updated_content));
@@ -360,7 +372,8 @@ fn refresh_workspace(
         "the workspace in '{}' is outside of the checkout",
         root.display()
     );
-    if manifest.canonicalize()?.parent() != Some(&root) {
+    // The manifest itself can be a link to one in another directory
+    if manifest.parent().and_then(|directory| directory.canonicalize().ok()) != Some(root) {
         return Ok(None);
     }
     let copied = named.iter().map(|(_, copied)| copied.clone()).collect();
@@ -388,8 +401,9 @@ fn refresh_workspace(
 }
 
 /// Give Cargo the whole checkout in the copy. Manifests and lockfiles, which change there,
-/// are new files. All others are links, because a configuration can name any of them, such as
-/// a package source or a certificate. Cargo reads paths in a file from where its link is.
+/// are new files, and a link to a manifest leads to the new one. All others are links, because a
+/// configuration can name any of them, such as a package source or a certificate. Cargo reads
+/// paths in a file from where its link is.
 fn copy_checkout(repo_root: &Path, copy: &Path) -> Result<()> {
     let (mut links, mut skipped) = (Vec::new(), Vec::new());
     // The temporary directory can be in the checkout, and then the copy is as well
@@ -408,15 +422,15 @@ fn copy_checkout(repo_root: &Path, copy: &Path) -> Result<()> {
         let entry = entry.context("failed to list the repository")?;
         let path = entry.path();
         let copied = copy.join(path.strip_prefix(repo_root)?);
-        let is_changed = matches!(entry.file_name().to_str(), Some("Cargo.toml" | "Cargo.lock"));
+        let is_manifest = entry.file_name() == "Cargo.toml";
         if entry.file_type().is_dir() {
             fs::create_dir(&copied)
-        } else if path.is_dir() {
+        } else if path.is_dir() || is_manifest && path.is_symlink() && path.is_file() {
             links.push(path.to_path_buf());
             continue;
         } else if !path.is_file() {
             continue;
-        } else if is_changed {
+        } else if is_manifest || entry.file_name() == "Cargo.lock" {
             // Without the permissions of the original, which can be read-only
             fs::read(path).and_then(|content| fs::write(&copied, content))
         } else {
@@ -427,9 +441,9 @@ fn copy_checkout(repo_root: &Path, copy: &Path) -> Result<()> {
     // Windows may not allow the link to a directory like `target`. That matters only if Cargo
     // then misses something.
     for directory in &skipped {
-        let _ = copy_directory_link(repo_root, copy, directory);
+        let _ = copy_link(repo_root, copy, directory);
     }
-    links.iter().try_for_each(|link| copy_directory_link(repo_root, copy, link))
+    links.iter().try_for_each(|link| copy_link(repo_root, copy, link))
 }
 
 #[cfg(unix)]
@@ -443,20 +457,21 @@ fn link_file(file: &Path, link: &Path) -> std::io::Result<()> {
     fs::hard_link(file, link).or_else(|_| fs::copy(file, link).map(drop))
 }
 
-/// Link to the copy of the same directory, which has the updated manifests, or to the
-/// directory itself if it has no copy.
-fn copy_directory_link(repo_root: &Path, copy: &Path, link: &Path) -> Result<()> {
+/// Link to the copy of the same directory or manifest, which has the updated versions, or to
+/// the original if it has no copy.
+fn copy_link(repo_root: &Path, copy: &Path, link: &Path) -> Result<()> {
     let new_link = copy.join(link.strip_prefix(repo_root)?);
     link.canonicalize()
-        .and_then(|directory| {
-            let copied = directory.strip_prefix(repo_root).map(|inside| copy.join(inside));
-            let target = copied.ok().filter(|copied| copied.is_dir()).unwrap_or(directory);
-            #[cfg(unix)]
-            return std::os::unix::fs::symlink(target, new_link);
+        .and_then(|original| {
+            let copied = original.strip_prefix(repo_root).map(|inside| copy.join(inside));
+            let target = copied.ok().filter(|copied| copied.exists()).unwrap_or(original);
             #[cfg(windows)]
-            return std::os::windows::fs::symlink_dir(target, new_link);
+            if target.is_dir() {
+                return std::os::windows::fs::symlink_dir(target, new_link);
+            }
+            link_file(&target, &new_link)
         })
-        .with_context(|| format!("failed to copy the directory link '{}'", link.display()))
+        .with_context(|| format!("failed to copy the link '{}'", link.display()))
 }
 
 /// A private scratch directory for resolver inputs, including Cargo configuration.
@@ -489,13 +504,19 @@ fn as_printed(path: &str) -> &str {
     path.strip_prefix("\\\\?\\").unwrap_or(path)
 }
 
-fn discover_lockfile_manifests(repo_root: &Path) -> Vec<PathBuf> {
+/// The files with this name, and the links.
+fn files_named(repo_root: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
     WalkDir::new(repo_root)
         .into_iter()
         .filter_entry(should_scan_entry)
         .filter_map(std::result::Result::ok)
-        .filter(|entry| entry.file_type().is_file() && entry.file_name() == "Cargo.lock")
-        .map(|entry| entry.path().with_file_name("Cargo.toml"))
+        .filter(move |entry| !entry.file_type().is_dir() && entry.file_name() == name)
+        .map(walkdir::DirEntry::into_path)
+}
+
+fn discover_lockfile_manifests(repo_root: &Path) -> Vec<PathBuf> {
+    files_named(repo_root, "Cargo.lock")
+        .map(|lockfile| lockfile.with_file_name("Cargo.toml"))
         .filter(|manifest| manifest.exists())
         .collect::<BTreeSet<_>>()
         .into_iter()

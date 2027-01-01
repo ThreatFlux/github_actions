@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 
 use crate::{
     github::{GitHubClient, source::TreeFiles},
@@ -56,6 +56,11 @@ impl BaseFiles {
         }
         for file in &self.absent {
             let path = relative_repository_path(&options.repo_root, file)?;
+            if let Some(link) = files.link_above(&path)? {
+                bail!(
+                    "'{link}' is a link on the base branch and not in the checkout, and can lead to another '{path}'; bring the checkout up to date with it and run again"
+                );
+            }
             ensure!(
                 !files.has(&path)?,
                 "'{path}' is on the base branch, and Git does not track it in the checkout; bring the checkout up to date with it and run again"

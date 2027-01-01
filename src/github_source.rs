@@ -59,6 +59,16 @@ impl<'a> TreeFiles<'a> {
         Ok(entry.filter(|entry| entry.mode == "120000").map(|link| link.sha.clone()))
     }
 
+    /// The first symbolic link above a path. The tree does not say what is behind it.
+    pub(crate) fn link_above(&mut self, path: &str) -> Result<Option<String>> {
+        for (end, _) in path.match_indices('/') {
+            if self.link_sha(&path[..end])?.is_some() {
+                return Ok(Some(path[..end].to_owned()));
+            }
+        }
+        Ok(None)
+    }
+
     pub(crate) fn has(&mut self, path: &str) -> Result<bool> {
         self.entry(path).map(|entry| entry.is_some())
     }
