@@ -4,7 +4,7 @@ use std::{
     collections::BTreeSet,
     fmt,
     io::ErrorKind,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Command,
 };
 
@@ -38,9 +38,25 @@ fn configured_home() -> Option<PathBuf> {
     std::path::absolute(home).ok()
 }
 
+/// The home directory as Cargo knows it. It can be a link, and then paths in its
+/// configuration start from where the link is.
 pub fn cargo_home() -> Option<PathBuf> {
-    let home = configured_home().or_else(|| Some(std::env::home_dir()?.join(".cargo")));
-    home?.canonicalize().ok()
+    configured_home().or_else(|| Some(std::env::home_dir()?.join(".cargo")))
+}
+
+/// Join paths like Cargo: `..` removes the name before it, also if that is a link.
+pub fn joined(directory: &Path, path: &Path) -> PathBuf {
+    let mut whole = PathBuf::new();
+    for component in directory.join(path).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                whole.pop();
+            }
+            component => whole.push(component),
+        }
+    }
+    whole
 }
 
 fn cargo_in(directory: &Path) -> Command {
@@ -86,11 +102,19 @@ struct Package {
 #[derive(Debug, Deserialize)]
 struct Dependency {
     path: Option<PathBuf>,
+    /// `dev` or `build`, and nothing for the others.
+    kind: Option<String>,
 }
 
 impl Workspace {
     pub fn of(manifest: &Path) -> Result<Self> {
-        let printed = run_cargo("metadata", &["--no-deps", "--format-version", "1"], manifest)?;
+        Self::read(manifest, manifest.parent().context("manifest has no parent directory")?)
+    }
+
+    /// Cargo runs in `directory`, which decides on its toolchain and configuration.
+    fn read(manifest: &Path, directory: &Path) -> Result<Self> {
+        let args = ["--no-deps", "--format-version", "1"];
+        let printed = run_cargo("metadata", &args, manifest, directory)?;
         serde_json::from_str(&printed).context("failed to read the output of cargo metadata")
     }
 
@@ -101,7 +125,8 @@ impl Workspace {
         let lockfile = Value::from(lockfile.to_str().context("the path is not UTF-8")?);
         let setting = format!("resolver.lockfile-path = {lockfile}");
         let manifest = self.root.join("Cargo.toml");
-        run_cargo("update", &["--workspace", "--config", &setting], &manifest).map(drop)
+        let args = ["--workspace", "--config", &setting];
+        run_cargo("update", &args, &manifest, &self.root).map(drop)
     }
 
     /// Stop if Cargo would read one of the `outdated` manifests, which are those in the
@@ -112,40 +137,66 @@ impl Workspace {
         let text = std::fs::read_to_string(&manifest)?;
         let patches = text.parse::<DocumentMut>().map(|root| patch_paths(&root))?;
         let mut directories = others.to_vec();
-        directories.extend(patches.iter().map(|path| self.root.join(path)));
-        directories.extend(self.packages.iter().flat_map(Package::paths));
+        directories.extend(patches.iter().map(|path| joined(&self.root, Path::new(path))));
+        directories.extend(self.packages.iter().flat_map(|package| package.paths(true)));
+        // By the path that Cargo knows: relative ones in a linked package start from the link
         let mut seen = self
             .packages
             .iter()
-            .filter_map(|package| package.manifest_path.canonicalize().ok())
+            .map(|package| package.manifest_path.clone())
             .collect::<BTreeSet<_>>();
         while let Some(directory) = directories.pop() {
+            let manifest = directory.join("Cargo.toml");
             // Cargo reports a package that is not there
-            let Ok(manifest) = directory.join("Cargo.toml").canonicalize() else {
+            let Ok(file) = manifest.canonicalize() else {
                 continue;
             };
             ensure!(
-                !outdated.contains(&manifest),
+                !outdated.contains(&file),
                 "a dependency, patch or override leads to '{}' and not to its copy with the new versions; use a relative path in a manifest or `.cargo` of the checkout",
-                manifest.display()
+                file.display()
             );
-            if seen.insert(manifest.clone())
-                && let Ok(workspace) = Self::of(&manifest)
-            {
-                let is_this = |package: &&Package| {
-                    package.manifest_path.canonicalize().is_ok_and(|path| path == manifest)
-                };
-                let package = workspace.packages.iter().find(is_this);
-                directories.extend(package.into_iter().flat_map(Package::paths));
+            if seen.insert(manifest.clone()) {
+                directories.extend(self.dependencies_of(&manifest)?);
             }
         }
         Ok(())
     }
+
+    /// The directories of the path dependencies of a package that is not in this workspace.
+    fn dependencies_of(&self, manifest: &Path) -> Result<Vec<PathBuf>> {
+        let error = match Self::read(manifest, &self.root) {
+            Ok(workspace) => {
+                let file = manifest.canonicalize()?;
+                let is_this = |package: &&Package| {
+                    package.manifest_path.canonicalize().is_ok_and(|path| path == file)
+                };
+                let package = workspace.packages.iter().find(is_this);
+                return Ok(package.into_iter().flat_map(|package| package.paths(false)).collect());
+            }
+            Err(error) => error,
+        };
+        // Cargo can use a package for the lockfile and still refuse it on its own, for example
+        // if the workspace above does not list it
+        let text = std::fs::read_to_string(manifest)?;
+        let paths =
+            text.parse::<DocumentMut>().ok().and_then(|document| path_dependencies(&document));
+        let paths = paths.ok_or(error).with_context(|| {
+            format!("failed to find the dependencies of '{}'", manifest.display())
+        })?;
+        let directory = manifest.parent().unwrap_or(manifest);
+        Ok(paths.iter().map(|path| joined(directory, Path::new(path))).collect())
+    }
 }
 
 impl Package {
-    fn paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
-        self.dependencies.iter().filter_map(|dependency| dependency.path.clone())
+    /// The directories of its path dependencies. Cargo uses those for tests only if the
+    /// package is in the workspace.
+    fn paths(&self, is_in_workspace: bool) -> impl Iterator<Item = PathBuf> + '_ {
+        self.dependencies
+            .iter()
+            .filter(move |dependency| is_in_workspace || dependency.kind.as_deref() != Some("dev"))
+            .filter_map(|dependency| dependency.path.clone())
     }
 }
 
@@ -177,8 +228,29 @@ pub fn patch_paths(document: &DocumentMut) -> Vec<String> {
         .collect()
 }
 
-fn run_cargo(command: &str, args: &[&str], manifest: &Path) -> Result<String> {
-    let directory = manifest.parent().context("manifest has no parent directory")?;
+/// The paths of the dependencies in a manifest, without those for tests. Nothing if one is
+/// inherited from a workspace.
+fn path_dependencies(manifest: &DocumentMut) -> Option<Vec<String>> {
+    let targets = manifest.get("target").and_then(Item::as_table_like);
+    let targets =
+        targets.into_iter().flat_map(|all| all.iter().filter_map(|(_, one)| one.as_table_like()));
+    let mut paths = Vec::new();
+    for table in std::iter::once(manifest.as_table() as &dyn TableLike).chain(targets) {
+        for kind in ["dependencies", "build-dependencies", "build_dependencies"] {
+            let dependencies = table.get(kind).and_then(Item::as_table_like);
+            for (_, dependency) in dependencies.into_iter().flat_map(TableLike::iter) {
+                let Some(dependency) = dependency.as_table_like() else { continue };
+                if dependency.contains_key("workspace") {
+                    return None;
+                }
+                paths.extend(dependency.get("path").and_then(Item::as_str).map(str::to_owned));
+            }
+        }
+    }
+    Some(paths)
+}
+
+fn run_cargo(command: &str, args: &[&str], manifest: &Path, directory: &Path) -> Result<String> {
     let output = cargo_in(directory)
         .args([command, "--color", "never", "--manifest-path"])
         .arg(manifest)

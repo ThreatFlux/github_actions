@@ -3,7 +3,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -17,7 +16,9 @@ use crate::{
     cargo::should_scan_entry,
     model::FileUpdate,
     remote::relative_repository_path,
-    resolver::{CargoProblem, Workspace, cargo_home, check_cargo, named_paths, patch_paths},
+    resolver::{
+        CargoProblem, Workspace, cargo_home, check_cargo, joined, named_paths, patch_paths,
+    },
 };
 
 /// What a pull request with manifest updates does with the lockfiles. The
@@ -201,7 +202,7 @@ fn is_below_a_manifest(repo_root: &Path) -> bool {
 /// A file above the checkout that changes what Cargo does in it. Cargo's home directory
 /// does not count, because Cargo reads its configuration everywhere.
 fn settings_above(repo_root: &Path) -> Option<PathBuf> {
-    let home = cargo_home();
+    let home = cargo_home().and_then(|home| home.canonicalize().ok());
     repo_root
         .ancestors()
         .skip(1)
@@ -381,7 +382,8 @@ fn check_configurations(
     // If the home directory is the `.cargo` above every manifest, the same patches in the
     // copy come first. Lists of overrides are joined.
     let above = home.parent().filter(|_| home.ends_with(".cargo"));
-    if !above.is_some_and(|above| manifests.iter().all(|file| file.starts_with(above))) {
+    let above = above.and_then(|above| above.canonicalize().ok());
+    if !above.is_some_and(|above| manifests.iter().all(|file| file.starts_with(&above))) {
         packages.extend(patches);
     }
     Ok(packages)
@@ -401,15 +403,15 @@ fn configured_packages(mut files: Vec<(PathBuf, PathBuf)>) -> Result<(Vec<PathBu
         else {
             continue;
         };
-        // Cargo reads paths in a linked file from where the link is
-        let place = file.parent().unwrap_or(&file).canonicalize()?;
-        if !seen.insert((place, file.file_name().map(OsStr::to_owned))) {
+        if !seen.insert(file.clone()) {
             continue;
         }
         let pairs_of = |levels: usize, names: Vec<String>| {
             let pair_of = |name: String| {
-                let [named, copied] = [&file, &copied]
-                    .map(|file| file.ancestors().nth(levels).unwrap_or(file).join(&name));
+                // Cargo reads paths in a linked file from where the link is
+                let [named, copied] = [&file, &copied].map(|file| {
+                    joined(file.ancestors().nth(levels).unwrap_or(file), Path::new(&name))
+                });
                 ensure!(
                     copied.exists() || !named.exists(),
                     "the Cargo configuration '{}' names '{name}', which a copy of the checkout does not have",

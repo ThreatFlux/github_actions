@@ -38,49 +38,85 @@ fn checkout_with_member() -> TempDir {
 
 /// Let `app` use its member in one of several ways.
 fn depend_on_member(dir: &TempDir, case: &str) {
-    let member = dir.path().join("app/member").canonicalize().expect("canonical path");
-    let member = toml_path(&member);
-    let (mut dependency, mut more) = (String::from("{ path = \"member\" }"), String::new());
+    let member = toml_path(&dir.path().join("app/member").canonicalize().expect("canonical path"));
+    let (mut dependency, mut more) = (String::from("\"0.1.0\""), String::new());
     match case {
+        "relative" => dependency = String::from("{ path = \"member\" }"),
         "absolute" => dependency = format!("{{ path = {member} }}"),
-        "patch" => {
-            dependency = String::from("\"0.1.0\"");
-            more = format!("[patch.crates-io]\nmember = {{ path = {member} }}\n");
-        }
+        "patch" => more = patch_to(&member),
         "override" => {
-            let settings = format!("paths = [{member}]\n{}", read(dir, "app/.cargo/config.toml"));
-            fs::write(dir.path().join("app/.cargo/config.toml"), settings).expect("configuration");
+            dependency = String::from("{ path = \"member\" }");
+            configure(dir, "app/.cargo/config.toml", &format!("paths = [{member}]\n"));
         }
-        "above" | "home" => {
-            dependency = String::from("\"0.1.0\"");
-            let (place, file) =
-                if case == "above" { (".cargo", "config.toml") } else { ("home", "patch.toml") };
-            fs::create_dir_all(dir.path().join(place)).expect("directory");
-            let patch = format!("[patch.crates-io]\nmember = {{ path = {member} }}\n");
-            fs::write(dir.path().join(place).join(file), patch).expect("configuration");
-            fs::write(
-                dir.path().join("home/config.toml"),
-                "include = [{ path = \"patch.toml\", optional = true }]\n",
-            )
-            .expect("configuration");
+        "above" => configure(dir, ".cargo/config.toml", &patch_to(&member)),
+        "home" => {
+            let include = "include = [{ path = \"patch.toml\", optional = true }]\n";
+            configure(dir, "home/config.toml", include);
+            configure(dir, "home/patch.toml", &patch_to(&member));
         }
-        "home inside" | "relative home" | "project home" => {
-            dependency = String::from("\"0.1.0\"");
-            let home = if case == "project home" { "app/.cargo" } else { "app/cargo-home" };
-            fs::create_dir_all(dir.path().join(home)).expect("directory");
-            let patch = "[patch.crates-io]\nmember = { path = \"member\" }\n";
-            let settings = read(dir, "app/.cargo/config.toml") + patch;
-            fs::write(dir.path().join(home).join("config.toml"), settings).expect("configuration");
+        "home inside" | "relative home" => {
+            configure(dir, "app/cargo-home/config.toml", &patch_to("'member'"));
         }
-        "outside" => {
-            dependency = String::from("{ path = \"../outside\", package = \"outside\" }");
-            let back = "[dependencies]\nmember = { path = \"../app/member\" }\n";
-            package(dir, "outside", &(MEMBER.replace("member", "outside") + back));
+        #[cfg(unix)]
+        "linked home" => {
+            configure(dir, "elsewhere/home/config.toml", &patch_to("'member'"));
+            std::os::unix::fs::symlink("../elsewhere/home", dir.path().join("app/cargo-home"))
+                .expect("link");
         }
-        _ => {}
+        "project home" => configure(dir, "app/.cargo/config.toml", &patch_to("'member'")),
+        "included" => {
+            configure(dir, "app/.cargo/config.toml", "include = [\"../patch.toml\"]\n");
+            // Cargo starts from the directory above the one of this file
+            configure(dir, "app/patch.toml", &patch_to("'app/member'"));
+        }
+        _ => dependency = depend_through_another_package(dir, case),
     }
     let manifest = MANIFEST.replace("leaf = \"1.0.0\"", &format!("member = {dependency}"));
     package(dir, "app", &format!("{manifest}{more}[workspace]\n"));
+}
+
+/// A package outside of the checkout uses the member.
+fn depend_through_another_package(dir: &TempDir, case: &str) -> String {
+    let kind = if case == "outside, for tests" { "dev-dependencies" } else { "dependencies" };
+    let back = format!("[{kind}]\nmember = {{ path = \"../../app/member\" }}\n");
+    let manifest = MEMBER.replace("member", "outside") + &back;
+    #[cfg(unix)]
+    if case == "outside, behind a link" {
+        package(dir, "elsewhere/real/deep/outside", &manifest);
+        std::os::unix::fs::symlink("real/deep/outside", dir.path().join("elsewhere/outside"))
+            .expect("link");
+    }
+    package(dir, "elsewhere/outside", &manifest);
+    if case == "outside, in a workspace" {
+        // It does not list the package. Cargo resolves that, but not on its own
+        configure(dir, "elsewhere/Cargo.toml", "[workspace]\nmembers = []\n");
+    }
+    let outside = "{ path = \"../elsewhere/outside\", package = \"outside\" }";
+    if case == "outside, for tests" {
+        return format!("{{ path = \"member\" }}\noutside = {outside}");
+    }
+    String::from(outside)
+}
+
+fn patch_to(member: &str) -> String {
+    format!("[patch.crates-io]\nmember = {{ path = {member} }}\n")
+}
+
+/// Put the settings at the start of a file, before those that it has.
+fn configure(dir: &TempDir, file: &str, settings: &str) {
+    let file = dir.path().join(file);
+    fs::create_dir_all(file.parent().expect("parent")).expect("directory");
+    let others = fs::read_to_string(&file).unwrap_or_default();
+    fs::write(file, format!("{settings}{others}")).expect("configuration");
+}
+
+fn cargo_home(dir: &TempDir, case: &str) -> PathBuf {
+    match case {
+        "relative home" => PathBuf::from("cargo-home"),
+        "home inside" | "linked home" => dir.path().join("app/cargo-home"),
+        "project home" => dir.path().join("app/.cargo"),
+        _ => dir.path().join("home"),
+    }
 }
 
 /// Only the copy of the checkout has the new manifest of the member, and these paths do not
@@ -93,23 +129,26 @@ fn a_path_back_to_the_checkout_stops_the_update() {
         ("patch", false),
         ("override", false),
         ("above", false),
+        ("included", false),
         ("home", false),
         ("home inside", false),
         ("relative home", false),
+        #[cfg(unix)]
+        ("linked home", false),
         // The copy has this configuration too, and it comes before the one in Cargo's home
         ("project home", true),
         ("outside", false),
+        ("outside, in a workspace", false),
+        #[cfg(unix)]
+        ("outside, behind a link", false),
+        // Cargo uses these dependencies only for the packages of a workspace
+        ("outside, for tests", true),
     ] {
         let dir = checkout_with_member();
         depend_on_member(&dir, case);
         let app = dir.path().join("app");
         track(&app, "");
-        let home = match case {
-            "home inside" => app.join("cargo-home"),
-            "relative home" => PathBuf::from("cargo-home"),
-            "project home" => app.join(".cargo"),
-            _ => dir.path().join("home"),
-        };
+        let home = cargo_home(&dir, case);
         let (mut server, _mocks) = server();
         let body = r#"{"crate":{"id":"member","name":"member","max_version":"0.1.0","max_stable_version":"0.1.0","newest_version":"0.1.0"}}"#;
         let _member = server.mock("GET", "/crates/member").with_body(body).create();
