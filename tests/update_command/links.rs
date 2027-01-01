@@ -135,6 +135,41 @@ fn private_settings_do_not_hide_those_of_the_base_branch() {
     }
 }
 
+/// The link leads to the checkout itself, which has the settings at its top.
+#[test]
+fn a_pull_request_needs_a_link_back_to_the_checkout() {
+    let patches = SETTINGS.to_owned() + &patch_to("'member'");
+    for link in ["cargo-home", ".cargo"] {
+        for (on_base, is_same) in [("-> .", true), ("-> policy", false)] {
+            let dir = checkout();
+            package(&dir, "member", MEMBER);
+            fs::remove_dir_all(dir.path().join(".cargo")).expect("remove settings");
+            fs::create_dir(dir.path().join("policy")).expect("directory");
+            fs::write(dir.path().join("config.toml"), SETTINGS).expect("settings");
+            fs::write(dir.path().join("policy/config.toml"), &patches).expect("settings");
+            symlink(".", dir.path().join(link)).expect("link");
+            track(dir.path(), "");
+            let files = [
+                ("Cargo.toml", MANIFEST),
+                ("Cargo.lock", LOCKFILE),
+                ("member/Cargo.toml", MEMBER),
+                ("config.toml", SETTINGS),
+                ("policy/config.toml", &patches),
+                (".cargo/config.toml", ABSENT),
+                (link, on_base),
+            ];
+            let empty = tempfile::tempdir().expect("tempdir");
+            let home = dir.path().join(link);
+            let home = if link == ".cargo" { empty.path() } else { &*home };
+            let proposal = propose_with_home(&dir, &files, Some(home));
+            let Proposal { printed, succeeded, has_branch, has_lockfile } = proposal;
+            assert_eq!([succeeded, has_branch, has_lockfile], [is_same; 3], "{link}: {printed}");
+            let message = format!("'{link}' is not the same link on the base branch");
+            assert_eq!(printed.contains(&message), !is_same, "{link}: {printed}");
+        }
+    }
+}
+
 /// Nothing in the checkout shows that `.cargo` is a link to the settings on the base branch.
 #[test]
 fn a_pull_request_needs_a_link_that_only_the_base_branch_has() {
