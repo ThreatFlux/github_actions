@@ -23,6 +23,7 @@ fn checkout_with_member() -> TempDir {
     let dir = checkout();
     let app = dir.path().join("app");
     fs::create_dir(&app).expect("directory");
+    fs::create_dir(dir.path().join("home")).expect("directory");
     for name in ["Cargo.lock", ".cargo", "vendor"] {
         fs::rename(dir.path().join(name), app.join(name)).expect(name);
     }
@@ -50,6 +51,19 @@ fn depend_on_member(dir: &TempDir, case: &str) {
             let settings = format!("paths = [{member}]\n{}", read(dir, "app/.cargo/config.toml"));
             fs::write(dir.path().join("app/.cargo/config.toml"), settings).expect("configuration");
         }
+        "above" | "home" => {
+            dependency = String::from("\"0.1.0\"");
+            let (place, file) =
+                if case == "above" { (".cargo", "config.toml") } else { ("home", "patch.toml") };
+            fs::create_dir_all(dir.path().join(place)).expect("directory");
+            let patch = format!("[patch.crates-io]\nmember = {{ path = {member} }}\n");
+            fs::write(dir.path().join(place).join(file), patch).expect("configuration");
+            fs::write(
+                dir.path().join("home/config.toml"),
+                "include = [{ path = \"patch.toml\", optional = true }]\n",
+            )
+            .expect("configuration");
+        }
         "outside" => {
             dependency = String::from("{ path = \"../outside\", package = \"outside\" }");
             let back = "[dependencies]\nmember = { path = \"../app/member\" }\n";
@@ -70,6 +84,8 @@ fn a_path_back_to_the_checkout_stops_the_update() {
         ("absolute", false),
         ("patch", false),
         ("override", false),
+        ("above", false),
+        ("home", false),
         ("outside", false),
     ] {
         let dir = checkout_with_member();
@@ -80,7 +96,10 @@ fn a_path_back_to_the_checkout_stops_the_update() {
         let body = r#"{"crate":{"id":"member","name":"member","max_version":"0.1.0","max_stable_version":"0.1.0","newest_version":"0.1.0"}}"#;
         let _member = server.mock("GET", "/crates/member").with_body(body).create();
         let run = |args: &[&str]| {
-            let output = update_command(&app, &server, None, args).output().expect("run");
+            let output = update_command(&app, &server, None, args)
+                .env("CARGO_HOME", dir.path().join("home"))
+                .output()
+                .expect("run");
             (output.status.success(), text(&output))
         };
         let (_, printed) = run(&["--cargo", "--create-pr", "--dry-run"]);

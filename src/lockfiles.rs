@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -200,10 +201,7 @@ fn is_below_a_manifest(repo_root: &Path) -> bool {
 /// A file above the checkout that changes what Cargo does in it. Cargo's home directory
 /// does not count, because Cargo reads its configuration everywhere.
 fn settings_above(repo_root: &Path) -> Option<PathBuf> {
-    let home = std::env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")))
-        .and_then(|home| home.canonicalize().ok());
+    let home = cargo_home();
     repo_root
         .ancestors()
         .skip(1)
@@ -344,15 +342,24 @@ fn link_file(file: &Path, link: &Path) -> std::io::Result<()> {
     fs::hard_link(file, link).or_else(|_| fs::copy(file, link).map(drop))
 }
 
-/// The configurations in the checkout that Cargo reads for the manifests. It reads one in
-/// each directory above a manifest, and `config` comes before `config.toml`.
-fn configurations_for(repo_root: &Path, manifests: &[PathBuf]) -> BTreeSet<PathBuf> {
+fn cargo_home() -> Option<PathBuf> {
+    std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")))
+        .and_then(|home| home.canonicalize().ok())
+}
+
+/// The configurations that Cargo reads for the manifests: one in each directory above a
+/// manifest, also outside of the checkout, and one in its home directory. There, `config`
+/// comes before `config.toml`.
+fn configurations_for(manifests: &[PathBuf]) -> BTreeSet<PathBuf> {
     manifests
         .iter()
         .flat_map(|manifest| manifest.ancestors().skip(1))
-        .filter(|directory| directory.starts_with(repo_root))
+        .map(|directory| directory.join(".cargo"))
+        .chain(cargo_home())
         .filter_map(|directory| {
-            [".cargo/config", ".cargo/config.toml"]
+            ["config", "config.toml"]
                 .map(|name| directory.join(name))
                 .into_iter()
                 .find(|file| file.is_file())
@@ -370,9 +377,10 @@ fn check_configurations(
     manifests: &[PathBuf],
 ) -> Result<Vec<PathBuf>> {
     let (mut files, mut packages) = (Vec::new(), Vec::new());
-    for configuration in configurations_for(repo_root, manifests) {
-        let copied = copy.join(configuration.strip_prefix(repo_root)?);
-        files.push((configuration, copied));
+    for configuration in configurations_for(manifests) {
+        // One outside of the checkout is the same for the copy, but can name a package in it
+        let copied = configuration.strip_prefix(repo_root).map(|inside| copy.join(inside));
+        files.push((configuration.clone(), copied.unwrap_or(configuration)));
     }
     let mut seen = BTreeSet::new();
     while let Some((file, copied)) = files.pop() {
@@ -382,7 +390,9 @@ fn check_configurations(
         else {
             continue;
         };
-        if file == copied || !seen.insert(file.canonicalize()?) {
+        // Cargo reads paths in a linked file from where the link is
+        let place = file.parent().unwrap_or(&file).canonicalize()?;
+        if !seen.insert((place, file.file_name().map(OsStr::to_owned))) {
             continue;
         }
         // Paths of packages start from the directory above the one of the file

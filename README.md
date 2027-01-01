@@ -146,7 +146,7 @@ The lockfiles are refreshed in a temporary copy next to the checkout, which stay
 When the refresh fails, for example because a version cannot be found, the outcome depends on the run:
 
 - Applying updates to a checkout fails and writes nothing.
-- `--create-pr` still opens a pull request, which changes the manifests only. The run prints a warning with the reason, and the pull request names each lockfile that needs `cargo update --workspace` before builds with `--locked` pass. The pull request points to that warning. If Cargo could not find a version, correct the version or the package source first. The same happens when `cargo` or `git` is missing, so always in the container action.
+- `--create-pr` still opens a pull request. It has the manifests, and with `--all` the workflows, but not the lockfiles. The run prints a warning with the reason, and the pull request names each lockfile that needs `cargo update --workspace` before builds with `--locked` pass. The pull request points to that warning. If Cargo could not find a version, correct the version or the package source first. The same happens when `cargo` or `git` is missing, so always in the container action.
 
 > [!IMPORTANT]
 > This describes versions after 0.9.0. In 0.9.0 and earlier, `update` writes the manifests before it runs `cargo`. If it then fails, inspect the checkout, because the edits stay there. A pull request from these versions never updates `Cargo.lock` and has no warning about it, so check the lockfile yourself. To see which version the action runs, look at the image in its `runtime/Dockerfile`: it can be older than the ref of the action that you use.
