@@ -174,6 +174,30 @@ fn a_missing_changelog_stops_the_release_before_any_write() {
     blobs.assert();
 }
 
+/// The version bump must not be replaced by the original file with a section
+/// appended, however the path is spelled.
+#[test]
+fn a_changelog_that_the_release_rewrites_is_refused_before_any_write() {
+    let temp_dir = fixture_repo_with_changelog();
+    fs::create_dir(temp_dir.path().join("docs")).expect("create folder");
+    fs::write(temp_dir.path().join("Cargo.lock"), "version = 4\n").expect("write lockfile");
+    fs::write(temp_dir.path().join("pin.txt"), "pin\n").expect("write extra file");
+    for path in ["Cargo.toml", "./Cargo.toml", "docs/../Cargo.toml", "Cargo.lock", "./pin.txt"] {
+        let mut server = Server::new();
+        let _analysis = mock_analysis(&mut server, 1, FEAT_AND_FIX);
+        let _branch = mock_missing_release_branch(&mut server);
+        let blobs = server.mock("POST", "/repos/acme/demo/git/blobs").expect(0).create();
+        let mut release_options = proposal_options(&temp_dir);
+        release_options.changelog_file = Some(PathBuf::from(path));
+        release_options.extra_files = vec![PathBuf::from("pin.txt")];
+
+        let error = publisher(&server).release(&release_options).expect_err("colliding changelog");
+
+        assert!(format!("{error:#}").contains("is not a changelog"), "{path}: {error:#}");
+        blobs.assert();
+    }
+}
+
 #[test]
 fn a_release_without_the_option_leaves_the_changelog_alone() {
     let temp_dir = fixture_repo_with_changelog();

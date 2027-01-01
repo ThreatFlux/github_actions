@@ -639,7 +639,15 @@ impl ReleasePublisher {
             let base = &analysis.head_sha;
             let proposal = release_branch_head.as_deref();
             let update = self.changelog_update(options, changelog, &next, notes, base, proposal)?;
-            file_updates.retain(|planned| planned.file != update.file);
+            // Both paths are canonical, so another spelling of the path counts too.
+            let cargo_file =
+                ["Cargo.toml", "Cargo.lock"].iter().any(|name| update.file.ends_with(name));
+            if cargo_file || file_updates.iter().any(|planned| planned.file == update.file) {
+                bail!(
+                    "'{}' is not a changelog: the release writes that file itself",
+                    changelog.display()
+                );
+            }
             file_updates.push(update);
         }
 

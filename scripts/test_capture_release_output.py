@@ -46,12 +46,12 @@ class RunTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
-        self.programs = self.root / "target"
-        self.programs.mkdir()
+        self.programs = {"demo": self.root / "target/demo"}
+        (self.root / "target").mkdir()
 
     def program(self, body):
         """Write a program named demo."""
-        path = self.programs / "demo"
+        path = self.programs["demo"]
         path.write_text(f"#!{sys.executable}\nimport os, signal, sys, time\n{body}\n", encoding="utf-8")
         path.chmod(0o755)
 
@@ -85,7 +85,18 @@ class RunTests(unittest.TestCase):
 
     def test_a_program_that_was_not_built_is_an_error(self):
         with self.assertRaisesRegex(CaptureError, "no program named demo"):
-            run(["demo"], self.programs, self.root, 1)
+            run(["demo"], {}, self.root, 1)
+
+    def test_every_command_starts_with_empty_folders(self):
+        self.program(
+            "home = os.environ['HOME']; print(os.listdir(), os.listdir(home))\n"
+            "open('work.toml', 'w').close(); open(f'{home}/home.toml', 'w').close()"
+        )
+        commits = {"before": SHA, "after": "b" * 40}
+        with mock.patch.object(capture, "build", return_value=self.programs):
+            runs = capture.capture(self.root, commits, [["demo"], ["demo"]], [], 30)
+        self.assertEqual({entry["output"] for entries in runs.values() for entry in entries}, {"[] []"})
+        self.assertEqual([len(entries) for entries in runs.values()], [2, 2])
 
 
 @unittest.skipUnless(shutil.which("cargo"), "needs cargo")
@@ -97,9 +108,9 @@ class CaptureTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
         self.source = self.root / "source"
-        (self.source / "src").mkdir(parents=True)
+        (self.source / "src/bin").mkdir(parents=True)
         self.git("init", "-q")
-        (self.source / "src/main.rs").write_text(
+        (self.source / "src/bin/demo.rs").write_text(
             'fn main() { println!("demo {}", env!("CARGO_PKG_VERSION")); }\n', encoding="utf-8")
         self.commits = [self.release(version) for version in ("1.0.0", "1.1.0")]
 
@@ -139,7 +150,16 @@ class CaptureTests(unittest.TestCase):
     def test_a_failed_build_records_nothing(self):
         status, log, runs = self.capture("--commands", "demo", "--build=--bin other")
         self.assertEqual((status, runs), (1, None))
-        self.assertIn(f"::error::Could not capture the release output: cargo failed for {self.commits[0][:12]}", log)
+        self.assertIn("::error::Could not capture the release output: cargo failed", log)
+
+    def test_a_program_that_the_release_removes_is_not_taken_from_the_earlier_build(self):
+        (self.source / "src/bin/demo.rs").rename(self.source / "src/bin/renamed.rs")
+        self.commits.append(self.release("1.2.0"))
+        del self.commits[0]
+        status, log, runs = self.capture("--commands", "demo --version")
+        self.assertEqual((status, runs), (1, None))
+        self.assertIn("the build made no program named demo", log)
+        self.assertEqual(self.capture("--commands", "renamed")[0], 1)
 
 
 if __name__ == "__main__":

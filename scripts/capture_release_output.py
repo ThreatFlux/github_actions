@@ -6,8 +6,8 @@ secrets and without a write token. ``release_pictures.py`` draws the result in
 another job.
 
 Each commit is built in the same checkout, one after the other, so the second
-build only redoes what the release changed. The commands run without a shell in
-an empty folder, with an environment that holds nothing of the job. A command
+build only redoes what the release changed. Each command runs without a shell in
+empty folders of its own, with an environment that holds nothing of the job. A command
 that keeps running, such as a server, is stopped like with Ctrl+C.
 """
 
@@ -87,14 +87,14 @@ def stop(process: subprocess.Popen, seconds: float) -> str:
     return f"still running after {seconds:g} seconds, stopped with Ctrl+C"
 
 
-def run(arguments: list[str], programs: Path, root: Path, seconds: float) -> dict:
-    """Run one command in an empty folder and return what it printed."""
-    program = programs / arguments[0]
-    if not program.is_file():
+def run(arguments: list[str], programs: dict[str, Path], root: Path, seconds: float) -> dict:
+    """Run one command in folders of its own below ``root`` and return what it printed."""
+    program = programs.get(arguments[0])
+    if program is None:
         raise CaptureError(f"the build made no program named {arguments[0]}")
     home, work = root / "home", root / "work"
-    home.mkdir(exist_ok=True)
-    work.mkdir(exist_ok=True)
+    home.mkdir(parents=True)
+    work.mkdir()
     environment = {
         "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8", "TERM": "dumb",
         "NO_COLOR": "1", "COLUMNS": "110",
@@ -114,28 +114,40 @@ def run(arguments: list[str], programs: Path, root: Path, seconds: float) -> dic
         raw = output.read(MAX_OUTPUT + 1)
     code = process.returncode
     ended = f"exit code {code}" if code >= 0 else f"ended by {signal.Signals(-code).name}"
-    shown = {str(work): ".", str(home): "~", str(programs): "."}
+    shown = {str(work): ".", str(home): "~", str(program.parent): "."}
     return {
         "command": shlex.join(arguments), "output": clean(raw, shown), "ended": f"{note}, {ended}" if note else ended,
     }
 
 
-def build(source: Path, commit: str, target: Path, arguments: list[str]) -> Path:
-    """Build one commit and return the folder with its programs."""
+def execute(argv: list[str], source: Path, environment: dict[str, str]) -> str:
+    """Run git or cargo in the checkout and return its standard output."""
+    print(f"$ {shlex.join(argv)}", flush=True)
+    # B603: fixed programs; the arguments come from the calling workflow.
+    result = subprocess.run(  # nosec B603  # nosemgrep: dangerous-subprocess-use-audit
+        argv,  # nosemgrep: dangerous-subprocess-use-tainted-env-args
+        cwd=source, env=environment, stdout=subprocess.PIPE, text=True, check=False, timeout=BUILD_TIMEOUT,
+    )
+    if result.returncode != 0:
+        raise CaptureError(f"{argv[0]} failed")
+    return result.stdout
+
+
+def build(source: Path, commit: str, target: Path, arguments: list[str]) -> dict[str, Path]:
+    """Build one commit and return the programs that this build reports.
+
+    Both commits share the target folder, so a program that the second one no
+    longer has is still in there. Only cargo's own list says what belongs to it.
+    """
     environment = {**os.environ, "CARGO_TARGET_DIR": str(target), "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_INCREMENTAL": "0"}
-    for argv in (
-        ["git", "-C", str(source), "checkout", "--quiet", "--force", "--detach", commit],
-        ["cargo", "build", "--locked", *arguments],
-    ):
-        print(f"$ {shlex.join(argv)}", flush=True)
-        # B603: fixed programs; the arguments come from the calling workflow.
-        result = subprocess.run(  # nosec B603  # nosemgrep: dangerous-subprocess-use-audit
-            argv,  # nosemgrep: dangerous-subprocess-use-tainted-env-args
-            cwd=source, env=environment, check=False, timeout=BUILD_TIMEOUT,
-        )
-        if result.returncode != 0:
-            raise CaptureError(f"{argv[0]} failed for {commit[:12]}")
-    return target / "debug"
+    execute(["git", "checkout", "--quiet", "--force", "--detach", commit], source, environment)
+    messages = execute(
+        ["cargo", "build", "--locked", "--message-format=json-render-diagnostics", *arguments], source, environment)
+    artifacts = [json.loads(line) for line in messages.splitlines() if line.startswith("{")]
+    return {
+        Path(artifact["executable"]).name: Path(artifact["executable"])
+        for artifact in artifacts if artifact.get("reason") == "compiler-artifact" and artifact.get("executable")
+    }
 
 
 def capture(source: Path, commits: dict[str, str], commands: list[list[str]], arguments: list[str],
@@ -146,9 +158,9 @@ def capture(source: Path, commits: dict[str, str], commands: list[list[str]], ar
         root = Path(folder).resolve()
         for side, commit in commits.items():
             programs = build(source, commit, root / "target", arguments)
-            sandbox = root / side
-            sandbox.mkdir()
-            runs[side] = [run(command, programs, sandbox, seconds) for command in commands]
+            runs[side] = [
+                run(command, programs, root / side / str(number), seconds) for number, command in enumerate(commands)
+            ]
     return runs
 
 
