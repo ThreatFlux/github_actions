@@ -58,7 +58,7 @@ impl BaseFiles {
             let path = relative_repository_path(&options.repo_root, file)?;
             ensure!(
                 !files.has(&path)?,
-                "'{path}' is on the base branch and not in the checkout; bring the checkout up to date with it and run again"
+                "'{path}' is on the base branch, and Git does not track it in the checkout; bring the checkout up to date with it and run again"
             );
         }
         Ok(())

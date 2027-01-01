@@ -84,7 +84,11 @@ fn private_settings_do_not_hide_those_of_the_base_branch() {
             "config.toml",
             "the lockfile depends on '.cargo/config', which Git does not track",
         ),
-        ("config.toml", "config.toml", "'.cargo/config.toml' is on the base branch and not"),
+        (
+            "config.toml",
+            "config.toml",
+            "'.cargo/config.toml' is on the base branch, and Git does not",
+        ),
     ] {
         let dir = checkout();
         package(&dir, "member", MEMBER);

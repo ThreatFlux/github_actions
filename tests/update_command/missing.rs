@@ -34,7 +34,7 @@ fn assert_lost(file: &str, lost: Lost, proposal: &Proposal) {
     assert_eq!(proposal.succeeded, is_deleted, "{file}: {printed}");
     assert_eq!(proposal.has_branch, is_deleted, "{file}: {printed}");
     assert!(!proposal.has_lockfile, "{file}: {printed}");
-    let on_base = format!("'{file}' is on the base branch and not in the checkout");
+    let on_base = format!("'{file}' is on the base branch, and Git does not track it");
     assert_eq!(printed.contains(&on_base), !is_deleted, "{file}: {printed}");
     assert_eq!(printed.contains("does not update `Cargo.lock`"), is_deleted, "{file}: {printed}");
     assert!(printed.contains(&format!("'{file}'")), "{file}: {printed}");
