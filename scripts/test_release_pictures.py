@@ -120,7 +120,7 @@ class PicturesTests(unittest.TestCase):
         self.assertEqual(api.writes[4][2], {"ref": f"refs/release-pictures/7/{HEAD}/12-1", "sha": commit})
         body = api.writes[5][2]["body"]
         self.assertTrue(body.startswith(f"<!-- release-pictures {HEAD} -->\n"))
-        address = f"https://raw.githubusercontent.com/ThreatFlux/example/{commit}"
+        address = f"https://github.com/ThreatFlux/example/raw/{commit}"
         before, after = body.index(f"**Before** (base {BASE})"), body.index(f"**After** (head {HEAD})")
         self.assertLess(before, body.index(f"]({address}/before.png)"))
         self.assertLess(body.index(f"]({address}/before.png)"), after)
@@ -174,6 +174,18 @@ class PicturesTests(unittest.TestCase):
         runs[0]["output"] = "x" * 60_000
         self.assertLess(len(pictures.transcript("before", runs)), 25_000)
 
+    def test_a_comment_always_fits(self):
+        runs = recorded()
+        for side in pictures.SIDES:
+            runs[side][0]["output"] = "`" * 30_000
+        api = FakeGitHub()
+        self.assertEqual(self.publish(api, runs=runs), "")
+        self.assertLess(len(api.writes[-1][2]["body"]), pictures.MAX_COMMENT)
+        with mock.patch.object(pictures, "MAX_COMMENT", 500):
+            api = FakeGitHub()
+            self.assertIn("longer than GitHub allows", self.publish(api))
+        self.assertIn("missing -->", api.writes[-1][2]["body"])
+
 
 class WorkflowTests(unittest.TestCase):
     """Keep repository code and the write token apart."""
@@ -196,6 +208,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("ref: ${{ job.workflow_sha }}", self.publish)
         self.assertNotIn("cargo", self.publish)
         self.assertNotIn("source", self.publish)
+
+    def test_a_failed_checkout_of_the_release_is_reported_like_a_failed_build(self):
+        step = next(step for step in re.split(r"(?m)^      - name: ", self.capture) if "path: source" in step)
+        self.assertIn("continue-on-error: true", step)
+
+    def test_one_pull_request_gets_one_publisher_at_a_time(self):
+        self.assertIn("group: release-pictures-${{ github.repository }}-${{ inputs.pull-request }}", self.publish)
 
     def test_inputs_reach_the_shell_through_the_environment(self):
         for job in (self.capture, self.publish):

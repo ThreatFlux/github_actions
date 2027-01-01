@@ -9,6 +9,7 @@ import shutil
 import subprocess  # nosec B404
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -39,6 +40,11 @@ class CleanTests(unittest.TestCase):
     def test_folders_are_not_shown_and_long_output_is_cut(self):
         self.assertEqual(clean(b"at /srv/x/work/a.toml", {"/srv/x/work": "."}), "at ./a.toml")
         self.assertTrue(clean(b"x" * 100_000, {}).endswith("[the rest of the output is left out]"))
+
+    def test_expanded_tabs_count_towards_the_limit(self):
+        text = clean(b"\t" * 9000 + b"x", {})
+        self.assertEqual(len(text), capture.MAX_OUTPUT)
+        self.assertTrue(text.endswith("[the rest of the output is left out]"))
 
 
 class RunTests(unittest.TestCase):
@@ -82,6 +88,27 @@ class RunTests(unittest.TestCase):
         result = run(["demo"], self.programs, self.root, 1)
         self.assertEqual(result["output"], "stuck")
         self.assertTrue(result["ended"].endswith("ignored Ctrl+C, ended by SIGKILL"), result["ended"])
+
+    def test_what_a_program_leaves_running_ends_with_it(self):
+        child = "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); print('up', flush=True); time.sleep(60)"
+        for body in ("", "time.sleep(60)"):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as folder:
+                self.program(
+                    "import subprocess\n"
+                    f"child = subprocess.Popen([sys.executable, '-c', {child!r}], stdout=subprocess.PIPE)\n"
+                    f"child.stdout.readline(); print(child.pid, flush=True)\n{body}"
+                )
+                pid = int(run(["demo"], self.programs, Path(folder), 2)["output"].splitlines()[0])
+                for _ in range(100):
+                    try:
+                        state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rpartition(")")[2].split()[0]
+                    except FileNotFoundError:
+                        break
+                    if state == "Z":  # Ended, and only waits for init to collect it.
+                        break
+                    time.sleep(0.05)
+                else:
+                    self.fail(f"process {pid} is still running")
 
     def test_a_program_that_was_not_built_is_an_error(self):
         with self.assertRaisesRegex(CaptureError, "no program named demo"):

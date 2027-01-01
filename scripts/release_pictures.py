@@ -45,6 +45,7 @@ AUTHOR = "github-actions[bot]"
 PAGE_SIZE = 100
 MAX_PAGES = 20
 # GitHub takes 65,536 characters in a comment.
+MAX_COMMENT = 65_536
 MAX_TRANSCRIPT = 24_000
 MAX_CAPTURE_FILE = 8 * 1024 * 1024
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -166,20 +167,28 @@ def store(target: Target, pictures: dict[str, bytes], run_id: str, api: Api) -> 
     return commit["sha"]
 
 
+def fence_for(text: str) -> str:
+    """Return a code fence that the text cannot close."""
+    return "`" * max(3, 1 + max(map(len, re.findall(r"`+", text)), default=0))
+
+
 def transcript(side: str, runs: list[dict[str, str]]) -> str:
     """Return the same output as text, for anyone who cannot see the picture."""
     text = "\n\n".join(
         "\n".join(filter(None, (f"$ {run['command']}", run["output"], f"[{run['ended']}]"))) for run in runs
     )
-    if len(text) > MAX_TRANSCRIPT:
-        text = f"{text[:MAX_TRANSCRIPT]}\n[the rest is left out]"
-    fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", text)), default=0))
+    # A fence has to be longer than any run of backticks in the text, and counts twice.
+    limit = max(MAX_TRANSCRIPT - 2 * len(fence_for(text)), MAX_TRANSCRIPT // 3)
+    if len(text) > limit:
+        text = f"{text[:limit]}\n[the rest is left out]"
+    fence = fence_for(text)
     return f"{side.capitalize()}:\n\n{fence}text\n{text}\n{fence}"
 
 
 def pictures_comment(target: Target, commit: str, runs: dict[str, list[dict[str, str]]], build: str, run_url: str) -> str:
     """Write the comment that shows both pictures."""
-    address = f"https://raw.githubusercontent.com/{target.repository}/{commit}"
+    # This address also works in a private repository, for everyone who can read it.
+    address = f"https://github.com/{target.repository}/raw/{commit}"
     commands = ", ".join(f"`{run['command']}`" for run in runs["after"])
     return f"""{done_marker(target)}
 ### Before and after this release
@@ -257,6 +266,8 @@ def publish(args: argparse.Namespace, api: Api = github) -> int:
         pictures = {side: picture(side, target, runs[side]) for side in SIDES}
         commit = store(target, pictures, args.run_id, api)
         body, failed = pictures_comment(target, commit, runs, args.build, args.run_url), ""
+        if len(body) > MAX_COMMENT:
+            raise PicturesError("the comment with the commands is longer than GitHub allows")
     except (PicturesError, CaptureError, OSError, ValueError) as error:
         failed = str(error)
         body = failure_comment(target, failed, args.run_url)

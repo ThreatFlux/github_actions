@@ -14,6 +14,7 @@ that keeps running, such as a server, is stopped like with Ctrl+C.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -28,6 +29,7 @@ from pathlib import Path
 
 MAX_COMMANDS = 10
 MAX_OUTPUT = 32 * 1024
+CUT = "\n[the rest of the output is left out]"
 # A release build of a large workspace on a small runner.
 BUILD_TIMEOUT = 40 * 60
 RUN_SECONDS = 10.0
@@ -70,8 +72,9 @@ def clean(raw: bytes, folders: dict[str, str]) -> str:
     text = CONTROLS.sub("", text)
     for folder, shown in folders.items():
         text = text.replace(folder, shown)
-    if len(raw) > MAX_OUTPUT:
-        text += "\n[the rest of the output is left out]"
+    # Expanded tabs count too: the publisher takes no longer text than this.
+    if len(raw) > MAX_OUTPUT or len(text) > MAX_OUTPUT:
+        text = text[:MAX_OUTPUT - len(CUT)] + CUT
     return text.rstrip()
 
 
@@ -85,6 +88,12 @@ def stop(process: subprocess.Popen, seconds: float) -> str:
         process.wait()
         return f"still running after {seconds:g} seconds, killed because it ignored Ctrl+C"
     return f"still running after {seconds:g} seconds, stopped with Ctrl+C"
+
+
+def end_group(process: subprocess.Popen) -> None:
+    """Kill whatever the program left running, so that it cannot disturb the next one."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
 
 
 def run(arguments: list[str], programs: dict[str, Path], root: Path, seconds: float) -> dict:
@@ -110,6 +119,8 @@ def run(arguments: list[str], programs: dict[str, Path], root: Path, seconds: fl
             process.wait(timeout=seconds)
         except subprocess.TimeoutExpired:
             note = stop(process, seconds)
+        finally:
+            end_group(process)
         output.seek(0)
         raw = output.read(MAX_OUTPUT + 1)
     code = process.returncode

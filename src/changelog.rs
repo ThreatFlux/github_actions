@@ -41,7 +41,9 @@ pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> Str
         if date_in(heading).is_some() {
             return source.to_owned();
         }
-        return replace(source, &section.heading, &format!("## [{version}] - {date}{newline}"));
+        let heading = format!("## [{version}] - {date}{newline}");
+        let dated = replace(source, &section.heading, &heading);
+        return update_compare_links(&dated, version, newline);
     }
 
     let heading = format!("## [{version}] - {date}{newline}");
@@ -171,29 +173,33 @@ fn date_in(heading: &str) -> Option<String> {
 }
 
 /// Point `[Unreleased]: …/compare/v1.2.2...HEAD` at the new version, and add the
-/// comparison for that version below it. Any other link is left alone.
+/// comparison for that version below it. Any other link is left alone, and so is
+/// an example in a code block.
 fn update_compare_links(source: &str, version: &str, newline: &str) -> String {
     let Ok(pattern) = Regex::new(
-        r"(?m)^\[(?P<name>[Uu]nreleased)\]:[ \t]*(?P<url>\S+/compare/)(?P<from>\S+?)\.\.\.HEAD[ \t]*(?P<cr>\r?)$",
+        r"^\[(?P<name>[Uu]nreleased)\]:[ \t]*(?P<url>\S+/compare/)(?P<from>\S+?)\.\.\.HEAD[ \t]*$",
     ) else {
         return source.to_owned();
     };
-    let Some(link) = pattern.captures(source) else {
+    let parser = Parser::new_ext(source, Options::empty());
+    let definitions = parser.reference_definitions();
+    let Some(span) = definitions.get("unreleased").map(|definition| definition.span.clone()) else {
         return source.to_owned();
     };
-    let (Some(whole), name, url, from) = (link.get(0), &link["name"], &link["url"], &link["from"])
-    else {
+    let whole = span.start..span.start + source[span].trim_end().len();
+    let Some(link) = pattern.captures(&source[whole.clone()]) else {
         return source.to_owned();
     };
+    let (name, url, from) = (&link["name"], &link["url"], &link["from"]);
     let prefix = from.find(|first: char| first.is_ascii_digit()).map_or("", |at| &from[..at]);
     let to = format!("{prefix}{version}");
-    let own = if source.contains(&format!("[{version}]: ")) {
+    let own = if definitions.get(version).is_some() {
         String::new()
     } else {
         format!("{newline}[{version}]: {url}{from}...{to}")
     };
-    let links = format!("[{name}]: {url}{to}...HEAD{own}{}", &link["cr"]);
-    replace(source, &whole.range(), &links)
+    let links = format!("[{name}]: {url}{to}...HEAD{own}");
+    replace(source, &whole, &links)
 }
 
 fn insert(source: &str, at: usize, text: &str) -> String {

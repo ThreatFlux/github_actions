@@ -71,6 +71,8 @@ jobs:
           --pull="$PULL" --head="$HEAD" --commands="$COMMANDS"
       - name: Checkout the release commit and its parent
         if: steps.plan.outputs.needed == 'true'
+        # Without the sources the capture fails, which the next job reports.
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.head }}
@@ -125,6 +127,10 @@ jobs:
     if: ${{ !cancelled() && needs.capture.outputs.needed == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # One at a time, so that an older run cannot overwrite the comment of a newer one.
+    concurrency:
+      group: release-pictures-${{ github.repository }}-${{ inputs.pull-request }}
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
