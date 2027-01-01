@@ -9,7 +9,9 @@ use std::{
 use anyhow::{Result, bail, ensure};
 use toml_edit::{DocumentMut, Item, TableLike};
 
-use crate::resolver::{cargo_home, joined, named_paths, patch_paths, source_paths};
+use crate::resolver::{
+    cargo_home, joined, named_paths, patch_paths, source_paths, workspace_places,
+};
 
 /// A path that a file of the checkout names, and the same one as its copy names it.
 pub type Paths = (PathBuf, PathBuf);
@@ -148,46 +150,10 @@ fn packaged_manifests(source: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let manifest = package.join("Cargo.toml");
         let Ok(text) = fs::read_to_string(&manifest) else { continue };
         let document = text.parse::<DocumentMut>().unwrap_or_default();
-        // The lints do not matter for a lockfile
-        let tables = document.iter().filter(|(name, _)| *name != "lints");
-        if tables.filter_map(|(_, item)| item.as_table_like()).any(inherits) {
-            places.extend(workspace_places(&package, &document));
-        }
+        places.extend(workspace_places(&package, &document));
         manifests.push(manifest);
     }
     (manifests, places)
-}
-
-/// Where Cargo looks for the manifest of the workspace of a package: where that says, or in each
-/// directory above up to the first workspace.
-fn workspace_places(package: &Path, document: &DocumentMut) -> Vec<PathBuf> {
-    // Older manifests can have the other name
-    let details = document.get("package").or_else(|| document.get("project"));
-    let named = details.and_then(|package| package.get("workspace"));
-    if let Some(named) = named.and_then(Item::as_str) {
-        return vec![joined(package, Path::new(named)).join("Cargo.toml")];
-    }
-    let mut places = Vec::new();
-    for directory in package.ancestors().skip(1) {
-        let manifest = directory.join("Cargo.toml");
-        let text = fs::read_to_string(&manifest).unwrap_or_default();
-        places.push(manifest);
-        let document = text.parse::<DocumentMut>().unwrap_or_default();
-        let workspace = document.get("workspace").and_then(Item::as_table_like);
-        // One with exclusions can leave this package out, and then Cargo looks further
-        if workspace.is_some_and(|workspace| !workspace.contains_key("exclude")) {
-            break;
-        }
-    }
-    places
-}
-
-/// Whether something in a table of a manifest comes from a workspace.
-fn inherits(table: &dyn TableLike) -> bool {
-    table.iter().any(|(name, item)| {
-        name == "workspace" && item.as_bool() == Some(true)
-            || item.as_table_like().is_some_and(inherits)
-    })
 }
 
 /// Whether a configuration says where a package comes from. Others, such as one with the token

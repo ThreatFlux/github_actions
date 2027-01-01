@@ -172,8 +172,8 @@ impl Workspace {
     }
 
     /// The directories of the path dependencies of a package that is not in this workspace,
-    /// and the manifest of the workspace that it can inherit from.
-    fn dependencies_of(&self, manifest: &Path) -> Result<(Option<PathBuf>, Vec<PathBuf>)> {
+    /// and the manifests of the workspace that it can inherit from, and of those above it.
+    fn dependencies_of(&self, manifest: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
         let error = match Self::read(manifest, &self.root) {
             Ok(workspace) => {
                 let file = manifest.canonicalize()?;
@@ -182,20 +182,22 @@ impl Workspace {
                 };
                 let package = workspace.packages.iter().find(is_this);
                 let paths = package.into_iter().flat_map(|package| package.paths(false)).collect();
-                return Ok((Some(workspace.root.join("Cargo.toml")), paths));
+                return Ok((vec![workspace.root.join("Cargo.toml")], paths));
             }
             Err(error) => error,
         };
         // Cargo can use a package for the lockfile and still refuse it on its own, for example
         // if the workspace above does not list it
-        let text = std::fs::read_to_string(manifest)?;
-        let paths =
-            text.parse::<DocumentMut>().ok().and_then(|document| path_dependencies(&document));
-        let paths = paths.ok_or(error).with_context(|| {
+        let directory = manifest.parent().unwrap_or(manifest);
+        let document = std::fs::read_to_string(manifest)?.parse::<DocumentMut>().ok();
+        let known = document.and_then(|document| {
+            Some((path_dependencies(&document)?, workspace_places(directory, &document)))
+        });
+        let (paths, mut workspaces) = known.ok_or(error).with_context(|| {
             format!("failed to find the dependencies of '{}'", manifest.display())
         })?;
-        let directory = manifest.parent().unwrap_or(manifest);
-        Ok((None, paths.iter().map(|path| joined(directory, Path::new(path))).collect()))
+        workspaces.retain(|manifest| manifest.is_file());
+        Ok((workspaces, paths.iter().map(|path| joined(directory, Path::new(path))).collect()))
     }
 }
 
@@ -281,6 +283,43 @@ fn path_dependencies(manifest: &DocumentMut) -> Option<Vec<String>> {
         }
     }
     Some(paths)
+}
+
+/// Where Cargo looks for the manifest of the workspace that a package inherits from: where the
+/// package says, or in each directory above up to the first workspace. Nowhere if it inherits
+/// nothing, or only its lints, which do not matter for a lockfile.
+pub fn workspace_places(package: &Path, document: &DocumentMut) -> Vec<PathBuf> {
+    let mut tables = document.iter().filter(|(name, _)| *name != "lints");
+    if !tables.any(|(_, item)| item.as_table_like().is_some_and(inherits)) {
+        return Vec::new();
+    }
+    // Older manifests can have the other name
+    let details = document.get("package").or_else(|| document.get("project"));
+    let named = details.and_then(|package| package.get("workspace"));
+    if let Some(named) = named.and_then(Item::as_str) {
+        return vec![joined(package, Path::new(named)).join("Cargo.toml")];
+    }
+    let mut places = Vec::new();
+    for directory in package.ancestors().skip(1) {
+        let manifest = directory.join("Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap_or_default();
+        places.push(manifest);
+        let document = text.parse::<DocumentMut>().unwrap_or_default();
+        let workspace = document.get("workspace").and_then(Item::as_table_like);
+        // One with exclusions can leave this package out, and then Cargo looks further
+        if workspace.is_some_and(|workspace| !workspace.contains_key("exclude")) {
+            break;
+        }
+    }
+    places
+}
+
+/// Whether something in a table of a manifest comes from a workspace.
+fn inherits(table: &dyn TableLike) -> bool {
+    table.iter().any(|(name, item)| {
+        name == "workspace" && item.as_bool() == Some(true)
+            || item.as_table_like().is_some_and(inherits)
+    })
 }
 
 fn run_cargo(command: &str, args: &[&str], manifest: &Path, directory: &Path) -> Result<String> {

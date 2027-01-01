@@ -328,3 +328,36 @@ fn a_pull_request_needs_the_settings_that_include_patches() {
         assert_proposal(case, &propose(&dir, &on_base), message);
     }
 }
+
+/// Cargo takes the version of a path dependency from the workspace that it names, and still
+/// refuses the package on its own if that workspace does not list it.
+#[test]
+fn a_pull_request_needs_the_workspace_that_a_package_names() {
+    let workspace =
+        |version: &str| format!("[workspace]\n[workspace.package]\nversion = \"{version}\"\n");
+    let manifest = format!("{MANIFEST}member = {{ path = \"member\" }}\n");
+    for (details, place) in
+        [("workspace = \"../policy\"\n", "policy/Cargo.toml"), ("", "packages/Cargo.toml")]
+    {
+        for (version, message) in [("0.1.0", ""), ("0.2.0", "on the base branch differs")] {
+            let dir = checkout();
+            let place_of_member = if details.is_empty() { "packages/member" } else { "member" };
+            let manifest = manifest.replace("\"member\"", &format!("\"{place_of_member}\""));
+            let member =
+                format!("[package]\nname = \"member\"\n{details}version.workspace = true\n");
+            package(&dir, place_of_member, &member);
+            fs::create_dir_all(dir.path().join(place).parent().expect("parent"))
+                .expect("directory");
+            fs::write(dir.path().join(place), workspace("0.1.0")).expect("workspace");
+            fs::write(dir.path().join("Cargo.toml"), &manifest).expect("manifest");
+            track(dir.path(), "");
+            let files = [
+                ("Cargo.toml", &*manifest),
+                ("Cargo.lock", LOCKFILE),
+                (&format!("{place_of_member}/Cargo.toml"), &member),
+                (place, &workspace(version)),
+            ];
+            assert_proposal(place, &propose(&dir, &files), message);
+        }
+    }
+}
