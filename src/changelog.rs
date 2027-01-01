@@ -10,7 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag};
 use regex::Regex;
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
@@ -18,33 +18,56 @@ const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 /// What the section says when there is neither an entry nor a listed commit.
 const MAINTENANCE_ENTRY: &str = "### Changed\n\n- Maintenance release without functional changes.";
 
-/// One `##` section: its heading line, what that says and where its text ends.
+/// One `##` section: its heading, what that says and where its text ends.
 struct Section {
     heading: Range<usize>,
-    /// The heading without its marks: what it says, and where that is.
+    /// The heading as readers see it, and where its source is without the marks.
     text: String,
     content: Range<usize>,
-    links: Vec<Range<usize>>,
+    has_link: bool,
+    /// The end of the last block, which leaves link definitions below it out.
     end: usize,
     /// Whether anything but empty subheadings and comments is in it.
     has_entries: bool,
+    closed: bool,
 }
 
 impl Section {
-    const fn new(heading: Range<usize>, end: usize) -> Self {
+    const fn new(heading: Range<usize>) -> Self {
         Self {
             text: String::new(),
             content: heading.end..heading.start,
-            links: Vec::new(),
+            has_link: false,
+            end: heading.end,
             heading,
-            end,
             has_entries: false,
+            closed: false,
+        }
+    }
+
+    /// Take in an event, `depth` blocks deep, of this section or its heading.
+    fn read(
+        &mut self,
+        event: &Event,
+        range: Range<usize>,
+        depth: usize,
+        heading: Option<HeadingLevel>,
+    ) {
+        match heading {
+            // A title ends the section, so what follows is in none.
+            Some(HeadingLevel::H1) => self.closed = true,
+            _ if self.closed => {}
+            _ if depth == 0 => self.end = range.end,
+            Some(HeadingLevel::H2) => self.read_heading(event, range),
+            Some(_) => {}
+            None => self.has_entries |= matches!(event, Event::Text(_) | Event::Code(_)),
         }
     }
 
     fn read_heading(&mut self, event: &Event, range: Range<usize>) {
         match event {
-            Event::Start(Tag::Link { .. }) => self.links.push(range.clone()),
+            Event::Start(Tag::Heading { .. }) => return,
+            Event::Start(Tag::Link { .. }) => self.has_link = true,
             Event::Text(text) | Event::Code(text) => self.text.push_str(text),
             Event::SoftBreak | Event::HardBreak => self.text.push(' '),
             _ => {}
@@ -66,33 +89,21 @@ impl Section {
         }
     }
 
-    /// The link that the version in the heading is, such as `[1.2.3](url)`.
-    fn name_link(&self) -> Option<&Range<usize>> {
-        self.links.first().filter(|link| link.start == self.content.start)
-    }
-
-    /// The heading with a date. Links stay as they are written; other text after
-    /// the version, such as `Unreleased`, makes way for the date.
-    fn dated_heading(&self, source: &str, version: &str, date: &str) -> String {
-        let (name, end) = self.name_link().map_or_else(
-            || {
-                let content = &source[self.content.clone()];
-                let length = if content.starts_with('[') {
-                    content.find(']').map(|at| at + 1)
-                } else {
-                    content.find(char::is_whitespace)
-                };
-                let length = length.unwrap_or(content.len());
-                (format!("[{version}]"), self.content.start + length)
-            },
-            |link| (source[link.clone()].to_owned(), link.end),
-        );
-        let rest = if self.links.iter().any(|link| link.start >= end) {
-            format!(" {}", source[end..self.content.end].trim())
-        } else {
-            String::new()
-        };
-        format!("## {name} - {date}{rest}")
+    /// The heading with a date after it. Links, emphasis and a title stay as they
+    /// are written. Only a word like `Unreleased` at the end makes way.
+    fn dated_heading(&self, source: &str, date: &str) -> String {
+        let content = source[self.content.clone()].split_whitespace().collect::<Vec<_>>().join(" ");
+        let open =
+            Regex::new(r"(?i)[\s(:\u{2013}\u{2014}-]+(?:unreleased|tbd|tba|pending|planned)\)?$")
+                .ok()
+                .and_then(|word| word.find(&content))
+                .map_or(content.len(), |word| word.start());
+        let content = &content[..open];
+        let version = content.trim_start_matches('[').trim_end_matches(']').trim_start_matches('v');
+        if !self.has_link && version == self.name() {
+            return format!("## [{version}] - {date}");
+        }
+        format!("## {content} - {date}")
     }
 }
 
@@ -109,10 +120,11 @@ pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> Str
         if date_in(&section.text).is_some() {
             return source.to_owned();
         }
-        let linked = section.name_link().is_some();
-        let heading = format!("{}{newline}", section.dated_heading(source, version, date));
-        let dated = replace(source, &section.heading, &heading);
-        return update_compare_links(&dated, version, !linked, newline);
+        let heading = section.dated_heading(source, date);
+        // A heading with its own link needs no comparison to link to.
+        let own = heading.contains(&format!("[{version}]")) && !section.has_link;
+        let dated = replace(source, &section.heading, &format!("{heading}{newline}"));
+        return update_compare_links(&dated, version, own, newline);
     }
 
     let heading = format!("## [{version}] - {date}{newline}");
@@ -171,60 +183,38 @@ fn civil_date(days: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-/// Read the `##` sections as Markdown, so that headings in code blocks and
-/// comments do not count.
+/// Read the `##` sections as Markdown, so that headings in code blocks, comments,
+/// quotes and lists do not count.
 fn sections(source: &str) -> Vec<Section> {
     let mut sections: Vec<Section> = Vec::new();
-    // The level of the heading that the events are in.
+    // How many blocks and inline marks the events are in, and the level of the
+    // outermost one if it is a heading.
+    let mut depth = 0_usize;
     let mut heading = None;
     for (event, range) in Parser::new_ext(source, Options::empty()).into_offset_iter() {
+        if depth == 0 {
+            heading = top_level_heading(&event);
+            if heading == Some(HeadingLevel::H2) {
+                sections.push(Section::new(range.clone()));
+            }
+        }
         match event {
-            Event::Start(Tag::Heading { level, .. }) => {
-                heading = Some(level);
-                if level <= HeadingLevel::H2
-                    && let Some(open) = last_open(&mut sections, source)
-                {
-                    open.end = range.start;
-                }
-                if level == HeadingLevel::H2 {
-                    sections.push(Section::new(range, source.len()));
-                }
-            }
-            Event::End(TagEnd::Heading(_)) => heading = None,
-            event if heading == Some(HeadingLevel::H2) => {
-                if let Some(section) = sections.last_mut() {
-                    section.read_heading(&event, range);
-                }
-            }
-            event if heading.is_none() && is_visible(&event) => {
-                if let Some(open) = last_open(&mut sections, source) {
-                    open.has_entries = true;
-                }
-            }
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
             _ => {}
         }
-    }
-    // The link definitions at the end of the file are not part of a section.
-    if let Some(last) = last_open(&mut sections, source) {
-        last.end = first_definition(source, last.heading.end).unwrap_or(last.end);
+        if let Some(section) = sections.last_mut() {
+            section.read(&event, range, depth, heading);
+        }
     }
     sections
 }
 
-/// Where the first link definition after `from` starts.
-fn first_definition(source: &str, from: usize) -> Option<usize> {
-    let parser = Parser::new_ext(source, Options::empty());
-    let definitions = parser.reference_definitions().iter();
-    definitions.map(|(_, link)| link.span.start).filter(|start| *start >= from).min()
-}
-
-const fn is_visible(event: &Event) -> bool {
-    matches!(event, Event::Text(_) | Event::Code(_))
-}
-
-/// The section that the text is still in.
-fn last_open<'a>(sections: &'a mut [Section], source: &str) -> Option<&'a mut Section> {
-    sections.last_mut().filter(|section| section.end == source.len())
+const fn top_level_heading(event: &Event) -> Option<HeadingLevel> {
+    match event {
+        Event::Start(Tag::Heading { level, .. }) => Some(*level),
+        _ => None,
+    }
 }
 
 fn date_in(heading: &str) -> Option<String> {
@@ -258,7 +248,9 @@ fn update_compare_links(source: &str, version: &str, own: bool, newline: &str) -
         .map_or("", |number| &from[..number.start()]);
     let to = format!("{prefix}{version}");
     let own = if own && definitions.get(version).is_none() {
-        format!("{newline}[{version}]: {url}{from}...{to}")
+        // What stands before the link, such as the mark of a quote, goes on.
+        let before = source[..whole.start].rsplit('\n').next().unwrap_or_default();
+        format!("{newline}{before}[{version}]: {url}{from}...{to}")
     } else {
         String::new()
     };

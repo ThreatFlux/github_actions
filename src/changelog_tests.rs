@@ -129,10 +129,18 @@ fn a_heading_that_gets_its_date_keeps_every_link_as_written() {
         ("[v1.1.0](<https://example.com/a b>)", "[v1.1.0](<https://example.com/a b>) - 2027-01-02"),
         ("[1.1.0][tag] - Unreleased", "[1.1.0][tag] - 2027-01-02"),
         (
-            "1.1.0 ([diff](https://example.com/2026-12-15))",
-            "[1.1.0] - 2027-01-02 ([diff](https://example.com/2026-12-15))",
+            "**[1.1.0](https://example.com/tag)**",
+            "**[1.1.0](https://example.com/tag)** - 2027-01-02",
         ),
+        ("[**v1.1.0**][tag] (TBD)", "[**v1.1.0**][tag] - 2027-01-02"),
+        (
+            "1.1.0 ([diff](https://example.com/2026-12-15))",
+            "1.1.0 ([diff](https://example.com/2026-12-15)) - 2027-01-02",
+        ),
+        ("[1.1.0] The quick one", "[1.1.0] The quick one - 2027-01-02"),
+        ("<a id=\"new\"></a>1.1.0", "<a id=\"new\"></a>1.1.0 - 2027-01-02"),
         ("v1.1.0 - TBD ##", "[1.1.0] - 2027-01-02"),
+        ("[v1.1.0]", "[1.1.0] - 2027-01-02"),
     ] {
         let rest = "\n\n- Entry.\n\n[tag]: https://example.com/tag\n";
         let source = format!("## {heading}{rest}");
@@ -144,6 +152,51 @@ fn a_heading_that_gets_its_date_keeps_every_link_as_written() {
         assert_eq!(release_date(&source, "1.1.0"), None, "{heading}");
         assert_eq!(release_date(&format!("## {dated}{rest}"), "1.1.0").as_deref(), Some(DATE));
     }
+}
+
+#[test]
+fn only_headings_of_the_document_are_sections() {
+    for example in [
+        "> ## [1.1.0] - 2026-12-15\n>\n> - Example\n\n",
+        "- ## [1.1.0] - 2026-12-15\n\n  Example\n\n",
+        "> # Title\n>\n> ## [Unreleased]\n\n",
+    ] {
+        let source = format!("# Changelog\n\n{example}## [Unreleased]\n\n- Actual fix.\n");
+        assert_eq!(release_date(&source, "1.1.0"), None, "{example}");
+        assert_eq!(
+            date_release(&source, "1.1.0", DATE, NOTES),
+            format!(
+                "# Changelog\n\n{example}## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n- Actual fix.\n"
+            )
+        );
+        // Inside the section it is part of an entry and does not end it.
+        let source =
+            format!("## [Unreleased]\n\n{example}- Actual fix.\n\n## [1.0.0] - 2026-01-01\n");
+        assert_eq!(
+            date_release(&source, "1.1.0", DATE, NOTES),
+            format!(
+                "## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n{example}- Actual fix.\n\n## [1.0.0] - 2026-01-01\n"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_title_ends_a_section_but_not_the_search() {
+    let source = "## [Unreleased]\n\n# History\n\nOld entries.\n\n## [1.1.0] - 2026-01-01\n";
+    assert_eq!(date_release(source, "1.1.0", DATE, NOTES), source);
+    assert!(
+        date_release(source, "1.2.0", DATE, NOTES)
+            .starts_with("## [Unreleased]\n\n## [1.2.0] - 2027-01-02\n\n### Features\n"),
+    );
+}
+
+#[test]
+fn compare_links_in_a_quote_stay_in_it() {
+    let source = "## [Unreleased]\n\n- Entry.\n\n> [Unreleased]: https://example.com/compare/v1.0.0...HEAD\n";
+    assert!(date_release(source, "1.1.0", DATE, NOTES).ends_with(
+        "\n> [Unreleased]: https://example.com/compare/v1.1.0...HEAD\n> [1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n"
+    ));
 }
 
 #[test]

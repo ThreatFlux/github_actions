@@ -135,7 +135,9 @@ take the release notes from it.
 - Without any entry, the section lists the commits of the release, as the
   release notes do.
 - A section for the version that already has a date stays as it is. One without
-  a date gets it.
+  a date gets it, and links and emphasis in its heading stay as written.
+- Only headings of the document itself count, not those in a quote, a list, a
+  code block or a comment.
 - A `[Unreleased]: …/compare/vA.B.C...HEAD` link moves to the new version, and
   the version gets its own comparison link.
 
@@ -153,6 +155,10 @@ A version change shows in `--version` and in banners, which a diff of
 `Cargo.toml` does not. Let the release pull request show them:
 
 ```yaml
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
     uses: ThreatFlux/github_actions/.github/workflows/reusable-auto-release.yml@<sha>
     with:
       create-pr: true
@@ -181,13 +187,14 @@ and the exact commits. A new commit on the pull request gets new pictures.
   and links the run. The pull request stays as it is and the run stays
   green with a warning.
 
-The calling job needs the `contents: write` and `pull-requests: write`
-permissions that `create-pr` already asks for. To add pictures to a release pull
-request that another tool opens, call
+The release job of that workflow asks for all three permissions, also without
+`dispatch-workflows`. To add pictures to a release pull request that another
+tool opens, call
 [`reusable-release-pictures.yml`](../.github/workflows/reusable-release-pictures.yml)
 yourself. It requires three inputs: `pull-request` with the number, `head` with
 the commit, and `commands` with what `release-pictures` holds above. `build` and
-`packages` are optional.
+`packages` are optional. This one needs only `contents: write` and
+`pull-requests: write`.
 
 ## Reusable workflow inputs
 
