@@ -3,16 +3,37 @@
 
 use std::{
     fs,
-    process::{Command, Output},
+    io::Write,
+    process::{Command, Output, Stdio},
 };
 
 use tempfile::TempDir;
 
 use super::{
-    ABSENT, LOCKFILE, MANIFEST, NEW_CHECKSUM, PACKAGED, checkout, packaged_checksum,
+    ABSENT, LOCKFILE, MANIFEST, NEW_CHECKSUM, checkout,
     packages::{Proposal, package, propose_with_home},
     read, server, text, track, update_command,
 };
+
+/// The package in the source of [`checkout`].
+pub const PACKAGED: &str = "[package]\nname = \"leaf\"\nversion = \"1.1.0\"\nedition = \"2024\"\n";
+
+pub fn packaged_checksum(package: &str) -> String {
+    format!(r#"{{"files":{{}},"package":"{package}"}}"#)
+}
+
+/// The hash that Git gives to a file with this content.
+pub fn hash_of(content: &str) -> String {
+    let mut git = Command::new("git")
+        .args(["hash-object", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("git");
+    git.stdin.take().expect("input").write_all(content.as_bytes()).expect("input");
+    let output = git.wait_with_output().expect("git");
+    String::from_utf8(output.stdout).expect("hash").trim().to_owned()
+}
 
 /// A checkout whose package source has a package `mid` that needs exactly `leaf` 1.0.0, in its
 /// own manifest or as the workspace says.

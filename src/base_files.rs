@@ -52,17 +52,37 @@ impl BaseFiles {
                 "'{path}' on the base branch differs from the file this update was built from; bring the checkout up to date with it and run again"
             );
         }
+        self.ensure_same_links(&mut files, github, options)?;
+        self.ensure_absent(&mut files, options)?;
+        if let Some(known) = &self.lockfiles {
+            let files = files.all()?;
+            ensure_known(known, &files)?;
+            self.packages.ensure_same(&files)?;
+        }
+        Ok(())
+    }
+
+    fn ensure_same_links(
+        &self,
+        files: &mut TreeFiles<'_>,
+        github: &GitHubClient,
+        options: &PullRequestOptions,
+    ) -> Result<()> {
         for (link, target) in &self.links {
             let path = relative_repository_path(&options.repo_root, link)?;
             let on_base = files
                 .link_sha(&path)?
-                .map(|sha| github.release_source_blob(owner, repo, &path, &sha))
+                .map(|sha| github.release_source_blob(&options.owner, &options.repo, &path, &sha))
                 .transpose()?;
             ensure!(
                 on_base.is_some_and(|on_base| on_base.as_ref() == target.as_bytes()),
                 "'{path}' is not the same link on the base branch as in the checkout; bring the checkout up to date with it and run again"
             );
         }
+        Ok(())
+    }
+
+    fn ensure_absent(&self, files: &mut TreeFiles<'_>, options: &PullRequestOptions) -> Result<()> {
         for file in &self.absent {
             let path = relative_repository_path(&options.repo_root, file)?;
             if let Some(link) = files.link_above(&path)? {
@@ -74,11 +94,6 @@ impl BaseFiles {
                 !files.has(&path)?,
                 "'{path}' is on the base branch, and Git does not track it in the checkout; bring the checkout up to date with it and run again"
             );
-        }
-        if let Some(known) = &self.lockfiles {
-            let files = files.all()?;
-            ensure_known(known, &files)?;
-            self.packages.ensure_same(&files)?;
         }
         Ok(())
     }

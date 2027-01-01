@@ -12,13 +12,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
-    io::Write,
     path::Path,
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
 };
 
 use mockito::{Matcher, Mock, Server, ServerGuard};
 use tempfile::TempDir;
+
+use sources::{PACKAGED, hash_of, packaged_checksum};
 
 const MANIFEST: &str = r#"[package]
 name = "demo"
@@ -47,25 +48,6 @@ const NEW_CHECKSUM: &str = "1111111111111111111111111111111111111111111111111111
 const SETTINGS: &str =
     "[source.crates-io]\nreplace-with = \"local\"\n[source.local]\ndirectory = \"vendor\"\n";
 const WORKFLOW: &str = "steps:\n  - uses: actions/checkout@v4\n";
-
-const PACKAGED: &str = "[package]\nname = \"leaf\"\nversion = \"1.1.0\"\nedition = \"2024\"\n";
-
-fn packaged_checksum(package: &str) -> String {
-    format!(r#"{{"files":{{}},"package":"{package}"}}"#)
-}
-
-/// The hash that Git gives to a file with this content.
-fn hash_of(content: &str) -> String {
-    let mut git = Command::new("git")
-        .args(["hash-object", "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("git");
-    git.stdin.take().expect("input").write_all(content.as_bytes()).expect("input");
-    let output = git.wait_with_output().expect("git");
-    String::from_utf8(output.stdout).expect("hash").trim().to_owned()
-}
 
 /// A checkout whose dependency `leaf` can go from 1.0.0 to 1.1.0. Cargo finds
 /// 1.1.0 in the vendored source, so it needs no network.

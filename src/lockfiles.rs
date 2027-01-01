@@ -79,6 +79,27 @@ struct Refresh {
     lost: BTreeSet<String>,
 }
 
+impl Refresh {
+    /// Stop if the lockfiles can depend on something that a pull request cannot have. Returns
+    /// the packages in the checkout that Cargo read, and the links to them.
+    fn check(
+        &self,
+        repo_root: &Path,
+        deleted: &BTreeSet<PathBuf>,
+    ) -> Result<(PackageSources, BTreeSet<PathBuf>)> {
+        // Cargo read nothing without a lockfile
+        if !self.sources.is_empty() {
+            ensure_tracked(repo_root, &self.sources, &self.settings, deleted)?;
+        }
+        if let Some(package) = self.lost.first() {
+            bail!(
+                "the lockfile has the package '{package}' of this repository, which Cargo does not use in the checkout"
+            );
+        }
+        PackageSources::read(repo_root, &self.packages)
+    }
+}
+
 /// Refresh the lockfiles for `manifest_updates` without a change to the checkout.
 /// Only lockfiles that Git tracks are part of the result.
 pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Result<LockfilePlan> {
@@ -95,13 +116,7 @@ pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Resu
     plan.base.lockfiles = Some(covered);
     let refresh = refresh_in_copy(repo_root.parent(), &repo_root, manifest_updates, &manifests)
         .and_then(|refresh| {
-            if !manifests.is_empty() {
-                ensure_tracked(&repo_root, &refresh.sources, &refresh.settings, &deleted)?;
-            }
-            if let Some(package) = refresh.lost.first() {
-                bail!("the lockfile has the package '{package}' of this repository, which Cargo does not use in the checkout");
-            }
-            let packages = PackageSources::read(&repo_root, &refresh.packages)?;
+            let packages = refresh.check(&repo_root, &deleted)?;
             Ok((refresh, packages))
         });
     match refresh {
