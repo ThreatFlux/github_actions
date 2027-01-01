@@ -18,8 +18,9 @@ use clap::{Args, Parser, Subcommand};
 use github_actions_maintainer::{
     CargoUpdateOptions, CargoUpdater, CratesIoClient, FileUpdate, GitHubClient, LockfilePlan,
     PinMode, PinOptions, PolicyOptions, PolicyReport, PolicyScanner, PullRequestOptions,
-    RemoteUpdatePublisher, UpdateChange, UpdateMode, UpdateOptions, WorkflowPinner,
-    WorkflowUpdater, find_lockfiles, plan_lockfiles, refresh_lockfiles, write_file_updates,
+    PullRequestResult, RemoteUpdatePublisher, UpdateChange, UpdateMode, UpdateOptions,
+    WorkflowPinner, WorkflowUpdater, find_lockfiles, plan_lockfiles, refresh_lockfiles,
+    write_file_updates,
 };
 use release_cli::{ReleaseArgs, run_release};
 
@@ -531,30 +532,18 @@ fn propose_updates(
     github: GitHubClient,
 ) -> Result<()> {
     let lockfiles = plan_lockfiles(&repo_args.repo, &plan.manifests)?;
-    let note = lockfile_note(&lockfiles);
-    plan.files.extend(lockfiles.updates);
+    plan.files.extend(lockfiles.updates.iter().cloned());
     if dry_run {
+        warn_about_lockfiles(&lockfiles, None);
         println!(
             "Would create a pull request with {} dependency updates across {} files.",
             plan.changes.len(),
             count_changed_files(&plan.files)
         );
     } else {
-        let (owner, repo) = resolve_remote_repository(&repo_args)?;
-        let options = PullRequestOptions {
-            repo_root: repo_args.repo,
-            owner,
-            repo,
-            base_branch: repo_args.base_branch,
-            branch_name: repo_args.branch_name,
-            labels: parse_labels(&repo_args.labels),
-            title: repo_args.title,
-            commit_message: repo_args.commit_message,
-            sources: lockfiles.sources,
-        };
-        let result = RemoteUpdatePublisher::new(github)
-            .publish_with_note(&plan.files, &plan.changes, note.as_deref(), &options)?
-            .expect("remote publish returns a pull request result when changes exist");
+        let result = publish_updates(&plan, &lockfiles, repo_args, github);
+        warn_about_lockfiles(&lockfiles, result.as_ref().ok());
+        let result = result?;
         println!(
             "Created pull request #{} on branch {}: {}",
             result.number, result.branch_name, result.url
@@ -569,29 +558,65 @@ fn names_of(lockfiles: &[PathBuf]) -> String {
     names.collect::<Vec<_>>().join(", ")
 }
 
-/// Warn about the lockfiles that a pull request does not update, and return a
-/// note for its description when that breaks builds with `--locked`.
+fn publish_updates(
+    plan: &PlannedUpdates,
+    lockfiles: &LockfilePlan,
+    repo_args: RepoArgs,
+    github: GitHubClient,
+) -> Result<PullRequestResult> {
+    let (owner, repo) = resolve_remote_repository(&repo_args)?;
+    let options = PullRequestOptions {
+        repo_root: repo_args.repo,
+        owner,
+        repo,
+        base_branch: repo_args.base_branch,
+        branch_name: repo_args.branch_name,
+        labels: parse_labels(&repo_args.labels),
+        title: repo_args.title,
+        commit_message: repo_args.commit_message,
+        sources: lockfiles.sources.clone(),
+    };
+    let note = lockfile_note(lockfiles);
+    let result = RemoteUpdatePublisher::new(github)
+        .publish_with_note(&plan.files, &plan.changes, note.as_deref(), &options)?
+        .expect("remote publish returns a pull request result when changes exist");
+    Ok(result)
+}
+
+/// The note in a pull request that does not update each lockfile. The output of Cargo can
+/// name local paths and package sources, so it stays in the log.
 fn lockfile_note(plan: &LockfilePlan) -> Option<String> {
+    (!plan.stale.is_empty()).then(|| format!(
+        "This pull request does not update {}. Builds with `--locked` can fail until you run `cargo update --workspace` next to each lockfile on this branch. The warning in the log of the run that opened it has the reason. If Cargo could not find a version, correct the version or the package source first.",
+        names_of(&plan.stale)
+    ))
+}
+
+/// Warn in the log about the lockfiles that a pull request does not update. Only one that
+/// was `created` has a branch to correct that on, not a preview or a run that failed.
+fn warn_about_lockfiles(plan: &LockfilePlan, created: Option<&PullRequestResult>) {
     if !plan.untracked.is_empty() {
-        println!(
-            "::warning::This pull request leaves {} out, because Git does not track it.",
-            names_of(&plan.untracked)
+        let pull_request = created.map_or_else(
+            || String::from("The pull request would leave"),
+            |created| format!("Pull request #{} leaves", created.number),
         );
+        let names = names_of(&plan.untracked);
+        println!("::warning::{pull_request} {names} out, because Git does not track it.");
     }
     if plan.stale.is_empty() {
-        return None;
+        return;
     }
-    let note = format!(
-        "This pull request does not update {}. Builds with `--locked` can fail until you run `cargo update --workspace` next to each lockfile on this branch.",
-        names_of(&plan.stale)
+    let names = names_of(&plan.stale);
+    let warning = created.map_or_else(
+        || format!("The pull request would not update {names}, so builds with `--locked` could fail there."),
+        |created| format!(
+            "Pull request #{} does not update {names}. Builds with `--locked` can fail until you run `cargo update --workspace` next to each lockfile on branch {}.",
+            created.number, created.branch_name
+        ),
     );
     // A workflow command ends at the end of the line.
     let reason = plan.reason.split_whitespace().collect::<Vec<_>>().join(" ");
-    println!("::warning::{note} Reason: {reason}");
-    // The output of Cargo can name local paths and package sources, so it stays in the log.
-    Some(format!(
-        "{note} The warning in the log of the run that opened it has the reason. If Cargo could not find a version, correct the version or the package source first."
-    ))
+    println!("::warning::{warning} Reason: {reason}");
 }
 
 fn parse_labels(raw: &str) -> Vec<String> {

@@ -331,8 +331,38 @@ fn a_pull_request_without_cargo_names_the_stale_lockfile() {
     let printed = text(&output);
     assert!(output.status.success(), "{printed}");
     assert!(printed.contains("Reason: `cargo` could not be run"), "{printed}");
+    assert!(printed.contains("::warning::Pull request #7 does not update `Cargo.lock`"));
+    assert!(printed.contains("next to each lockfile on branch updates"), "{printed}");
     manifest.assert();
     pull.assert();
+}
+
+/// A preview and a run that fails have no branch on which someone could update the lockfile.
+#[cfg(unix)]
+#[test]
+fn without_a_pull_request_the_warning_names_no_branch() {
+    let path = path_with_git();
+    let changed = format!("{MANIFEST}\n");
+    for (is_preview, ignored) in [(true, ""), (false, ""), (true, "*.lock"), (false, "*.lock")] {
+        let dir = checkout();
+        track(dir.path(), ignored);
+        let (mut server, mocks) = server();
+        let _base = base(&mut server, &[("Cargo.toml", &changed), ("Cargo.lock", LOCKFILE)]);
+        let last = if is_preview { &["--cargo", "--dry-run"][..] } else { &["--cargo"] };
+        let output = update(dir.path(), &server, Some(path.path()), &[&PROPOSE[..], last].concat());
+        let printed = text(&output);
+        assert_eq!(output.status.success(), is_preview, "{printed}");
+        let warning = if ignored.is_empty() {
+            assert!(printed.contains("Reason: `cargo` could not be run"), "{printed}");
+            "::warning::The pull request would not update `Cargo.lock`"
+        } else {
+            "::warning::The pull request would leave `Cargo.lock` out"
+        };
+        assert!(printed.contains(warning), "{printed}");
+        assert!(!printed.contains("cargo update --workspace"), "{printed}");
+        assert!(!printed.contains("branch updates"), "{printed}");
+        assert!(!mocks[BRANCH].matched(), "{printed}");
+    }
 }
 
 #[cfg(unix)]
@@ -371,7 +401,7 @@ fn a_pull_request_leaves_an_ignored_lockfile_out() {
     let output = update(dir.path(), &server, None, &[&PROPOSE[..], &["--cargo"]].concat());
     let printed = text(&output);
     assert!(output.status.success(), "{printed}");
-    assert!(printed.contains("::warning::This pull request leaves `Cargo.lock` out"), "{printed}");
+    assert!(printed.contains("::warning::Pull request #7 leaves `Cargo.lock` out"), "{printed}");
     manifest.assert();
 }
 

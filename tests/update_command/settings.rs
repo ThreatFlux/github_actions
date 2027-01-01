@@ -410,7 +410,7 @@ fn a_pull_request_with_a_missing_version_names_the_reason() {
         update_app_with(&dir, &server, &[&PROPOSE[..], &["--cargo"]].concat());
     // Applying the same update is an error, see above
     assert!(succeeded, "{printed}");
-    assert!(printed.contains("::warning::This pull request does not update"), "{printed}");
+    assert!(printed.contains("::warning::Pull request #7 does not update"), "{printed}");
     assert!(printed.contains("no matching package named `leaf` found"), "{printed}");
     manifest.assert();
     lockfile.assert();
