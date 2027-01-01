@@ -5,9 +5,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::{
+    base_files::BaseFiles,
     github::{GitHubClient, TreeEntry},
     model::{FileUpdate, UpdateChange},
 };
@@ -25,6 +26,10 @@ pub struct PullRequestOptions {
     /// The contents that updates were built from, by file. A listed file must
     /// still have them on the base branch: an update replaces the whole file, so
     /// it would drop any change made there in between.
+    /// [`RemoteUpdatePublisher::publish`] needs the same bytes, and only
+    /// [`RemoteUpdatePublisher::publish_with_note`] with
+    /// [`BaseFiles::converts_line_ends`] accepts LF in place of CRLF or the other
+    /// way round.
     pub sources: BTreeMap<PathBuf, String>,
 }
 
@@ -46,10 +51,27 @@ impl RemoteUpdatePublisher {
         Self { github }
     }
 
+    /// Open a pull request with the updates exactly as they are. Stop before the
+    /// first write if a file in [`PullRequestOptions::sources`] has other bytes
+    /// on the base branch.
     pub fn publish(
         &self,
         file_updates: &[FileUpdate],
         changes: &[UpdateChange],
+        options: &PullRequestOptions,
+    ) -> Result<Option<PullRequestResult>> {
+        self.publish_with_note(file_updates, changes, None, &BaseFiles::default(), options)
+    }
+
+    /// Like [`Self::publish`], with a note for the reviewer in the description, and more
+    /// files to compare with the base branch. With [`BaseFiles::converts_line_ends`], other
+    /// line ends there do not matter, and the updates get them.
+    pub fn publish_with_note(
+        &self,
+        file_updates: &[FileUpdate],
+        changes: &[UpdateChange],
+        note: Option<&str>,
+        base: &BaseFiles,
         options: &PullRequestOptions,
     ) -> Result<Option<PullRequestResult>> {
         if file_updates.is_empty() {
@@ -63,7 +85,8 @@ impl RemoteUpdatePublisher {
             self.github.branch_head_sha(&options.owner, &options.repo, &base_branch)?;
         let base_tree_sha =
             self.github.commit_tree_sha(&options.owner, &options.repo, &base_commit_sha)?;
-        self.ensure_unchanged_sources(options, &base_tree_sha)?;
+        let file_updates =
+            base.ensure_unchanged(&self.github, file_updates, options, &base_tree_sha)?;
         let branch_name = options
             .branch_name
             .clone()
@@ -72,6 +95,43 @@ impl RemoteUpdatePublisher {
 
         self.github.create_branch(&options.owner, &options.repo, &branch_name, &base_commit_sha)?;
 
+        let commit_sha =
+            self.commit_updates(&file_updates, &base_commit_sha, &base_tree_sha, options)?;
+        self.github.update_branch(&options.owner, &options.repo, &branch_name, &commit_sha)?;
+
+        let pull_request = self.github.create_pull_request(
+            &options.owner,
+            &options.repo,
+            &options.title,
+            &generate_pr_body(changes, note),
+            &branch_name,
+            &base_branch,
+        )?;
+
+        if !options.labels.is_empty() {
+            self.github.add_labels(
+                &options.owner,
+                &options.repo,
+                pull_request.number,
+                &options.labels,
+            )?;
+        }
+
+        Ok(Some(PullRequestResult {
+            branch_name,
+            number: pull_request.number,
+            url: pull_request.url,
+        }))
+    }
+
+    /// Create a commit with the updates on the base commit, and return its SHA.
+    fn commit_updates(
+        &self,
+        file_updates: &[FileUpdate],
+        base_commit_sha: &str,
+        base_tree_sha: &str,
+        options: &PullRequestOptions,
+    ) -> Result<String> {
         let mut tree_entries = Vec::new();
         let grouped_updates = file_updates.iter().fold(
             BTreeMap::<&Path, &FileUpdate>::new(),
@@ -92,44 +152,15 @@ impl RemoteUpdatePublisher {
             tree_entries.push(TreeEntry { path: relative_path, sha: blob_sha });
         }
 
-        let tree_sha = self.github.create_tree(
-            &options.owner,
-            &options.repo,
-            &base_tree_sha,
-            &tree_entries,
-        )?;
-        let commit_sha = self.github.create_commit(
+        let tree_sha =
+            self.github.create_tree(&options.owner, &options.repo, base_tree_sha, &tree_entries)?;
+        self.github.create_commit(
             &options.owner,
             &options.repo,
             &options.commit_message,
             &tree_sha,
-            &base_commit_sha,
-        )?;
-        self.github.update_branch(&options.owner, &options.repo, &branch_name, &commit_sha)?;
-
-        let pull_request = self.github.create_pull_request(
-            &options.owner,
-            &options.repo,
-            &options.title,
-            &generate_pr_body(changes),
-            &branch_name,
-            &base_branch,
-        )?;
-
-        if !options.labels.is_empty() {
-            self.github.add_labels(
-                &options.owner,
-                &options.repo,
-                pull_request.number,
-                &options.labels,
-            )?;
-        }
-
-        Ok(Some(PullRequestResult {
-            branch_name,
-            number: pull_request.number,
-            url: pull_request.url,
-        }))
+            base_commit_sha,
+        )
     }
 
     /// Fail if the named branch exists, and name its open pull request.
@@ -161,20 +192,6 @@ impl RemoteUpdatePublisher {
             _ => self.github.default_branch(&options.owner, &options.repo),
         }
     }
-
-    fn ensure_unchanged_sources(&self, options: &PullRequestOptions, tree: &str) -> Result<()> {
-        let (owner, repo) = (&options.owner, &options.repo);
-        for (file, source) in &options.sources {
-            let path = relative_repository_path(&options.repo_root, file)?;
-            let sha = self.github.regular_file_sha(owner, repo, tree, &path)?;
-            let on_base = self.github.release_source_blob(owner, repo, &path, &sha)?;
-            ensure!(
-                on_base.as_ref() == source.as_bytes(),
-                "'{path}' on the base branch differs from the file this update was built from; run again"
-            );
-        }
-        Ok(())
-    }
 }
 
 fn default_branch_name() -> String {
@@ -189,14 +206,25 @@ pub(crate) fn relative_repository_path(repo_root: &Path, file: &Path) -> Result<
     let relative = file
         .strip_prefix(repo_root)
         .map_err(|error| anyhow!("failed to derive repository-relative path: {error}"))?;
-    let path = relative.to_string_lossy().replace('\\', "/");
+    let path = with_slashes(relative)?;
     if path.is_empty() {
         bail!("repository-relative path is empty");
     }
     Ok(path)
 }
 
-fn generate_pr_body(changes: &[UpdateChange]) -> String {
+/// A path as Git names it. Only Windows has backslashes between names, and elsewhere a name can
+/// have one.
+pub(crate) fn with_slashes(path: &Path) -> Result<String> {
+    let parts = path.iter().map(|part| {
+        part.to_str().with_context(|| {
+            format!("'{}' has a name that is not UTF-8, which GitHub cannot list", path.display())
+        })
+    });
+    Ok(parts.collect::<Result<Vec<_>>>()?.join("/"))
+}
+
+fn generate_pr_body(changes: &[UpdateChange], note: Option<&str>) -> String {
     let mut body = String::from("This PR updates repository dependencies:\n\n");
 
     for change in changes {
@@ -210,6 +238,12 @@ fn generate_pr_body(changes: &[UpdateChange]) -> String {
             change.to_version
         )
         .expect("writing to a String cannot fail");
+    }
+
+    if let Some(note) = note {
+        body.push_str("\n> [!IMPORTANT]\n> ");
+        body.push_str(note);
+        body.push('\n');
     }
 
     body.push_str("\n---\n");

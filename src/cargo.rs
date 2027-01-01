@@ -1,8 +1,7 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use anyhow::{Context, Result, bail};
@@ -12,8 +11,9 @@ use walkdir::{DirEntry, WalkDir};
 
 use crate::{
     crates_io::CratesIoClient,
+    lockfiles::refresh_lockfiles,
     model::{FileUpdate, UpdateChange, UpdateChangeKind},
-    update::UpdateMode,
+    update::{UpdateMode, write_file_updates},
 };
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -101,8 +101,9 @@ impl CargoUpdater {
         }
 
         if options.mode == UpdateMode::Apply && !file_updates.is_empty() {
-            write_file_updates(&file_updates)?;
-            refresh_lockfiles(&repo_root)?;
+            let mut all_updates = refresh_lockfiles(&repo_root, &file_updates)?;
+            all_updates.extend_from_slice(&file_updates);
+            write_file_updates(&all_updates)?;
         }
 
         Ok(CargoUpdateReport {
@@ -225,7 +226,7 @@ pub(crate) fn discover_manifest_files(repo_root: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn should_scan_entry(entry: &DirEntry) -> bool {
+pub(crate) fn should_scan_entry(entry: &DirEntry) -> bool {
     if entry.depth() == 0 {
         return true;
     }
@@ -234,7 +235,11 @@ fn should_scan_entry(entry: &DirEntry) -> bool {
         return true;
     }
 
-    !matches!(entry.file_name().to_str(), Some("target" | ".git" | ".hg" | ".svn" | "node_modules"))
+    !entry.file_name().to_str().is_some_and(is_skipped_directory)
+}
+
+pub(crate) fn is_skipped_directory(name: &str) -> bool {
+    matches!(name, "target" | ".git" | ".hg" | ".svn" | "node_modules")
 }
 
 fn collect_dependencies(file: &Path, document: &DocumentMut) -> Vec<ManifestDependency> {
@@ -527,65 +532,6 @@ pub(crate) fn get_item_mut<'a>(item: &'a mut Item, path: &[String]) -> Option<&'
     let table_like = item.as_table_like_mut()?;
     let next = table_like.get_mut(&path[0])?;
     get_item_mut(next, &path[1..])
-}
-
-fn refresh_lockfiles(repo_root: &Path) -> Result<()> {
-    let manifest_paths = discover_lockfile_manifests(repo_root);
-
-    for manifest_path in manifest_paths {
-        let output = Command::new("cargo")
-            .arg("update")
-            .arg("--workspace")
-            .arg("--manifest-path")
-            .arg(&manifest_path)
-            .current_dir(
-                manifest_path
-                    .parent()
-                    .ok_or_else(|| anyhow::anyhow!("manifest has no parent directory"))?,
-            )
-            .output()
-            .with_context(|| {
-                format!("failed to refresh Cargo.lock for manifest '{}'", manifest_path.display())
-            })?;
-
-        if !output.status.success() {
-            bail!(
-                "cargo update failed for '{}': {}",
-                manifest_path.display(),
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-    }
-
-    Ok(())
-}
-
-fn write_file_updates(file_updates: &[FileUpdate]) -> Result<()> {
-    for file_update in file_updates {
-        fs::write(&file_update.file, &file_update.updated_content).with_context(|| {
-            format!("failed to write updated Cargo manifest '{}'", file_update.file.display())
-        })?;
-    }
-
-    Ok(())
-}
-
-fn discover_lockfile_manifests(repo_root: &Path) -> Vec<PathBuf> {
-    let mut manifests = BTreeSet::new();
-
-    for entry in WalkDir::new(repo_root)
-        .into_iter()
-        .filter_entry(should_scan_entry)
-        .filter_map(std::result::Result::ok)
-        .filter(|entry| entry.file_type().is_file() && entry.file_name() == "Cargo.lock")
-    {
-        let manifest = entry.path().with_file_name("Cargo.toml");
-        if manifest.exists() {
-            manifests.insert(manifest);
-        }
-    }
-
-    manifests.into_iter().collect()
 }
 
 #[cfg(test)]

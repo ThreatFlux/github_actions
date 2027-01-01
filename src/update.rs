@@ -1,6 +1,11 @@
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::{
     github::GitHubClient,
@@ -166,10 +171,48 @@ fn build_file_updates(changes: &[PinChange]) -> Result<Vec<FileUpdate>> {
     Ok(file_updates)
 }
 
-fn write_file_updates(file_updates: &[FileUpdate]) -> Result<()> {
-    for update in file_updates {
-        fs::write(&update.file, &update.updated_content)
-            .with_context(|| format!("failed to write workflow '{}'", update.file.display()))?;
+/// Write every update. If one file cannot be written, put all of them back where possible.
+///
+/// # Errors
+///
+/// Fails if a file cannot be read or written. The error names each file that could not be put
+/// back and can be incomplete, so inspect those before another try. If it names none, every
+/// file is as it was before.
+pub fn write_file_updates(file_updates: &[FileUpdate]) -> Result<()> {
+    write_or_restore(file_updates, |file, content| fs::write(file, content))
+}
+
+fn write_or_restore(
+    file_updates: &[FileUpdate],
+    write: impl Fn(&Path, &[u8]) -> io::Result<()>,
+) -> Result<()> {
+    let originals = file_updates
+        .iter()
+        .map(|update| {
+            fs::read(&update.file)
+                .with_context(|| format!("failed to read '{}'", update.file.display()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for (index, update) in file_updates.iter().enumerate() {
+        let Err(error) = write(&update.file, update.updated_content.as_bytes()) else {
+            continue;
+        };
+        let mut message = format!("failed to write '{}': {error}", update.file.display());
+        let failure = message.len();
+        // The write that failed can have emptied its file or written a part of it.
+        for (written, original) in file_updates[..=index].iter().zip(&originals) {
+            if fs::read(&written.file).is_ok_and(|current| &current == original) {
+                continue;
+            }
+            if let Err(error) = write(&written.file, original) {
+                let file = written.file.display();
+                write!(message, "; '{file}' could not be put back and can be incomplete: {error}")?;
+            }
+        }
+        if message.len() == failure {
+            message += "; every file is as it was before";
+        }
+        bail!(message);
     }
 
     Ok(())
@@ -316,5 +359,51 @@ mod tests {
         assert!(report.entries[0].pinned);
         assert!(report.entries[0].update_needed);
         assert_eq!(report.changes, [] as [crate::model::UpdateChange; 0]);
+    }
+
+    #[test]
+    fn a_write_that_fails_halfway_puts_every_file_back() {
+        let directory = tempdir().expect("tempdir");
+        let files = ["Cargo.toml", "ci.yml", "Cargo.lock"].map(|name| directory.path().join(name));
+        let updates = files.each_ref().map(|file| {
+            fs::write(file, "old").expect("write");
+            crate::FileUpdate { file: file.clone(), updated_content: String::from("new") }
+        });
+        // The second file is emptied and gets no new content, once or every time.
+        for (is_repaired, second) in [(true, "old"), (false, "")] {
+            let failed = std::cell::Cell::new(false);
+            let write = |file: &std::path::Path, content: &[u8]| {
+                if file == files[1] && !(is_repaired && failed.replace(true)) {
+                    fs::write(file, "")?;
+                    return Err(std::io::Error::other("no space left"));
+                }
+                fs::write(file, content)
+            };
+            let error = super::write_or_restore(&updates, write).expect_err("a failed write");
+            let message = format!("{error:#}");
+            assert!(message.contains("ci.yml") && message.contains("no space left"), "{message}");
+            assert_eq!(message.contains("can be incomplete"), !is_repaired, "{message}");
+            assert_eq!(message.contains("as it was before"), is_repaired, "{message}");
+            let contents = files.each_ref().map(|file| fs::read_to_string(file).expect("read"));
+            assert_eq!(contents, ["old", second, "old"]);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_write_puts_the_other_files_back() {
+        let directory = tempdir().expect("tempdir");
+        let first = directory.path().join("Cargo.toml");
+        fs::write(&first, "old").expect("write");
+        let update = |file: &std::path::Path| crate::FileUpdate {
+            file: file.to_path_buf(),
+            updated_content: String::from("new"),
+        };
+        // The kernel lets nobody write to this file.
+        let updates = [update(&first), update(std::path::Path::new("/proc/version"))];
+        let error = super::write_file_updates(&updates).expect_err("a file without write access");
+        let message = error.to_string();
+        assert!(message.contains("/proc/version") && !message.contains("incomplete"), "{message}");
+        assert_eq!(fs::read_to_string(&first).expect("read"), "old");
     }
 }

@@ -480,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "github-actions-maintainer"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -491,6 +491,7 @@ dependencies = [
  "reqwest",
  "semver",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "toml_edit",

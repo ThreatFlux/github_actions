@@ -11,15 +11,22 @@
 //! - [`ReleasePublisher`] cuts releases from conventional commits.
 
 pub mod apt;
+mod base_files;
 pub mod cargo;
+mod cargo_configuration;
+mod checkout_copy;
 pub mod conventional;
 pub mod crates_io;
 pub mod github;
+pub mod lockfiles;
 pub mod model;
+mod package_sources;
 pub mod pinning;
 pub mod policy;
 pub mod release;
 pub mod remote;
+mod resolver;
+mod tracked_files;
 pub mod update;
 mod version_pin_config;
 pub mod version_pins;
@@ -27,10 +34,12 @@ pub mod versioning;
 pub mod workflow;
 
 pub use apt::AptClient;
+pub use base_files::BaseFiles;
 pub use cargo::{CargoDependencyEntry, CargoUpdateOptions, CargoUpdateReport, CargoUpdater};
 pub use conventional::{BumpLevel, CommitKind, ConventionalCommit};
 pub use crates_io::CratesIoClient;
 pub use github::{CommitInfo, CommitRange, GitHubClient, ReleaseInfo, TagInfo};
+pub use lockfiles::{LockfilePlan, find_lockfiles, plan_lockfiles, refresh_lockfiles};
 pub use model::{
     FileUpdate, PinChange, PinReport, PolicySeverity, PolicyViolation, PolicyViolationType,
     ScriptType, ScriptUsage, UpdateChange, UpdateChangeKind, WorkflowAction,
@@ -42,7 +51,9 @@ pub use release::{
     ReleasePublisher, ReleaseReport, TagStyle,
 };
 pub use remote::{PullRequestOptions, PullRequestResult, RemoteUpdatePublisher};
-pub use update::{UpdateMode, UpdateOptions, UpdateReport, VersionEntry, WorkflowUpdater};
+pub use update::{
+    UpdateMode, UpdateOptions, UpdateReport, VersionEntry, WorkflowUpdater, write_file_updates,
+};
 pub use version_pins::{
     VersionPinEntry, VersionPinFailure, VersionPinOptions, VersionPinReport, VersionPinUpdater,
 };

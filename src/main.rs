@@ -8,15 +8,19 @@ mod version_pins_cli;
 #[path = "cli_tests.rs"]
 mod cli_tests;
 
-use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use github_actions_maintainer::{
-    CargoUpdateOptions, CargoUpdater, CratesIoClient, FileUpdate, GitHubClient, PinMode,
-    PinOptions, PolicyOptions, PolicyReport, PolicyScanner, PullRequestOptions,
-    RemoteUpdatePublisher, UpdateChange, UpdateMode, UpdateOptions, WorkflowPinner,
-    WorkflowUpdater,
+    CargoUpdateOptions, CargoUpdater, CratesIoClient, FileUpdate, GitHubClient, LockfilePlan,
+    PinMode, PinOptions, PolicyOptions, PolicyReport, PolicyScanner, PullRequestOptions,
+    PullRequestResult, RemoteUpdatePublisher, UpdateChange, UpdateMode, UpdateOptions,
+    WorkflowPinner, WorkflowUpdater, find_lockfiles, plan_lockfiles, refresh_lockfiles,
+    write_file_updates,
 };
 use release_cli::{ReleaseArgs, run_release};
 
@@ -432,112 +436,187 @@ fn run_update(
     github_api_base_url: Option<String>,
     crates_api_base_url: Option<String>,
 ) -> Result<()> {
-    let repo_args = args.repo;
-    let repo_root = repo_args.repo.clone();
-    let workflows_path = repo_args.workflows_path.clone();
-    let token = repo_args.token.clone();
-    let remote_mode = repo_args.create_pr;
-    let targets = args.targets.resolve();
-    let update_mode =
-        if args.dry_run || remote_mode { UpdateMode::DryRun } else { UpdateMode::Apply };
+    let mut repo_args = args.repo;
+    // The updates name files below the canonical root.
+    repo_args.repo = repo_args.repo.canonicalize().with_context(|| {
+        format!("failed to resolve repository root '{}'", repo_args.repo.display())
+    })?;
+    let github = GitHubClient::new(
+        github_api_base_url.unwrap_or_else(|| String::from("https://api.github.com")),
+        repo_args.token.clone(),
+    )?;
 
+    // Plan every update before the first write.
+    let targets = args.targets.resolve();
     let action_report = if targets.github_actions {
-        let github = GitHubClient::new(
-            github_api_base_url.clone().unwrap_or_else(|| String::from("https://api.github.com")),
-            token.clone(),
+        Some(WorkflowUpdater::new(github.clone()).update(&UpdateOptions {
+            repo_root: repo_args.repo.clone(),
+            workflows_path: repo_args.workflows_path.clone(),
+            mode: UpdateMode::DryRun,
+        })?)
+    } else {
+        None
+    };
+    let cargo_report = if targets.cargo {
+        let crates_io = CratesIoClient::new(
+            crates_api_base_url.unwrap_or_else(|| String::from("https://crates.io/api/v1")),
         )?;
-        let updater = WorkflowUpdater::new(github);
-        Some(updater.update(&UpdateOptions {
-            repo_root: repo_root.clone(),
-            workflows_path,
-            mode: update_mode,
+        Some(CargoUpdater::new(crates_io).update(&CargoUpdateOptions {
+            repo_root: repo_args.repo.clone(),
+            mode: UpdateMode::DryRun,
         })?)
     } else {
         None
     };
 
-    let cargo_report = if targets.cargo {
-        let crates_io = CratesIoClient::new(
-            crates_api_base_url.unwrap_or_else(|| String::from("https://crates.io/api/v1")),
-        )?;
-        let updater = CargoUpdater::new(crates_io);
-        Some(
-            updater
-                .update(&CargoUpdateOptions { repo_root: repo_root.clone(), mode: update_mode })?,
-        )
-    } else {
-        None
-    };
-
-    let mut combined_changes = Vec::new();
-    let mut combined_file_updates = Vec::new();
+    let mut plan = PlannedUpdates::default();
     if let Some(report) = &action_report {
-        combined_changes.extend(report.changes.clone());
-        combined_file_updates.extend(report.file_updates.clone());
+        plan.changes.extend_from_slice(&report.changes);
+        plan.files.extend_from_slice(&report.file_updates);
     }
     if let Some(report) = &cargo_report {
-        combined_changes.extend(report.changes.clone());
-        combined_file_updates.extend(report.file_updates.clone());
+        plan.changes.extend_from_slice(&report.changes);
+        plan.files.extend_from_slice(&report.file_updates);
+        plan.manifests.clone_from(&report.file_updates);
     }
 
-    if combined_changes.is_empty() {
+    if plan.changes.is_empty() {
         print_update_noop_summary(action_report.as_ref(), cargo_report.as_ref());
         return Ok(());
     }
 
-    if remote_mode {
-        if args.dry_run {
-            println!(
-                "Would create a pull request with {} dependency updates across {} files.",
-                combined_changes.len(),
-                count_changed_files(&combined_file_updates)
-            );
-        } else {
-            let github = GitHubClient::new(
-                github_api_base_url.unwrap_or_else(|| String::from("https://api.github.com")),
-                token,
-            )?;
-            let (owner, repo_name) = resolve_remote_repository(&repo_args)?;
-            let publisher = RemoteUpdatePublisher::new(github);
-            let result = publisher
-                .publish(
-                    &combined_file_updates,
-                    &combined_changes,
-                    &PullRequestOptions {
-                        repo_root,
-                        owner,
-                        repo: repo_name,
-                        base_branch: repo_args.base_branch,
-                        branch_name: repo_args.branch_name,
-                        labels: parse_labels(&repo_args.labels),
-                        title: repo_args.title,
-                        commit_message: repo_args.commit_message,
-                        sources: BTreeMap::new(),
-                    },
-                )?
-                .expect("remote publish returns a pull request result when changes exist");
-
-            println!(
-                "Created pull request #{} on branch {}: {}",
-                result.number, result.branch_name, result.url
-            );
-        }
-
-        print_update_changes(&combined_changes);
-
-        return Ok(());
+    if repo_args.create_pr {
+        propose_updates(plan, repo_args, args.dry_run, github)
+    } else {
+        apply_updates(&plan, &repo_args.repo, args.dry_run)
     }
+}
 
+#[derive(Debug, Default)]
+struct PlannedUpdates {
+    changes: Vec<UpdateChange>,
+    files: Vec<FileUpdate>,
+    /// The Cargo manifests among `files`.
+    manifests: Vec<FileUpdate>,
+}
+
+fn apply_updates(plan: &PlannedUpdates, repo_root: &Path, dry_run: bool) -> Result<()> {
+    let mut files = plan.files.clone();
+    if !dry_run {
+        files.extend(refresh_lockfiles(repo_root, &plan.manifests)?);
+        write_file_updates(&files)?;
+    }
     println!(
         "{} {} dependency updates across {} files.",
-        if args.dry_run { "Would apply" } else { "Applied" },
-        combined_changes.len(),
-        count_changed_files(&combined_file_updates)
+        if dry_run { "Would apply" } else { "Applied" },
+        plan.changes.len(),
+        count_changed_files(&files)
     );
-
-    print_update_changes(&combined_changes);
-
+    if dry_run && !plan.manifests.is_empty() {
+        let lockfiles = find_lockfiles(repo_root)?;
+        if !lockfiles.is_empty() {
+            println!(
+                "Not counted or checked: applying them also refreshes each of these that Cargo uses: {}.",
+                names_of(&lockfiles)
+            );
+        }
+    }
+    print_update_changes(&plan.changes);
     Ok(())
+}
+
+fn propose_updates(
+    mut plan: PlannedUpdates,
+    repo_args: RepoArgs,
+    dry_run: bool,
+    github: GitHubClient,
+) -> Result<()> {
+    let lockfiles = plan_lockfiles(&repo_args.repo, &plan.manifests)?;
+    plan.files.extend(lockfiles.updates.iter().cloned());
+    if dry_run {
+        warn_about_lockfiles(&lockfiles, None);
+        println!(
+            "Would create a pull request with {} dependency updates across {} files.",
+            plan.changes.len(),
+            count_changed_files(&plan.files)
+        );
+    } else {
+        let result = publish_updates(&plan, &lockfiles, repo_args, github);
+        warn_about_lockfiles(&lockfiles, result.as_ref().ok());
+        let result = result?;
+        println!(
+            "Created pull request #{} on branch {}: {}",
+            result.number, result.branch_name, result.url
+        );
+    }
+    print_update_changes(&plan.changes);
+    Ok(())
+}
+
+fn names_of(lockfiles: &[PathBuf]) -> String {
+    let names = lockfiles.iter().map(|lockfile| format!("`{}`", lockfile.display()));
+    names.collect::<Vec<_>>().join(", ")
+}
+
+fn publish_updates(
+    plan: &PlannedUpdates,
+    lockfiles: &LockfilePlan,
+    repo_args: RepoArgs,
+    github: GitHubClient,
+) -> Result<PullRequestResult> {
+    let (owner, repo) = resolve_remote_repository(&repo_args)?;
+    let options = PullRequestOptions {
+        repo_root: repo_args.repo,
+        owner,
+        repo,
+        base_branch: repo_args.base_branch,
+        branch_name: repo_args.branch_name,
+        labels: parse_labels(&repo_args.labels),
+        title: repo_args.title,
+        commit_message: repo_args.commit_message,
+        sources: lockfiles.sources.clone(),
+    };
+    let note = lockfile_note(lockfiles);
+    let result = RemoteUpdatePublisher::new(github)
+        .publish_with_note(&plan.files, &plan.changes, note.as_deref(), &lockfiles.base, &options)?
+        .expect("remote publish returns a pull request result when changes exist");
+    Ok(result)
+}
+
+/// The note in a pull request that does not update each lockfile. The output of Cargo can
+/// name local paths and package sources, so it stays in the log.
+fn lockfile_note(plan: &LockfilePlan) -> Option<String> {
+    (!plan.stale.is_empty()).then(|| format!(
+        "This pull request does not update {}. Builds with `--locked` can fail until you run `cargo update --workspace` next to each lockfile on this branch. The warning in the log of the run that opened it has the reason. If Cargo could not find a version, correct the version or the package source first.",
+        names_of(&plan.stale)
+    ))
+}
+
+/// Warn in the log about the lockfiles that a pull request does not update. Only one that
+/// was `created` has a branch to correct that on, not a preview or a run that failed.
+fn warn_about_lockfiles(plan: &LockfilePlan, created: Option<&PullRequestResult>) {
+    if !plan.untracked.is_empty() {
+        let pull_request = created.map_or_else(
+            || String::from("The pull request would leave"),
+            |created| format!("Pull request #{} leaves", created.number),
+        );
+        let names = names_of(&plan.untracked);
+        println!("::warning::{pull_request} {names} out, because Git does not track it.");
+    }
+    if plan.stale.is_empty() {
+        return;
+    }
+    let names = names_of(&plan.stale);
+    let warning = created.map_or_else(
+        || format!("The pull request would not update {names}, so builds with `--locked` could fail there."),
+        |created| format!(
+            "Pull request #{} does not update {names}. Builds with `--locked` can fail until you run `cargo update --workspace` next to each lockfile on branch {}.",
+            created.number, created.branch_name
+        ),
+    );
+    // A workflow command ends at the end of the line.
+    let reason = plan.reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    println!("::warning::{warning} Reason: {reason}");
 }
 
 fn parse_labels(raw: &str) -> Vec<String> {

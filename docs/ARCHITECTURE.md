@@ -13,7 +13,7 @@
 - `policy`: reports explicit Bash/Python script usage and baseline workflow policy findings without modifying files
 - `release`: computes the next version from conventional commits, then publishes the release commit, tag, and GitHub Release, or stages them on a release pull request
 - one container action (root `action.yml`) exposes all five commands through its `command` input
-- remote PR mode: stages updated workflow content into GitHub blobs, trees, commits, branch refs, and a pull request without shelling out to `git`
+- remote PR mode: stages updated workflow content into GitHub blobs, trees, commits, branch refs, and a pull request. This publishing goes through the API only, without shelling out to `git`. Planning cargo updates before it uses local programs where they are installed: `git ls-files` reads which lockfiles the checkout tracks, and `cargo metadata` and `cargo update` read the workspace and resolve the dependencies in a temporary copy. Neither changes a project file of the checkout. Cargo can write its caches to its home directory, also if that is in the checkout
 
 That keeps the original intent visible while making the executed dependency immutable.
 
@@ -26,6 +26,13 @@ That keeps the original intent visible while making the executed dependency immu
 - `src/policy.rs`: read-only workflow policy and script-usage scanning
 - `src/update.rs`: version-aware update and status orchestration
 - `src/cargo.rs`: Cargo manifest scanning and registry-backed dependency updates
+- `src/lockfiles.rs`: refreshes `Cargo.lock` files with `cargo` in a private copy of the checkout, and plans which of them a pull request contains
+- `src/checkout_copy.rs`: makes that copy, with the updated manifests
+- `src/tracked_files.rs`: asks `git` which files of the checkout it tracks and which are missing
+- `src/base_files.rs`: compares the files that an update was built from with the base branch, before a branch is created
+- `src/resolver.rs`: runs `cargo` for that copy, and stops if a dependency leads back to a manifest in the checkout
+- `src/package_sources.rs`: reads the packages in a `vendor` directory or local registry of the checkout, and compares them with the base branch
+- `src/cargo_configuration.rs`: finds the patches, overrides and package sources that the Cargo configuration names for the checkout and the copy, and stops if they are not the same
 - `src/crates_io.rs`: blocking crates.io API client with retry handling
 - `src/version_pins.rs`, `src/version_pin_config.rs`, `src/version_pins_cli.rs`: declared version pins: configuration, lookup, comparison and rewrites
 - `src/apt.rs`: read-only apt package index lookup
@@ -42,7 +49,7 @@ The Python and shell files in `scripts/` belong to the workflows, not to the CLI
 
 ## Container Image
 
-The CLI works through HTTP APIs and needs no native libraries. The only program it runs is `cargo`, to refresh lockfiles after it applies cargo updates to a local checkout, which the image does not support. The root `Dockerfile` therefore builds a fully static musl binary and ships only it, a static `tini`, CA certificates and account data on `distroless/static`. That keeps glibc, the GCC runtime and zlib, and their advisories, out of the image. The build links Alpine's maintained `libc.a` instead of the older copy bundled with Rust, and fails if the result has a dynamic dependency. `docker.yml` fails on a Trivy finding of any severity, fixed or not.
+The CLI works through HTTP APIs and needs no native libraries. The only programs it runs are `cargo`, to refresh lockfiles for cargo updates, and `git`, to tell which lockfiles a pull request may update. The image has neither, so there a cargo update pull request leaves the lockfiles as they are and says so. The root `Dockerfile` therefore builds a fully static musl binary and ships only it, a static `tini`, CA certificates and account data on `distroless/static`. That keeps glibc, the GCC runtime and zlib, and their advisories, out of the image. The build links Alpine's maintained `libc.a` instead of the older copy bundled with Rust, and fails if the result has a dynamic dependency. `docker.yml` fails on a Trivy finding of any severity, fixed or not.
 
 The image runs as uid 65532. `runtime/Dockerfile` and `release/Dockerfile` pin a published image by digest and switch to root, because GitHub mounts the workspace and the command files with the runner's ownership.
 
