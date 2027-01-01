@@ -18,20 +18,30 @@ const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 /// What the section says when there is neither an entry nor a listed commit.
 const MAINTENANCE_ENTRY: &str = "### Changed\n\n- Maintenance release without functional changes.";
 
-/// One `##` section: its heading line, the name in it and where its text ends.
+/// One `##` section: its heading line, what that says and where its text ends.
 struct Section {
     heading: Range<usize>,
     /// The heading without its marks: what it says, and where that is.
     text: String,
     content: Range<usize>,
     links: Vec<Range<usize>>,
-    name: String,
     end: usize,
     /// Whether anything but empty subheadings and comments is in it.
     has_entries: bool,
 }
 
 impl Section {
+    const fn new(heading: Range<usize>, end: usize) -> Self {
+        Self {
+            text: String::new(),
+            content: heading.end..heading.start,
+            links: Vec::new(),
+            heading,
+            end,
+            has_entries: false,
+        }
+    }
+
     fn read_heading(&mut self, event: &Event, range: Range<usize>) {
         match event {
             Event::Start(Tag::Link { .. }) => self.links.push(range.clone()),
@@ -41,6 +51,19 @@ impl Section {
         }
         self.content.start = self.content.start.min(range.start);
         self.content.end = self.content.end.max(range.end);
+    }
+
+    /// `1.2.3` for headings that say `[1.2.3] - 2027-01-01`, `v1.2.3` or `1.2.3 (date)`.
+    fn name(&self) -> &str {
+        let title = self.text.trim();
+        let name = title
+            .strip_prefix('[')
+            .map_or_else(|| title.split_whitespace().next(), |rest| rest.split(']').next())
+            .unwrap_or_default();
+        match name.strip_prefix('v') {
+            Some(rest) if rest.starts_with(|first: char| first.is_ascii_digit()) => rest,
+            _ => name,
+        }
     }
 
     /// The link that the version in the heading is, such as `[1.2.3](url)`.
@@ -82,7 +105,7 @@ impl Section {
 pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> String {
     let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
     let sections = sections(source);
-    if let Some(section) = sections.iter().find(|section| section.name == version) {
+    if let Some(section) = sections.iter().find(|section| section.name() == version) {
         if date_in(&section.text).is_some() {
             return source.to_owned();
         }
@@ -94,7 +117,7 @@ pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> Str
 
     let heading = format!("## [{version}] - {date}{newline}");
     let unreleased =
-        sections.iter().find(|section| section.name.eq_ignore_ascii_case("unreleased"));
+        sections.iter().find(|section| section.name().eq_ignore_ascii_case("unreleased"));
     let dated = match unreleased {
         // The heading goes right above the entries, which then belong to it.
         Some(section) if section.has_entries => {
@@ -121,7 +144,7 @@ pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> Str
 pub fn release_date(source: &str, version: &str) -> Option<String> {
     sections(source)
         .iter()
-        .find(|section| section.name == version)
+        .find(|section| section.name() == version)
         .and_then(|section| date_in(&section.text))
 }
 
@@ -151,45 +174,29 @@ fn civil_date(days: u64) -> String {
 /// Read the `##` sections as Markdown, so that headings in code blocks and
 /// comments do not count.
 fn sections(source: &str) -> Vec<Section> {
-    let mut events = Parser::new_ext(source, Options::empty()).into_offset_iter();
     let mut sections: Vec<Section> = Vec::new();
-    let mut in_heading = false;
-    let mut in_section_heading = false;
-    for (event, range) in events.by_ref() {
+    // The level of the heading that the events are in.
+    let mut heading = None;
+    for (event, range) in Parser::new_ext(source, Options::empty()).into_offset_iter() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                in_heading = true;
-                if matches!(level, HeadingLevel::H1 | HeadingLevel::H2)
+                heading = Some(level);
+                if level <= HeadingLevel::H2
                     && let Some(open) = last_open(&mut sections, source)
                 {
                     open.end = range.start;
                 }
-                in_section_heading = level == HeadingLevel::H2;
-                if in_section_heading {
-                    sections.push(Section {
-                        text: String::new(),
-                        content: range.end..range.start,
-                        links: Vec::new(),
-                        name: String::new(),
-                        heading: range,
-                        end: source.len(),
-                        has_entries: false,
-                    });
+                if level == HeadingLevel::H2 {
+                    sections.push(Section::new(range, source.len()));
                 }
             }
-            Event::End(TagEnd::Heading(_)) => {
-                if in_section_heading && let Some(section) = sections.last_mut() {
-                    section.name = section_name(&section.text);
-                }
-                in_heading = false;
-                in_section_heading = false;
-            }
-            event if in_section_heading => {
+            Event::End(TagEnd::Heading(_)) => heading = None,
+            event if heading == Some(HeadingLevel::H2) => {
                 if let Some(section) = sections.last_mut() {
                     section.read_heading(&event, range);
                 }
             }
-            Event::Text(_) | Event::Code(_) if !in_heading => {
+            event if heading.is_none() && is_visible(&event) => {
                 if let Some(open) = last_open(&mut sections, source) {
                     open.has_entries = true;
                 }
@@ -198,35 +205,26 @@ fn sections(source: &str) -> Vec<Section> {
         }
     }
     // The link definitions at the end of the file are not part of a section.
-    if let Some(last) = last_open(&mut sections, source)
-        && let Some(link) = events
-            .reference_definitions()
-            .iter()
-            .map(|(_, link)| link.span.start)
-            .filter(|start| *start >= last.heading.end)
-            .min()
-    {
-        last.end = link;
+    if let Some(last) = last_open(&mut sections, source) {
+        last.end = first_definition(source, last.heading.end).unwrap_or(last.end);
     }
     sections
+}
+
+/// Where the first link definition after `from` starts.
+fn first_definition(source: &str, from: usize) -> Option<usize> {
+    let parser = Parser::new_ext(source, Options::empty());
+    let definitions = parser.reference_definitions().iter();
+    definitions.map(|(_, link)| link.span.start).filter(|start| *start >= from).min()
+}
+
+const fn is_visible(event: &Event) -> bool {
+    matches!(event, Event::Text(_) | Event::Code(_))
 }
 
 /// The section that the text is still in.
 fn last_open<'a>(sections: &'a mut [Section], source: &str) -> Option<&'a mut Section> {
     sections.last_mut().filter(|section| section.end == source.len())
-}
-
-/// `1.2.3` for headings that say `[1.2.3] - 2027-01-01`, `v1.2.3` or `1.2.3 (date)`.
-fn section_name(text: &str) -> String {
-    let title = text.trim();
-    let name = title
-        .strip_prefix('[')
-        .map_or_else(|| title.split_whitespace().next(), |rest| rest.split(']').next())
-        .unwrap_or_default();
-    match name.strip_prefix('v') {
-        Some(rest) if rest.starts_with(|first: char| first.is_ascii_digit()) => rest.to_owned(),
-        _ => name.to_owned(),
-    }
 }
 
 fn date_in(heading: &str) -> Option<String> {

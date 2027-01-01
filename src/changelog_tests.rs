@@ -1,4 +1,4 @@
-use super::{civil_date, date_release, release_date, sections, today};
+use super::{Section, civil_date, date_release, release_date, sections, today};
 
 const DATE: &str = "2027-01-02";
 const NOTES: &str = "\n### Features\n\n- add thing (`abc1234`)\n";
@@ -65,7 +65,8 @@ fn a_dated_section_is_left_alone_and_an_undated_one_gets_the_date() {
 #[test]
 fn headings_in_code_blocks_and_comments_are_not_sections() {
     let source = "<!--\n## [Unreleased]\n-->\n\n```text\n## [1.0.1] - 2020-01-01\n```\n\n## [Unreleased]\n\n- Entry.\n";
-    let names: Vec<String> = sections(source).into_iter().map(|section| section.name).collect();
+    let sections = sections(source);
+    let names: Vec<&str> = sections.iter().map(Section::name).collect();
     assert_eq!(names, ["Unreleased"]);
     assert!(
         date_release(source, "1.0.1", DATE, NOTES)
