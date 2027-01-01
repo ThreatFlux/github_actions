@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -261,29 +262,10 @@ fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
         if entry.file_type().is_symlink() && path.is_dir() {
             links.push(path.to_path_buf());
         }
-        let inside = path.strip_prefix(repo_root)?;
-        // The Cargo configuration can include any TOML file
-        let is_toml = path.extension().is_some_and(|extension| extension == "toml");
-        let has_contents = is_toml
-            || is_in_cargo_directory(inside)
-            || matches!(
-                entry.file_name().to_str(),
-                Some("Cargo.lock" | ".cargo-checksum.json" | "rust-toolchain")
-            );
-        let is_rust = path.extension().is_some_and(|extension| extension == "rs");
-        if !path.is_file() || !(has_contents || is_rust) {
-            continue;
+        if path.is_file() {
+            copy_resolver_input(path, copy, path.strip_prefix(repo_root)?)
+                .with_context(|| format!("failed to copy '{}'", path.display()))?;
         }
-        let target = copy.join(inside);
-        fs::create_dir_all(target.parent().unwrap_or(copy))
-            .and_then(|()| {
-                if has_contents {
-                    fs::copy(path, &target).map(drop)
-                } else {
-                    fs::write(&target, "")
-                }
-            })
-            .with_context(|| format!("failed to copy '{}'", path.display()))?;
     }
     links.iter().try_for_each(|link| copy_directory_link(repo_root, copy, link))?;
     // The settings or a package source can be in a directory like `target`. Windows may not
@@ -292,6 +274,22 @@ fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
         let _ = copy_directory_link(repo_root, copy, directory);
     }
     check_configurations(repo_root, copy, &configurations)
+}
+
+/// Copy a file with its contents, or only its name, if `cargo update` needs it.
+fn copy_resolver_input(file: &Path, copy: &Path, inside: &Path) -> std::io::Result<()> {
+    let extension = file.extension().and_then(OsStr::to_str);
+    let name = file.file_name().and_then(OsStr::to_str);
+    // The Cargo configuration can include any TOML file
+    let has_contents = extension == Some("toml")
+        || is_in_cargo_directory(inside)
+        || matches!(name, Some("Cargo.lock" | ".cargo-checksum.json" | "rust-toolchain"));
+    if !has_contents && extension != Some("rs") {
+        return Ok(());
+    }
+    let target = copy.join(inside);
+    fs::create_dir_all(target.parent().unwrap_or(copy))?;
+    if has_contents { fs::copy(file, &target).map(drop) } else { fs::write(&target, "") }
 }
 
 /// Stop if Cargo would not find a file or directory from the copy that a configuration of
