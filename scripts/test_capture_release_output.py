@@ -130,10 +130,10 @@ class ProgramTests(unittest.TestCase):
     """Choose the programs among everything that cargo reports."""
 
     @staticmethod
-    def artifact(executable, kind="bin", *, test=False):
+    def artifact(executable, kind="bin", *, test=False, package="path+file:///s#demo@1.0.0"):
         """Return the message of one artifact."""
         return json.dumps({
-            "reason": "compiler-artifact", "target": {"kind": [kind], "name": "demo"}, "profile": {"test": test},
+            "reason": "compiler-artifact", "package_id": package, "target": {"kind": [kind], "name": "demo"}, "profile": {"test": test},
             "executable": executable,
         })
 
@@ -149,10 +149,11 @@ class ProgramTests(unittest.TestCase):
                     self.assertEqual(capture.built_programs("\n".join(messages)), {"demo": Path("/t/debug/demo")})
 
     def test_two_binaries_with_one_name_are_an_error(self):
-        messages = [self.artifact("/t/x86_64/debug/demo"), self.artifact("/t/aarch64/debug/demo")]
-        for ordered in (messages, messages[::-1]):
-            with self.assertRaisesRegex(CaptureError, "more than one program named demo"):
-                capture.built_programs("\n".join(ordered))
+        binary = self.artifact("/t/debug/demo")
+        for other in (self.artifact("/t/x86_64/debug/demo"), self.artifact("/t/debug/demo", package="path+file:///s/b#1.0.0")):
+            for messages in ([binary, other], [other, binary]):
+                with self.subTest(messages=messages), self.assertRaisesRegex(CaptureError, "more than one program named demo"):
+                    capture.built_programs("\n".join(messages))
 
 
 @unittest.skipUnless(shutil.which("cargo"), "needs cargo")

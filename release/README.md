@@ -133,9 +133,12 @@ take the release notes from it.
 - The entries under `## [Unreleased]` move into the section. Empty it of entries
   that older versions already released before you set this input.
 - Without any entry, the section lists the commits of the release, as the
-  release notes do.
+  release notes do. Empty subheadings and comments are not entries.
 - A section for the version that already has a date stays as it is. One without
   a date gets it, and links and emphasis in its heading stay as written.
+- When a merged version was too low for its changes and never got a tag, the
+  entries of its section go to the version that replaces it, and the comparison
+  starts at the last tag.
 - Only headings of the document itself count, not those in a quote, a list, a
   code block or a comment.
 - A `[Unreleased]: …/compare/vA.B.C...HEAD` link moves to the new version, and

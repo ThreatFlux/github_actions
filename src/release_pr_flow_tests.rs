@@ -319,6 +319,45 @@ fn breaking_commit_after_the_release_pull_request_opens_a_corrected_proposal() {
     assert_all(&no_tagging);
 }
 
+/// 0.2.3 was merged with a dated section and never tagged. Its entry belongs to
+/// 1.0.0 now, and the comparison starts at the tag that exists.
+#[test]
+fn a_corrected_proposal_takes_over_the_section_of_the_untagged_version() {
+    let temp_dir = write_fixture_repo();
+    fs::write(temp_dir.path().join("CHANGELOG.md"), "stale").expect("write changelog");
+    let mut server = Server::new();
+    let _range = mock_range(&mut server, 2, TAGS_V022, "v0.2.2", BREAKING_AFTER_RELEASE);
+    let _tag_missing = mock_tag_lookup(&mut server, "v1.0.0", 404, NOT_FOUND);
+    let _build = mock_build_chain(&mut server);
+    let _pull_request = mock_open_release_pull_request(&mut server, "1.0.0");
+    let base = "## [Unreleased]\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n[Unreleased]: https://example.com/compare/v0.2.3...HEAD\n[0.2.3]: https://example.com/compare/v0.2.2...v0.2.3\n";
+    let tree = r#"{"tree":[{"path":"CHANGELOG.md","mode":"100644","type":"blob","sha":"basechangelog"}],"truncated":false}"#;
+    let _source =
+        [("git/trees/basecommitsha?recursive=1", tree), ("git/blobs/basechangelog", base)].map(
+            |(path, body)| {
+                let path = format!("/repos/acme/demo/{path}");
+                server.mock("GET", path.as_str()).with_status(200).with_body(body).create()
+            },
+        );
+    let today = crate::changelog::today();
+    let corrected = format!(
+        "## [Unreleased]\n\n## [1.0.0] - {today}\n\n- Breaking.\n\n- A fix.\n\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n[1.0.0]: https://example.com/compare/v0.2.2...v1.0.0\n"
+    );
+    let changelog = server
+        .mock("POST", "/repos/acme/demo/git/blobs")
+        .match_body(Matcher::PartialJson(serde_json::json!({"content": corrected})))
+        .with_status(201)
+        .with_body(r#"{"sha":"blobsha"}"#)
+        .create();
+    let mut options = create_pr_options(temp_dir.path(), false);
+    options.changelog_file = Some("CHANGELOG.md".into());
+
+    let report = publisher(&server).release(&options).expect("corrected proposal");
+
+    assert_eq!(report.next_version.as_deref(), Some("1.0.0"));
+    changelog.assert();
+}
+
 #[test]
 fn breaking_merge_requires_a_corrected_proposal_before_tagging() {
     let temp_dir = write_fixture_repo();

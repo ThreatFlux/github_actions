@@ -273,6 +273,17 @@ impl Analysis {
     }
 }
 
+/// What the changelog section of a release is made from.
+struct ChangelogSection<'a> {
+    version: &'a str,
+    /// The release notes, for a changelog without entries.
+    notes: &'a str,
+    /// The commit that is released.
+    base: &'a str,
+    /// The head of an earlier proposal for this release.
+    proposal: Option<&'a str>,
+}
+
 /// The refs a release pull request is built from.
 #[derive(Clone, Copy)]
 struct ProposalRefs<'a> {
@@ -638,7 +649,11 @@ impl ReleasePublisher {
             let notes = report.notes.as_deref().unwrap_or_default();
             let base = &analysis.head_sha;
             let proposal = release_branch_head.as_deref();
-            let update = self.changelog_update(options, changelog, &next, notes, base, proposal)?;
+            let section = ChangelogSection { version: &next, notes, base, proposal };
+            // A version that was merged and never tagged does not stand.
+            let last = analysis.last_released.as_ref().zip(analysis.last_tag.as_deref());
+            let last = last.filter(|_| analysis.manifest_unreleased());
+            let update = self.changelog_update(options, changelog, &section, last)?;
             // Both paths are canonical, so another spelling of the path counts too.
             let cargo_file =
                 ["Cargo.toml", "Cargo.lock"].iter().any(|name| update.file.ends_with(name));
@@ -676,8 +691,9 @@ impl ReleasePublisher {
         )
     }
 
-    /// The changelog with its section for `version`, listing `notes` when
-    /// nothing is under `Unreleased`.
+    /// The changelog with its section for the version, listing the notes when
+    /// nothing is under `Unreleased`. Versions after the one in `reopen_after`
+    /// were never tagged, so their entries go to this version.
     ///
     /// The text comes from `base`, the commit that is released, because it
     /// replaces the whole file there. A checkout of an older commit, or one with
@@ -691,11 +707,10 @@ impl ReleasePublisher {
         &self,
         options: &ReleaseOptions,
         changelog: &Path,
-        version: &str,
-        notes: &str,
-        base: &str,
-        proposal: Option<&str>,
+        section: &ChangelogSection,
+        reopen_after: Option<(&Version, &str)>,
     ) -> Result<FileUpdate> {
+        let &ChangelogSection { version, notes, base, proposal } = section;
         let mut updates = extra_file_updates(&options.repo_root, &[changelog.to_path_buf()], &[])?;
         let mut update = updates.pop().context("the changelog was not read")?;
         let proposed = match proposal {
@@ -706,6 +721,10 @@ impl ReleasePublisher {
         let source = self.file_at_commit(options, &update.file, base)?.with_context(|| {
             format!("'{}' is not a regular file at {base}", changelog.display())
         })?;
+        let source = match reopen_after {
+            Some((released, tag)) => changelog::reopen(&source, released, tag, version),
+            None => source,
+        };
         // The notes open with a heading that names the release.
         let entries = notes.split_once('\n').map_or("", |(_, entries)| entries);
         update.updated_content = changelog::date_release(&source, version, &date, entries);

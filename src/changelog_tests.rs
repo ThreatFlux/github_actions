@@ -1,7 +1,10 @@
-use super::{Section, civil_date, date_release, release_date, sections, today};
+use semver::Version;
+
+use super::{Section, civil_date, date_release, release_date, reopen, sections, today};
 
 const DATE: &str = "2027-01-02";
 const NOTES: &str = "\n### Features\n\n- add thing (`abc1234`)\n";
+const LISTED: &str = "### Features\n\n- add thing (`abc1234`)";
 
 #[test]
 fn entries_under_unreleased_move_into_the_dated_section() {
@@ -114,49 +117,53 @@ fn compare_links_keep_the_tag_prefix() {
     ));
 }
 
+/// Headings without a date, and how they look with one.
+const HEADINGS: &[(&str, &str)] = &[
+    (
+        r#"[1.1.0](https://example.com/v1.1.0 "Release notes")"#,
+        r#"[1.1.0](https://example.com/v1.1.0 "Release notes") - 2027-01-02"#,
+    ),
+    // A date in an address is not one that a reader sees.
+    (
+        "[1.1.0](https://example.com/releases/2026-12-15/v1.1.0)",
+        "[1.1.0](https://example.com/releases/2026-12-15/v1.1.0) - 2027-01-02",
+    ),
+    ("[v1.1.0](<https://example.com/a b>)", "[v1.1.0](<https://example.com/a b>) - 2027-01-02"),
+    (
+        "[1.1.0](https://example.com/notes-pending)",
+        "[1.1.0](https://example.com/notes-pending) - 2027-01-02",
+    ),
+    (
+        "[1.1.0](https://example.com/notes-pending) - Pending",
+        "[1.1.0](https://example.com/notes-pending) - 2027-01-02",
+    ),
+    (
+        "[1.1.0](<https://example.com/notes  1.1.0>)",
+        "[1.1.0](<https://example.com/notes  1.1.0>) - 2027-01-02",
+    ),
+    ("1.1.0 `cache: planned`", "1.1.0 `cache: planned` - 2027-01-02"),
+    ("1.1.0 **The  quick one** (TBA)", "1.1.0 **The  quick one** - 2027-01-02"),
+    ("[1.1.0] The one ##", "[1.1.0] The one - 2027-01-02 ##"),
+    ("[1.1.0](https://example.com/tag): Pending", "[1.1.0](https://example.com/tag) - 2027-01-02"),
+    ("v1.1.0: TBD", "[1.1.0] - 2027-01-02"),
+    ("1.1.0\u{2014}planned", "[1.1.0] - 2027-01-02"),
+    ("Version 1.1.0", "Version 1.1.0 - 2027-01-02"),
+    ("[1.1.0][tag] - Unreleased", "[1.1.0][tag] - 2027-01-02"),
+    ("**[1.1.0](https://example.com/tag)**", "**[1.1.0](https://example.com/tag)** - 2027-01-02"),
+    ("[**v1.1.0**][tag] (TBD)", "[**v1.1.0**][tag] - 2027-01-02"),
+    (
+        "1.1.0 ([diff](https://example.com/2026-12-15))",
+        "1.1.0 ([diff](https://example.com/2026-12-15)) - 2027-01-02",
+    ),
+    ("[1.1.0] The quick one", "[1.1.0] The quick one - 2027-01-02"),
+    ("<a id=\"new\"></a>1.1.0", "<a id=\"new\"></a>1.1.0 - 2027-01-02"),
+    ("v1.1.0 - TBD ##", "[1.1.0] - 2027-01-02"),
+    ("[v1.1.0]", "[1.1.0] - 2027-01-02"),
+];
+
 #[test]
 fn a_heading_that_gets_its_date_keeps_every_link_as_written() {
-    for (heading, dated) in [
-        (
-            r#"[1.1.0](https://example.com/v1.1.0 "Release notes")"#,
-            r#"[1.1.0](https://example.com/v1.1.0 "Release notes") - 2027-01-02"#,
-        ),
-        // A date in an address is not one that a reader sees.
-        (
-            "[1.1.0](https://example.com/releases/2026-12-15/v1.1.0)",
-            "[1.1.0](https://example.com/releases/2026-12-15/v1.1.0) - 2027-01-02",
-        ),
-        ("[v1.1.0](<https://example.com/a b>)", "[v1.1.0](<https://example.com/a b>) - 2027-01-02"),
-        (
-            "[1.1.0](https://example.com/notes-pending)",
-            "[1.1.0](https://example.com/notes-pending) - 2027-01-02",
-        ),
-        (
-            "[1.1.0](https://example.com/notes-pending) - Pending",
-            "[1.1.0](https://example.com/notes-pending) - 2027-01-02",
-        ),
-        (
-            "[1.1.0](<https://example.com/notes  1.1.0>)",
-            "[1.1.0](<https://example.com/notes  1.1.0>) - 2027-01-02",
-        ),
-        ("1.1.0 `cache: planned`", "1.1.0 `cache: planned` - 2027-01-02"),
-        ("1.1.0 **The  quick one** (TBA)", "1.1.0 **The  quick one** - 2027-01-02"),
-        ("[1.1.0] The one ##", "[1.1.0] The one - 2027-01-02 ##"),
-        ("[1.1.0][tag] - Unreleased", "[1.1.0][tag] - 2027-01-02"),
-        (
-            "**[1.1.0](https://example.com/tag)**",
-            "**[1.1.0](https://example.com/tag)** - 2027-01-02",
-        ),
-        ("[**v1.1.0**][tag] (TBD)", "[**v1.1.0**][tag] - 2027-01-02"),
-        (
-            "1.1.0 ([diff](https://example.com/2026-12-15))",
-            "1.1.0 ([diff](https://example.com/2026-12-15)) - 2027-01-02",
-        ),
-        ("[1.1.0] The quick one", "[1.1.0] The quick one - 2027-01-02"),
-        ("<a id=\"new\"></a>1.1.0", "<a id=\"new\"></a>1.1.0 - 2027-01-02"),
-        ("v1.1.0 - TBD ##", "[1.1.0] - 2027-01-02"),
-        ("[v1.1.0]", "[1.1.0] - 2027-01-02"),
-    ] {
+    for (heading, dated) in HEADINGS {
         let rest = "\n\n- Entry.\n\n[tag]: https://example.com/tag\n";
         let source = format!("## {heading}{rest}");
         assert_eq!(
@@ -166,6 +173,104 @@ fn a_heading_that_gets_its_date_keeps_every_link_as_written() {
         );
         assert_eq!(release_date(&source, "1.1.0"), None, "{heading}");
         assert_eq!(release_date(&format!("## {dated}{rest}"), "1.1.0").as_deref(), Some(DATE));
+    }
+}
+
+#[test]
+fn entries_written_in_html_are_entries() {
+    for entries in [
+        "<ul><li>Fixed the UI.</li></ul>",
+        "<img src=\"new.png\">",
+        "![](new.png)",
+        "Text <!-- with a note -->",
+    ] {
+        let source = format!("## [Unreleased]\n\n{entries}\n\n## [1.0.0] - 2026-01-01\n");
+        let dated = format!(
+            "## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n{entries}\n\n## [1.0.0] - 2026-01-01\n"
+        );
+        assert_eq!(date_release(&source, "1.1.0", DATE, NOTES), dated);
+    }
+    for placeholder in [
+        "<!-- Add entries here. -->",
+        "<!--\n- Entry.\n\n<b>Like this</b>\n-->",
+        "<a id=\"unreleased\"></a>",
+        "### Fixed\n\n<!-- nothing yet -->",
+    ] {
+        let source = format!("## [Unreleased]\n\n{placeholder}\n\n## [1.0.0] - 2026-01-01\n");
+        let dated = format!(
+            "## [Unreleased]\n\n{placeholder}\n\n## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n## [1.0.0] - 2026-01-01\n"
+        );
+        assert_eq!(date_release(&source, "1.1.0", DATE, NOTES), dated);
+    }
+}
+
+#[test]
+fn a_section_without_entries_that_gets_its_date_lists_the_commits() {
+    assert_eq!(
+        date_release("## [1.1.0] - TBD\n\n## [1.0.0] - 2026-01-01\n", "1.1.0", DATE, NOTES),
+        format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n## [1.0.0] - 2026-01-01\n")
+    );
+    assert_eq!(
+        date_release("## [1.1.0][t]\n[t]: https://example.com\n", "1.1.0", DATE, NOTES),
+        format!("## [1.1.0][t] - 2027-01-02\n\n{LISTED}\n\n[t]: https://example.com\n")
+    );
+}
+
+const OLD: &str = "## [0.2.2] - 2026-01-01\n\n- First.\n\n";
+const LINKS_FROM_0_2_3: &str = "[Unreleased]: https://example.com/compare/v0.2.3...HEAD\n[0.2.3]: https://example.com/compare/v0.2.2...v0.2.3\n";
+const LINK_FROM_0_2_2: &str = "[Unreleased]: https://example.com/compare/v0.2.2...HEAD\n";
+
+/// 0.2.3 was merged and never tagged. 1.0.0 takes its place.
+fn reopened(source: &str) -> String {
+    reopen(source, &Version::new(0, 2, 2), "v0.2.2", "1.0.0")
+}
+
+#[test]
+fn a_version_that_was_never_tagged_gives_its_entries_back() {
+    for (source, expected) in [
+        (
+            "## [Unreleased]\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n- **A** fix.\n\n",
+            "## [Unreleased]\n\n- Breaking.\n\n- **A** fix.\n\n",
+        ),
+        (
+            "## [Unreleased]\n\n## [0.3.0] - 2026-12-31\n\n- More.\n\n## [0.2.3]\n\n- A fix.\n\n",
+            "## [Unreleased]\n\n- More.\n\n- A fix.\n\n",
+        ),
+        // Without `Unreleased` the version takes over the first heading.
+        (
+            "# Changelog\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n",
+            "# Changelog\n\n## [1.0.0]\n\n- A fix.\n\n",
+        ),
+        (
+            "## [1.0.0] - TBD\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n",
+            "## [1.0.0] - TBD\n\n- Breaking.\n\n- A fix.\n\n",
+        ),
+        // A list of commits is made again with the later ones, unless it has to
+        // stand beside entries.
+        (
+            "## [Unreleased]\n\n## [0.2.3] - 2026-12-30\n\n### Fixes\n\n- a fix (`abc1234`)\n\n",
+            "## [Unreleased]\n\n",
+        ),
+        (
+            "## [Unreleased]\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n- a fix (`abc1234`)\n\n",
+            "## [Unreleased]\n\n- Breaking.\n\n- a fix (`abc1234`)\n\n",
+        ),
+    ] {
+        let source = format!("{source}{OLD}{LINKS_FROM_0_2_3}");
+        let expected = format!("{expected}{OLD}{LINK_FROM_0_2_2}");
+        assert_eq!(reopened(&source), expected);
+        assert_eq!(reopened(&source.replace('\n', "\r\n")), expected.replace('\n', "\r\n"));
+    }
+}
+
+#[test]
+fn reopening_leaves_a_changelog_without_such_versions_alone() {
+    for source in [
+        format!("## [Unreleased]\n\n- Entry.\n\n{OLD}{LINK_FROM_0_2_2}"),
+        format!("## [Unreleased]\n\n## [1.0.0] - 2026-12-31\n\n- Entry.\n\n{OLD}"),
+        String::new(),
+    ] {
+        assert_eq!(reopened(&source), source);
     }
 }
 

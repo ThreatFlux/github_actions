@@ -150,16 +150,18 @@ def built_programs(messages: str) -> dict[str, Path]:
     Examples, tests and benchmarks can have the name of a binary, and cargo
     reports them in any order. They are not what a release ships.
     """
-    programs: dict[str, Path] = {}
+    programs: dict[str, tuple[str, Path]] = {}
     for message in (json.loads(line) for line in messages.splitlines() if line.startswith("{")):
         if message.get("reason") != "compiler-artifact" or not message.get("executable"):
             continue
         if "bin" not in message["target"]["kind"] or message["profile"]["test"]:
             continue
-        program = Path(message["executable"])
-        if programs.setdefault(program.name, program) != program:
-            raise CaptureError(f"the build made more than one program named {program.name}")
-    return programs
+        # Two packages can even write to the same path, where the last one wins.
+        program = message["package_id"], Path(message["executable"])
+        name = program[1].name
+        if programs.setdefault(name, program) != program:
+            raise CaptureError(f"the build made more than one program named {name}")
+    return {name: path for name, (_, path) in programs.items()}
 
 
 def build(source: Path, commit: str, target: Path, arguments: list[str]) -> dict[str, Path]:

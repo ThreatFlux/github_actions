@@ -12,6 +12,7 @@ use std::{
 
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag};
 use regex::Regex;
+use semver::Version;
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
@@ -29,8 +30,8 @@ struct Section {
     last_text: Option<usize>,
     /// The end of the last block, which leaves link definitions below it out.
     end: usize,
-    /// Whether anything but empty subheadings and comments is in it.
-    has_entries: bool,
+    has_text: bool,
+    html: String,
     closed: bool,
 }
 
@@ -43,7 +44,8 @@ impl Section {
             last_text: None,
             end: heading.end,
             heading,
-            has_entries: false,
+            has_text: false,
+            html: String::new(),
             closed: false,
         }
     }
@@ -63,7 +65,17 @@ impl Section {
             _ if depth == 0 => self.end = range.end,
             Some(HeadingLevel::H2) => self.read_heading(event, range, depth),
             Some(_) => {}
-            None => self.has_entries |= matches!(event, Event::Text(_) | Event::Code(_)),
+            None => self.read_entry(event),
+        }
+    }
+
+    fn read_entry(&mut self, event: &Event) {
+        match event {
+            Event::Text(_) | Event::Code(_) | Event::Start(Tag::Image { .. }) => {
+                self.has_text = true;
+            }
+            Event::Html(part) | Event::InlineHtml(part) => self.html.push_str(part),
+            _ => {}
         }
     }
 
@@ -85,17 +97,46 @@ impl Section {
         self.content.end = self.content.end.max(range.end);
     }
 
-    /// `1.2.3` for headings that say `[1.2.3] - 2027-01-01`, `v1.2.3` or `1.2.3 (date)`.
+    /// `1.2.3` for headings that say `[1.2.3] - 2027-01-01`, `v1.2.3: Pending`,
+    /// `1.2.3 (date)` or `Version 1.2.3`.
     fn name(&self) -> &str {
         let title = self.text.trim();
+        let title = match title.split_once(' ') {
+            Some(("Version" | "Release", rest)) => rest.trim_start(),
+            _ => title,
+        };
+        let ends = |at: char| at.is_whitespace() || ":,;()\u{2013}\u{2014}".contains(at);
         let name = title
             .strip_prefix('[')
-            .map_or_else(|| title.split_whitespace().next(), |rest| rest.split(']').next())
+            .map_or_else(|| title.split(ends).next(), |rest| rest.split(']').next())
             .unwrap_or_default();
         match name.strip_prefix('v') {
             Some(rest) if rest.starts_with(|first: char| first.is_ascii_digit()) => rest,
             _ => name,
         }
+    }
+
+    fn is_unreleased(&self) -> bool {
+        self.name().eq_ignore_ascii_case("unreleased")
+    }
+
+    /// Whether this is the section of a version after `released` other than `next`.
+    fn is_between(&self, released: &Version, next: &str) -> bool {
+        self.name() != next && Version::parse(self.name()).is_ok_and(|own| own > *released)
+    }
+
+    /// Whether anything but empty subheadings and comments is in it.
+    fn has_entries(&self) -> bool {
+        self.has_text || shows_something(&self.html)
+    }
+
+    /// Whether the section only lists commits, as one without entries does.
+    fn lists_commits(&self, source: &str) -> bool {
+        let body = source[self.heading.end..self.end].trim();
+        let Ok(line) = Regex::new(r"^(?:#+ .*|[-*] .*\(`[0-9a-f]{7,40}`\)|)$") else {
+            return false;
+        };
+        body == MAINTENANCE_ENTRY || body.lines().all(|text| line.is_match(text.trim()))
     }
 
     /// What to replace to give the heading a date. Only a word like `Unreleased`
@@ -134,21 +175,29 @@ pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> Str
         // Brackets without a link of their own can use a comparison to link to.
         let brackets = format!("[{version}]");
         let own = text.contains(&brackets) || section.text.contains(&brackets);
-        let dated = replace(source, &range, &text);
+        // Like `Unreleased` below, a section without entries lists the commits.
+        let commits = if section.has_entries() {
+            String::new()
+        } else {
+            // Text right below the heading, such as a link definition, needs a blank line.
+            let below = &source[section.heading.end..];
+            let blank = below.is_empty() || below.starts_with(newline);
+            let gap = if blank { "" } else { newline };
+            format!("{newline}{}{newline}{gap}", listed(notes, newline))
+        };
+        let dated = replace(&insert(source, section.heading.end, &commits), &range, &text);
         return update_compare_links(&dated, version, own, newline);
     }
 
     let heading = format!("## [{version}] - {date}{newline}");
-    let unreleased =
-        sections.iter().find(|section| section.name().eq_ignore_ascii_case("unreleased"));
+    let unreleased = sections.iter().find(|section| section.is_unreleased());
     let dated = match unreleased {
         // The heading goes right above the entries, which then belong to it.
-        Some(section) if section.has_entries => {
+        Some(section) if section.has_entries() => {
             insert(source, section.heading.end, &format!("{newline}{heading}"))
         }
         _ => {
-            let entries = if notes.trim().is_empty() { MAINTENANCE_ENTRY } else { notes.trim() };
-            let entries = entries.replace("\r\n", "\n").replace('\n', newline);
+            let entries = listed(notes, newline);
             let at = unreleased.map_or_else(
                 || sections.first().map_or(source.len(), |section| section.heading.start),
                 |section| section.end,
@@ -161,6 +210,66 @@ pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> Str
         }
     };
     update_compare_links(&dated, version, true, newline)
+}
+
+/// Take back the sections of versions after `released` that were never tagged.
+///
+/// A merged proposal can turn out to have too low a version. Nobody can get that
+/// version, so what it changed belongs to `next`: its entries go to the section
+/// above it, and the `[Unreleased]` link starts at `tag`, the last real one.
+pub fn reopen(source: &str, released: &Version, tag: &str, next: &str) -> String {
+    let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
+    let sections = sections(source);
+    let stale = |section: &&Section| section.is_between(released, next);
+    let receiver = sections
+        .iter()
+        .take_while(|section| !stale(section))
+        .last()
+        .filter(|section| section.is_unreleased() || section.name() == next);
+    // The list of commits is made again, now with those that came later.
+    let only_commits = receiver.is_none_or(|section| !section.has_entries())
+        && sections.iter().filter(stale).all(|section| section.lists_commits(source));
+    let mut text = source.to_owned();
+    for (at, section) in sections.iter().filter(stale).enumerate().collect::<Vec<_>>().iter().rev()
+    {
+        let (range, heading) = if only_commits {
+            (section.heading.start..section.end, String::new())
+        } else if *at == 0 && receiver.is_none() {
+            (section.heading.clone(), format!("## [{next}]{newline}{newline}"))
+        } else {
+            (section.heading.clone(), String::new())
+        };
+        let before = text[..range.start].trim_end();
+        let gap = if before.is_empty() { String::new() } else { newline.repeat(2) };
+        let after = text[range.end..].trim_start_matches(['\r', '\n']);
+        text = format!("{before}{gap}{heading}{after}");
+    }
+    for section in sections.iter().filter(stale) {
+        text = without_compare_link(&text, section.name());
+    }
+    let Some(link) = UnreleasedLink::find(&text) else { return text };
+    let from = Version::parse(&link.from[link.prefix().len()..]);
+    if from.is_ok_and(|from| from > *released && from.to_string() != next) {
+        return replace(&text, &link.range, &format!("[{}]: {}{tag}...HEAD", link.name, link.url));
+    }
+    text
+}
+
+/// The commits of a release, for a section without entries.
+fn listed(notes: &str, newline: &str) -> String {
+    let entries = if notes.trim().is_empty() { MAINTENANCE_ENTRY } else { notes.trim() };
+    entries.replace("\r\n", "\n").replace('\n', newline)
+}
+
+/// Whether readers see anything of this HTML: text, or a picture.
+fn shows_something(html: &str) -> bool {
+    let (Ok(comment), Ok(tag)) = (Regex::new(r"(?s)<!--.*?(?:-->|$)"), Regex::new(r"(?s)<[^>]*>"))
+    else {
+        return true;
+    };
+    let html = comment.replace_all(html, "");
+    ["<img", "<picture", "<svg", "<video"].iter().any(|part| html.to_lowercase().contains(part))
+        || !tag.replace_all(&html, "").trim().is_empty()
 }
 
 /// The date in the heading of the section for `version`.
@@ -233,40 +342,65 @@ fn date_in(heading: &str) -> Option<String> {
     date.find(heading).map(|found| found.as_str().to_owned())
 }
 
-/// Point `[Unreleased]: …/compare/v1.2.2...HEAD` at the new version, and with `own`
-/// add the comparison for that version below it. Any other link is left alone, and so is
-/// an example in a code block.
+/// The definition `[Unreleased]: …/compare/v1.2.2...HEAD`, not one in a code block.
+struct UnreleasedLink<'a> {
+    range: Range<usize>,
+    name: &'a str,
+    url: &'a str,
+    from: &'a str,
+}
+
+impl<'a> UnreleasedLink<'a> {
+    fn find(source: &'a str) -> Option<Self> {
+        let parser = Parser::new_ext(source, Options::empty());
+        let span = parser.reference_definitions().get("unreleased")?.span.clone();
+        let range = span.start..span.start + source[span].trim_end().len();
+        let pattern = Regex::new(
+            r"^\[(?P<name>[Uu]nreleased)\]:[ \t]*(?P<url>\S+/compare/)(?P<from>\S+?)\.\.\.HEAD[ \t]*$",
+        )
+        .ok()?;
+        let link = pattern.captures(&source[range.clone()])?;
+        let part = |name| link.name(name).map(|part| part.as_str());
+        Some(Self { name: part("name")?, url: part("url")?, from: part("from")?, range })
+    }
+
+    /// `v` of `v1.2.2`. A prefix can have digits of its own, as in `sdk2-v1.2.2`.
+    fn prefix(&self) -> &'a str {
+        Regex::new(r"\d+\.\d+\.\d+")
+            .ok()
+            .and_then(|number| number.find(self.from))
+            .map_or("", |number| &self.from[..number.start()])
+    }
+}
+
+/// Point the `[Unreleased]` link at the new version, and with `own` add the
+/// comparison for that version below it. Any other link is left alone.
 fn update_compare_links(source: &str, version: &str, own: bool, newline: &str) -> String {
-    let Ok(pattern) = Regex::new(
-        r"^\[(?P<name>[Uu]nreleased)\]:[ \t]*(?P<url>\S+/compare/)(?P<from>\S+?)\.\.\.HEAD[ \t]*$",
-    ) else {
-        return source.to_owned();
-    };
+    let Some(link) = UnreleasedLink::find(source) else { return source.to_owned() };
+    let UnreleasedLink { range, name, url, from } = &link;
+    let to = format!("{}{version}", link.prefix());
     let parser = Parser::new_ext(source, Options::empty());
-    let definitions = parser.reference_definitions();
-    let Some(span) = definitions.get("unreleased").map(|definition| definition.span.clone()) else {
-        return source.to_owned();
-    };
-    let whole = span.start..span.start + source[span].trim_end().len();
-    let Some(link) = pattern.captures(&source[whole.clone()]) else {
-        return source.to_owned();
-    };
-    let (name, url, from) = (&link["name"], &link["url"], &link["from"]);
-    // A prefix can have digits of its own, as in `sdk2-v1.2.2`.
-    let prefix = Regex::new(r"\d+\.\d+\.\d+")
-        .ok()
-        .and_then(|number| number.find(from))
-        .map_or("", |number| &from[..number.start()]);
-    let to = format!("{prefix}{version}");
-    let own = if own && definitions.get(version).is_none() {
+    let own = if own && parser.reference_definitions().get(version).is_none() {
         // What stands before the link, such as the mark of a quote, goes on.
-        let before = source[..whole.start].rsplit('\n').next().unwrap_or_default();
+        let before = source[..range.start].rsplit('\n').next().unwrap_or_default();
         format!("{newline}{before}[{version}]: {url}{from}...{to}")
     } else {
         String::new()
     };
-    let links = format!("[{name}]: {url}{to}...HEAD{own}");
-    replace(source, &whole, &links)
+    replace(source, range, &format!("[{name}]: {url}{to}...HEAD{own}"))
+}
+
+/// Remove the comparison for a version that does not exist, if it has a line of its own.
+fn without_compare_link(source: &str, version: &str) -> String {
+    let parser = Parser::new_ext(source, Options::empty());
+    let Some(link) = parser.reference_definitions().get(version) else { return source.to_owned() };
+    let start = link.span.start;
+    let own_line = source[..start].is_empty() || source[..start].ends_with('\n');
+    if !own_line || !source[link.span.clone()].contains("/compare/") {
+        return source.to_owned();
+    }
+    let end = source[start..].find('\n').map_or(source.len(), |length| start + length + 1);
+    replace(source, &(start..end.max(link.span.end)), "")
 }
 
 fn insert(source: &str, at: usize, text: &str) -> String {
