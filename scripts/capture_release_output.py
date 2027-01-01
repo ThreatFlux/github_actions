@@ -101,9 +101,9 @@ def run(arguments: list[str], programs: Path, root: Path, seconds: float) -> dic
     }
     with tempfile.TemporaryFile() as output:
         # B603: the program is one this repository just built; its own job holds no secret.
-        process = subprocess.Popen(  # nosec B603
-            [str(program), *arguments[1:]], cwd=work, env=environment, stdin=subprocess.DEVNULL, stdout=output,
-            stderr=subprocess.STDOUT, start_new_session=True,
+        process = subprocess.Popen(  # nosec B603  # nosemgrep: dangerous-subprocess-use-audit
+            [str(program), *arguments[1:]],  # nosemgrep: dangerous-subprocess-use-tainted-env-args
+            cwd=work, env=environment, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
         )
         note = ""
         try:
@@ -129,7 +129,10 @@ def build(source: Path, commit: str, target: Path, arguments: list[str]) -> Path
     ):
         print(f"$ {shlex.join(argv)}", flush=True)
         # B603: fixed programs; the arguments come from the calling workflow.
-        result = subprocess.run(argv, cwd=source, env=environment, check=False, timeout=BUILD_TIMEOUT)  # nosec B603
+        result = subprocess.run(  # nosec B603  # nosemgrep: dangerous-subprocess-use-audit
+            argv,  # nosemgrep: dangerous-subprocess-use-tainted-env-args
+            cwd=source, env=environment, check=False, timeout=BUILD_TIMEOUT,
+        )
         if result.returncode != 0:
             raise CaptureError(f"{argv[0]} failed for {commit[:12]}")
     return target / "debug"

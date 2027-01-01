@@ -108,6 +108,36 @@ fn a_proposal_dates_the_changelog_section_it_releases() {
     assert_eq!(kept, CHANGELOG, "the checkout stays as it was");
 }
 
+/// An open proposal for 0.3.0 on the current base, dated 2026-12-30.
+fn mock_open_dated_proposal(server: &mut ServerGuard) {
+    let pull = r#"{"number":88,"html_url":"https://github.com/acme/demo/pull/88"}"#;
+    for (path, body) in [
+        ("git/ref/heads/automation/release", r#"{"object":{"sha":"proposalsha"}}"#),
+        (
+            "git/commits/proposalsha",
+            r#"{"sha":"proposalsha","tree":{"sha":"treesha"},"parents":[{"sha":"basecommitsha"}]}"#,
+        ),
+        (
+            "git/trees/proposalsha?recursive=1",
+            r#"{"tree":[{"path":"Cargo.toml","mode":"100644","type":"blob","sha":"proposedmanifest"},{"path":"CHANGELOG.md","mode":"100644","type":"blob","sha":"proposedchangelog"}],"truncated":false}"#,
+        ),
+        ("git/blobs/proposedmanifest", "[package]\nname = \"demo\"\nversion = \"0.3.0\"\n"),
+        ("git/blobs/proposedchangelog", "## [Unreleased]\n\n## [0.3.0] - 2026-12-30\n"),
+    ] {
+        server
+            .mock("GET", format!("/repos/acme/demo/{path}").as_str())
+            .with_status(200)
+            .with_body(body)
+            .create();
+    }
+    server
+        .mock("GET", Matcher::Regex("^/repos/acme/demo/pulls".into()))
+        .with_status(200)
+        .with_body(format!("[{pull}]"))
+        .create();
+    server.mock("PATCH", "/repos/acme/demo/pulls/88").with_status(200).with_body(pull).create();
+}
+
 /// The proposal for this base was made on an earlier day. The same date makes
 /// the same tree, and then the commit stays too.
 #[test]
@@ -116,45 +146,7 @@ fn a_later_run_on_the_same_base_keeps_the_proposed_date() {
     let mut server = Server::new();
     let _analysis = mock_analysis(&mut server, 2, FEAT_AND_FIX);
     let files = mock_proposed_files(&mut server, "2026-12-30");
-    let _branch = server
-        .mock("GET", "/repos/acme/demo/git/ref/heads/automation/release")
-        .expect_at_least(1)
-        .with_status(200)
-        .with_body(r#"{"object":{"sha":"proposalsha"}}"#)
-        .create();
-    let _proposal = server
-        .mock("GET", "/repos/acme/demo/git/commits/proposalsha")
-        .expect_at_least(1)
-        .with_status(200)
-        .with_body(
-            r#"{"sha":"proposalsha","tree":{"sha":"treesha"},"parents":[{"sha":"basecommitsha"}]}"#,
-        )
-        .create();
-    let _tree = server
-        .mock("GET", "/repos/acme/demo/git/trees/proposalsha?recursive=1")
-        .expect_at_least(1)
-        .with_status(200)
-        .with_body(r#"{"tree":[{"path":"Cargo.toml","mode":"100644","type":"blob","sha":"proposedmanifest"},{"path":"CHANGELOG.md","mode":"100644","type":"blob","sha":"proposedchangelog"}],"truncated":false}"#)
-        .create();
-    for (blob, body) in [
-        ("proposedmanifest", "[package]\nname = \"demo\"\nversion = \"0.3.0\"\n"),
-        ("proposedchangelog", "## [Unreleased]\n\n## [0.3.0] - 2026-12-30\n"),
-    ] {
-        server
-            .mock("GET", format!("/repos/acme/demo/git/blobs/{blob}").as_str())
-            .with_status(200)
-            .with_body(body)
-            .create();
-    }
-    let pull = r#"{"number":88,"html_url":"https://github.com/acme/demo/pull/88"}"#;
-    let _pulls = server
-        .mock("GET", Matcher::Regex("^/repos/acme/demo/pulls".into()))
-        .expect_at_least(1)
-        .with_status(200)
-        .with_body(format!("[{pull}]"))
-        .create();
-    let _update =
-        server.mock("PATCH", "/repos/acme/demo/pulls/88").with_status(200).with_body(pull).create();
+    mock_open_dated_proposal(&mut server);
     let commit = server.mock("POST", "/repos/acme/demo/git/commits").expect(0).create();
 
     let report = propose(&server, &temp_dir);

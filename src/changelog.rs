@@ -33,7 +33,7 @@ struct Section {
 /// without a date gets it. Otherwise the entries under `Unreleased` move into a
 /// new section. Without such entries the section lists `notes`, the commits of
 /// the release as Markdown.
-pub(crate) fn date_release(source: &str, version: &str, date: &str, notes: &str) -> String {
+pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> String {
     let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
     let sections = sections(source);
     if let Some(section) = sections.iter().find(|section| section.name == version) {
@@ -62,7 +62,7 @@ pub(crate) fn date_release(source: &str, version: &str, date: &str, notes: &str)
             let before = source[..at].trim_end();
             let after = source[at..].trim_start();
             let gap = if before.is_empty() { String::new() } else { newline.repeat(2) };
-            let rest = if after.is_empty() { String::new() } else { format!("{}{after}", newline) };
+            let rest = if after.is_empty() { String::new() } else { format!("{newline}{after}") };
             format!("{before}{gap}{heading}{newline}{entries}{newline}{rest}")
         }
     };
@@ -70,7 +70,7 @@ pub(crate) fn date_release(source: &str, version: &str, date: &str, notes: &str)
 }
 
 /// The date in the heading of the section for `version`.
-pub(crate) fn release_date(source: &str, version: &str) -> Option<String> {
+pub fn release_date(source: &str, version: &str) -> Option<String> {
     sections(source)
         .iter()
         .find(|section| section.name == version)
@@ -78,7 +78,7 @@ pub(crate) fn release_date(source: &str, version: &str) -> Option<String> {
 }
 
 /// Today in UTC as `YYYY-MM-DD`.
-pub(crate) fn today() -> String {
+pub fn today() -> String {
     let seconds =
         SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
     civil_date(seconds / SECONDS_PER_DAY)
@@ -103,12 +103,10 @@ fn civil_date(days: u64) -> String {
 /// Read the `##` sections as Markdown, so that headings in code blocks and
 /// comments do not count.
 fn sections(source: &str) -> Vec<Section> {
-    let parser = Parser::new_ext(source, Options::empty());
-    let links: Vec<usize> =
-        parser.reference_definitions().iter().map(|(_, link)| link.span.start).collect();
+    let mut events = Parser::new_ext(source, Options::empty()).into_offset_iter();
     let mut sections: Vec<Section> = Vec::new();
     let mut in_heading = false;
-    for (event, range) in parser.into_offset_iter() {
+    for (event, range) in events.by_ref() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 in_heading = true;
@@ -137,7 +135,12 @@ fn sections(source: &str) -> Vec<Section> {
     }
     // The link definitions at the end of the file are not part of a section.
     if let Some(last) = last_open(&mut sections, source)
-        && let Some(link) = links.into_iter().filter(|start| *start >= last.heading.end).min()
+        && let Some(link) = events
+            .reference_definitions()
+            .iter()
+            .map(|(_, link)| link.span.start)
+            .filter(|start| *start >= last.heading.end)
+            .min()
     {
         last.end = link;
     }
@@ -152,10 +155,10 @@ fn last_open<'a>(sections: &'a mut [Section], source: &str) -> Option<&'a mut Se
 /// `1.2.3` for `## [1.2.3] - 2027-01-01`, `## v1.2.3` and `## [1.2.3](url) (date)`.
 fn section_name(heading: &str) -> String {
     let title = heading.trim_start_matches('#').trim();
-    let name = match title.strip_prefix('[') {
-        Some(rest) => rest.split(']').next().unwrap_or_default(),
-        None => title.split_whitespace().next().unwrap_or_default(),
-    };
+    let name = title
+        .strip_prefix('[')
+        .map_or_else(|| title.split_whitespace().next(), |rest| rest.split(']').next())
+        .unwrap_or_default();
     match name.strip_prefix('v') {
         Some(rest) if rest.starts_with(|first: char| first.is_ascii_digit()) => rest.to_owned(),
         _ => name.to_owned(),
@@ -184,11 +187,12 @@ fn update_compare_links(source: &str, version: &str, newline: &str) -> String {
     };
     let prefix = from.find(|first: char| first.is_ascii_digit()).map_or("", |at| &from[..at]);
     let to = format!("{prefix}{version}");
-    let mut links = format!("[{name}]: {url}{to}...HEAD");
-    if !source.contains(&format!("[{version}]: ")) {
-        links.push_str(&format!("{newline}[{version}]: {url}{from}...{to}"));
-    }
-    links.push_str(&link["cr"]);
+    let own = if source.contains(&format!("[{version}]: ")) {
+        String::new()
+    } else {
+        format!("{newline}[{version}]: {url}{from}...{to}")
+    };
+    let links = format!("[{name}]: {url}{to}...HEAD{own}{}", &link["cr"]);
     replace(source, &whole.range(), &links)
 }
 

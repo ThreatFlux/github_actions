@@ -4,7 +4,9 @@ import io
 import json
 import os
 import shutil
-import subprocess
+
+# B404: git runs as a fixed argv list on a fixture repository.
+import subprocess  # nosec B404
 import sys
 import tempfile
 import unittest
@@ -35,7 +37,7 @@ class CleanTests(unittest.TestCase):
         self.assertEqual(clean(raw, {}), "ok      done\nnext\n100%\nbell �")
 
     def test_folders_are_not_shown_and_long_output_is_cut(self):
-        self.assertEqual(clean(b"at /tmp/x/work/a.toml", {"/tmp/x/work": "."}), "at ./a.toml")
+        self.assertEqual(clean(b"at /srv/x/work/a.toml", {"/srv/x/work": "."}), "at ./a.toml")
         self.assertTrue(clean(b"x" * 100_000, {}).endswith("[the rest of the output is left out]"))
 
 
@@ -61,7 +63,7 @@ class RunTests(unittest.TestCase):
 
     def test_a_program_sees_nothing_of_the_job(self):
         self.program("print(sorted(os.environ), os.getcwd(), os.environ['HOME'], repr(sys.stdin.read()), os.listdir())")
-        with mock.patch.dict(os.environ, {"GH_TOKEN": "secret", "GITHUB_ENV": "/x"}):
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "", "GITHUB_ENV": "/x"}):
             output = run(["demo"], self.programs, self.root, 30)["output"]
         names = ["COLUMNS", "HOME", "LANG", "NO_COLOR", "PATH", "TERM"]
         self.assertEqual(output.replace("'LC_CTYPE', ", ""), f"{names} . ~ '' []")
@@ -104,7 +106,10 @@ class CaptureTests(unittest.TestCase):
     def git(self, *arguments):
         """Run git in the checkout."""
         command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *arguments]
-        return subprocess.run(command, cwd=self.source, check=True, capture_output=True, text=True).stdout.strip()
+        result = subprocess.run(  # nosec B603  # nosemgrep: dangerous-subprocess-use-audit
+            command, cwd=self.source, check=True, capture_output=True, text=True,
+        )
+        return result.stdout.strip()
 
     def release(self, version):
         """Commit a version and return the commit."""

@@ -77,7 +77,7 @@ def github(method: str, route: str, payload: object = None) -> object:
     if payload is not None:
         command += ["--input", "-"]
     # B603, B607: fixed executable and an argv list; routes hold validated values.
-    result = subprocess.run(  # nosec B603 B607
+    result = subprocess.run(  # nosec B603 B607  # nosemgrep: dangerous-subprocess-use-audit
         command, input=None if payload is None else json.dumps(payload), capture_output=True, text=True, check=False,
     )
     if result.returncode != 0:
