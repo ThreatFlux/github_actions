@@ -17,7 +17,7 @@ use crate::{
     cargo::should_scan_entry,
     model::FileUpdate,
     remote::relative_repository_path,
-    resolver::{CargoProblem, Workspace, check_cargo, named_paths, patch_paths},
+    resolver::{CargoProblem, Workspace, cargo_home, check_cargo, named_paths, patch_paths},
 };
 
 /// What a pull request with manifest updates does with the lockfiles. The
@@ -342,46 +342,57 @@ fn link_file(file: &Path, link: &Path) -> std::io::Result<()> {
     fs::hard_link(file, link).or_else(|_| fs::copy(file, link).map(drop))
 }
 
-fn cargo_home() -> Option<PathBuf> {
-    std::env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")))
-        .and_then(|home| home.canonicalize().ok())
+/// The configuration in a directory of Cargo, where `config` comes before `config.toml`.
+fn configuration_in(directory: &Path) -> Option<PathBuf> {
+    ["config", "config.toml"]
+        .map(|name| directory.join(name))
+        .into_iter()
+        .find(|file| file.is_file())
 }
 
-/// The configurations that Cargo reads for the manifests: one in each directory above a
-/// manifest, also outside of the checkout, and one in its home directory. There, `config`
-/// comes before `config.toml`.
-fn configurations_for(manifests: &[PathBuf]) -> BTreeSet<PathBuf> {
-    manifests
-        .iter()
-        .flat_map(|manifest| manifest.ancestors().skip(1))
-        .map(|directory| directory.join(".cargo"))
-        .chain(cargo_home())
-        .filter_map(|directory| {
-            ["config", "config.toml"]
-                .map(|name| directory.join(name))
-                .into_iter()
-                .find(|file| file.is_file())
-        })
-        .collect()
-}
-
-/// Stop if Cargo would not find a file or directory from the copy that a configuration of
-/// the checkout names. It says nothing if an optional include or the path of an override is
-/// missing, and could then use another source than in the checkout. Returns the directories
-/// of overrides and patches.
+/// The directories of overrides and patches that Cargo finds from the copy. It reads the
+/// configuration in each directory above a manifest, also outside of the checkout, and the
+/// one in its home directory.
 fn check_configurations(
     repo_root: &Path,
     copy: &Path,
     manifests: &[PathBuf],
 ) -> Result<Vec<PathBuf>> {
-    let (mut files, mut packages) = (Vec::new(), Vec::new());
-    for configuration in configurations_for(manifests) {
-        // One outside of the checkout is the same for the copy, but can name a package in it
-        let copied = configuration.strip_prefix(repo_root).map(|inside| copy.join(inside));
-        files.push((configuration.clone(), copied.unwrap_or(configuration)));
+    let directories = manifests.iter().flat_map(|manifest| manifest.ancestors().skip(1));
+    let configurations = directories
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|directory| configuration_in(&directory.join(".cargo")))
+        .map(|file| {
+            // One outside of the checkout is the same for the copy, but can name a package in it
+            let copied = file.strip_prefix(repo_root).map(|inside| copy.join(inside));
+            (file.clone(), copied.unwrap_or(file))
+        })
+        .collect();
+    let (mut packages, patches) = configured_packages(configurations)?;
+    packages.extend(patches);
+    let Some(home) = cargo_home() else {
+        return Ok(packages);
+    };
+    // Cargo does not read the copy of its home directory if that is in the checkout
+    let configuration = configuration_in(&home).map(|file| (file.clone(), file));
+    let (overrides, patches) = configured_packages(configuration.into_iter().collect())?;
+    packages.extend(overrides);
+    // If the home directory is the `.cargo` above every manifest, the same patches in the
+    // copy come first. Lists of overrides are joined.
+    let above = home.parent().filter(|_| home.ends_with(".cargo"));
+    if !above.is_some_and(|above| manifests.iter().all(|file| file.starts_with(above))) {
+        packages.extend(patches);
     }
+    Ok(packages)
+}
+
+/// The overrides and the patches of configurations, and of the files that they include. Each
+/// comes with the path that Cargo reads from the copy. Stop if that does not have a file or
+/// directory which the original names: Cargo says nothing if an optional include or the path
+/// of an override is missing, and could then use another source than in the checkout.
+fn configured_packages(mut files: Vec<(PathBuf, PathBuf)>) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let (mut overrides, mut patches) = (Vec::new(), Vec::new());
     let mut seen = BTreeSet::new();
     while let Some((file, copied)) = files.pop() {
         // Cargo reports a file that it cannot read
@@ -395,13 +406,8 @@ fn check_configurations(
         if !seen.insert((place, file.file_name().map(OsStr::to_owned))) {
             continue;
         }
-        // Paths of packages start from the directory above the one of the file
-        for (is_file, levels, names) in [
-            (true, 1, named_paths(document.get("include"))),
-            (false, 2, named_paths(document.get("paths"))),
-            (false, 2, patch_paths(&document)),
-        ] {
-            for name in names {
+        let pairs_of = |levels: usize, names: Vec<String>| {
+            let pair_of = |name: String| {
                 let [named, copied] = [&file, &copied]
                     .map(|file| file.ancestors().nth(levels).unwrap_or(file).join(&name));
                 ensure!(
@@ -409,15 +415,19 @@ fn check_configurations(
                     "the Cargo configuration '{}' names '{name}', which a copy of the checkout does not have",
                     file.display()
                 );
-                if is_file {
-                    files.push((named, copied));
-                } else {
-                    packages.push(copied);
-                }
-            }
-        }
+                Ok((named, copied))
+            };
+            names.into_iter().map(pair_of).collect::<Result<Vec<_>>>()
+        };
+        // Paths of packages start from the directory above the one of the file
+        let included = pairs_of(1, named_paths(document.get("include")))?;
+        let overriding = pairs_of(2, named_paths(document.get("paths")))?;
+        let patching = pairs_of(2, patch_paths(&document))?;
+        files.extend(included);
+        overrides.extend(overriding.into_iter().map(|(_, copied)| copied));
+        patches.extend(patching.into_iter().map(|(_, copied)| copied));
     }
-    Ok(packages)
+    Ok((overrides, patches))
 }
 
 /// Link to the copy of the same directory, which has the updated manifests, or to the

@@ -31,13 +31,33 @@ impl fmt::Display for CargoProblem {
     }
 }
 
+/// The home directory in `CARGO_HOME`. Cargo starts a relative one from the directory where
+/// it runs, so this starts it from the one where the user ran this program.
+fn configured_home() -> Option<PathBuf> {
+    let home = std::env::var_os("CARGO_HOME").filter(|home| !home.is_empty())?;
+    std::path::absolute(home).ok()
+}
+
+pub fn cargo_home() -> Option<PathBuf> {
+    let home = configured_home().or_else(|| Some(std::env::home_dir()?.join(".cargo")));
+    home?.canonicalize().ok()
+}
+
+fn cargo_in(directory: &Path) -> Command {
+    let mut cargo = Command::new("cargo");
+    cargo.current_dir(directory);
+    if let Some(home) = configured_home() {
+        cargo.env("CARGO_HOME", home);
+    }
+    cargo
+}
+
 pub fn check_cargo(directory: &Path) -> Result<(), CargoProblem> {
-    let output = Command::new("cargo").arg("--version").current_dir(directory).output().map_err(
-        |error| match error.kind() {
+    let output =
+        cargo_in(directory).arg("--version").output().map_err(|error| match error.kind() {
             ErrorKind::NotFound => CargoProblem::Missing,
             _ => CargoProblem::Failed(format!("`cargo` could not be started: {error}")),
-        },
-    )?;
+        })?;
     if output.status.success() {
         return Ok(());
     }
@@ -106,7 +126,7 @@ impl Workspace {
             };
             ensure!(
                 !outdated.contains(&manifest),
-                "a dependency, patch or override leads to '{}' and not to its copy with the new versions; use a relative path inside the checkout",
+                "a dependency, patch or override leads to '{}' and not to its copy with the new versions; use a relative path in a manifest or `.cargo` of the checkout",
                 manifest.display()
             );
             if seen.insert(manifest.clone())
@@ -159,11 +179,10 @@ pub fn patch_paths(document: &DocumentMut) -> Vec<String> {
 
 fn run_cargo(command: &str, args: &[&str], manifest: &Path) -> Result<String> {
     let directory = manifest.parent().context("manifest has no parent directory")?;
-    let output = Command::new("cargo")
+    let output = cargo_in(directory)
         .args([command, "--color", "never", "--manifest-path"])
         .arg(manifest)
         .args(args)
-        .current_dir(directory)
         .output()
         .context("failed to run it")?;
     if !output.status.success() {

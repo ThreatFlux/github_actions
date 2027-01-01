@@ -1,6 +1,6 @@
 //! Path dependencies and workspaces. The lockfile has to fit the manifests that are written.
 
-use std::fs;
+use std::{fs, path::PathBuf};
 
 use tempfile::TempDir;
 
@@ -64,6 +64,14 @@ fn depend_on_member(dir: &TempDir, case: &str) {
             )
             .expect("configuration");
         }
+        "home inside" | "relative home" | "project home" => {
+            dependency = String::from("\"0.1.0\"");
+            let home = if case == "project home" { "app/.cargo" } else { "app/cargo-home" };
+            fs::create_dir_all(dir.path().join(home)).expect("directory");
+            let patch = "[patch.crates-io]\nmember = { path = \"member\" }\n";
+            let settings = read(dir, "app/.cargo/config.toml") + patch;
+            fs::write(dir.path().join(home).join("config.toml"), settings).expect("configuration");
+        }
         "outside" => {
             dependency = String::from("{ path = \"../outside\", package = \"outside\" }");
             let back = "[dependencies]\nmember = { path = \"../app/member\" }\n";
@@ -86,18 +94,28 @@ fn a_path_back_to_the_checkout_stops_the_update() {
         ("override", false),
         ("above", false),
         ("home", false),
+        ("home inside", false),
+        ("relative home", false),
+        // The copy has this configuration too, and it comes before the one in Cargo's home
+        ("project home", true),
         ("outside", false),
     ] {
         let dir = checkout_with_member();
         depend_on_member(&dir, case);
         let app = dir.path().join("app");
         track(&app, "");
+        let home = match case {
+            "home inside" => app.join("cargo-home"),
+            "relative home" => PathBuf::from("cargo-home"),
+            "project home" => app.join(".cargo"),
+            _ => dir.path().join("home"),
+        };
         let (mut server, _mocks) = server();
         let body = r#"{"crate":{"id":"member","name":"member","max_version":"0.1.0","max_stable_version":"0.1.0","newest_version":"0.1.0"}}"#;
         let _member = server.mock("GET", "/crates/member").with_body(body).create();
         let run = |args: &[&str]| {
             let output = update_command(&app, &server, None, args)
-                .env("CARGO_HOME", dir.path().join("home"))
+                .env("CARGO_HOME", &home)
                 .output()
                 .expect("run");
             (output.status.success(), text(&output))
