@@ -127,6 +127,21 @@ fn a_heading_that_gets_its_date_keeps_every_link_as_written() {
             "[1.1.0](https://example.com/releases/2026-12-15/v1.1.0) - 2027-01-02",
         ),
         ("[v1.1.0](<https://example.com/a b>)", "[v1.1.0](<https://example.com/a b>) - 2027-01-02"),
+        (
+            "[1.1.0](https://example.com/notes-pending)",
+            "[1.1.0](https://example.com/notes-pending) - 2027-01-02",
+        ),
+        (
+            "[1.1.0](https://example.com/notes-pending) - Pending",
+            "[1.1.0](https://example.com/notes-pending) - 2027-01-02",
+        ),
+        (
+            "[1.1.0](<https://example.com/notes  1.1.0>)",
+            "[1.1.0](<https://example.com/notes  1.1.0>) - 2027-01-02",
+        ),
+        ("1.1.0 `cache: planned`", "1.1.0 `cache: planned` - 2027-01-02"),
+        ("1.1.0 **The  quick one** (TBA)", "1.1.0 **The  quick one** - 2027-01-02"),
+        ("[1.1.0] The one ##", "[1.1.0] The one - 2027-01-02 ##"),
         ("[1.1.0][tag] - Unreleased", "[1.1.0][tag] - 2027-01-02"),
         (
             "**[1.1.0](https://example.com/tag)**",

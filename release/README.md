@@ -173,9 +173,10 @@ the release and the release commit, runs each command on both, and puts a
 **Before** and an **After** picture in one comment, with the same output as text
 and the exact commits. A new commit on the pull request gets new pictures.
 
-- Each command starts with the name of a program that the build makes. It runs
-  without a shell in empty folders of its own, with no settings, keys or input. One that
-  keeps running, such as a server, is stopped like with Ctrl+C after ten seconds.
+- Each command starts with the name of a binary that the build makes, not of an
+  example or a test. It runs without a shell in empty folders of its own, with
+  no settings, keys or input. One that keeps running, such as a server, is
+  stopped like with Ctrl+C after ten seconds.
 - The programs are built and run in a job of their own. That job has no secret,
   and no step that runs repository code sees its read-only token. A second job
   with a write token draws the recorded text and never runs repository code.

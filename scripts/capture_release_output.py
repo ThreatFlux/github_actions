@@ -144,8 +144,26 @@ def execute(argv: list[str], source: Path, environment: dict[str, str]) -> str:
     return result.stdout
 
 
+def built_programs(messages: str) -> dict[str, Path]:
+    """Return the binaries that cargo reports, by name.
+
+    Examples, tests and benchmarks can have the name of a binary, and cargo
+    reports them in any order. They are not what a release ships.
+    """
+    programs: dict[str, Path] = {}
+    for message in (json.loads(line) for line in messages.splitlines() if line.startswith("{")):
+        if message.get("reason") != "compiler-artifact" or not message.get("executable"):
+            continue
+        if "bin" not in message["target"]["kind"] or message["profile"]["test"]:
+            continue
+        program = Path(message["executable"])
+        if programs.setdefault(program.name, program) != program:
+            raise CaptureError(f"the build made more than one program named {program.name}")
+    return programs
+
+
 def build(source: Path, commit: str, target: Path, arguments: list[str]) -> dict[str, Path]:
-    """Build one commit and return the programs that this build reports.
+    """Build one commit and return the binaries that this build reports.
 
     Both commits share the target folder, so a program that the second one no
     longer has is still in there. Only cargo's own list says what belongs to it.
@@ -154,11 +172,7 @@ def build(source: Path, commit: str, target: Path, arguments: list[str]) -> dict
     execute(["git", "checkout", "--quiet", "--force", "--detach", commit], source, environment)
     messages = execute(
         ["cargo", "build", "--locked", "--message-format=json-render-diagnostics", *arguments], source, environment)
-    artifacts = [json.loads(line) for line in messages.splitlines() if line.startswith("{")]
-    return {
-        Path(artifact["executable"]).name: Path(artifact["executable"])
-        for artifact in artifacts if artifact.get("reason") == "compiler-artifact" and artifact.get("executable")
-    }
+    return built_programs(messages)
 
 
 def capture(source: Path, commits: dict[str, str], commands: list[list[str]], arguments: list[str],

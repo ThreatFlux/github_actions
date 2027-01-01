@@ -25,6 +25,8 @@ struct Section {
     text: String,
     content: Range<usize>,
     has_link: bool,
+    /// Where the plain text at the end of the heading starts, outside any mark.
+    last_text: Option<usize>,
     /// The end of the last block, which leaves link definitions below it out.
     end: usize,
     /// Whether anything but empty subheadings and comments is in it.
@@ -38,6 +40,7 @@ impl Section {
             text: String::new(),
             content: heading.end..heading.start,
             has_link: false,
+            last_text: None,
             end: heading.end,
             heading,
             has_entries: false,
@@ -58,13 +61,19 @@ impl Section {
             Some(HeadingLevel::H1) => self.closed = true,
             _ if self.closed => {}
             _ if depth == 0 => self.end = range.end,
-            Some(HeadingLevel::H2) => self.read_heading(event, range),
+            Some(HeadingLevel::H2) => self.read_heading(event, range, depth),
             Some(_) => {}
             None => self.has_entries |= matches!(event, Event::Text(_) | Event::Code(_)),
         }
     }
 
-    fn read_heading(&mut self, event: &Event, range: Range<usize>) {
+    fn read_heading(&mut self, event: &Event, range: Range<usize>, depth: usize) {
+        // The heading itself is one deep.
+        if depth > 1 || !matches!(event, Event::Text(_)) {
+            self.last_text = None;
+        } else if self.last_text.is_none() {
+            self.last_text = Some(range.start);
+        }
         match event {
             Event::Start(Tag::Heading { .. }) => return,
             Event::Start(Tag::Link { .. }) => self.has_link = true,
@@ -89,21 +98,22 @@ impl Section {
         }
     }
 
-    /// The heading with a date after it. Links, emphasis and a title stay as they
-    /// are written. Only a word like `Unreleased` at the end makes way.
-    fn dated_heading(&self, source: &str, date: &str) -> String {
-        let content = source[self.content.clone()].split_whitespace().collect::<Vec<_>>().join(" ");
-        let open =
-            Regex::new(r"(?i)[\s(:\u{2013}\u{2014}-]+(?:unreleased|tbd|tba|pending|planned)\)?$")
-                .ok()
-                .and_then(|word| word.find(&content))
-                .map_or(content.len(), |word| word.start());
-        let content = &content[..open];
+    /// What to replace to give the heading a date. Only a word like `Unreleased`
+    /// at its end makes way; links, emphasis and a title are not touched.
+    fn date_edit(&self, source: &str, date: &str, newline: &str) -> (Range<usize>, String) {
+        let status =
+            Regex::new(r"(?i)[\s(:\\\u{2013}\u{2014}-]+(?:unreleased|tbd|tba|pending|planned)\)?$");
+        let end = self
+            .last_text
+            .zip(status.ok())
+            .and_then(|(at, status)| Some(at + status.find(&source[at..self.content.end])?.start()))
+            .unwrap_or(self.content.end);
+        let content = &source[self.content.start..end];
         let version = content.trim_start_matches('[').trim_end_matches(']').trim_start_matches('v');
         if !self.has_link && version == self.name() {
-            return format!("## [{version}] - {date}");
+            return (self.heading.clone(), format!("## [{version}] - {date}{newline}"));
         }
-        format!("## {content} - {date}")
+        (end..self.content.end, format!(" - {date}"))
     }
 }
 
@@ -120,10 +130,11 @@ pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> Str
         if date_in(&section.text).is_some() {
             return source.to_owned();
         }
-        let heading = section.dated_heading(source, date);
-        // A heading with its own link needs no comparison to link to.
-        let own = heading.contains(&format!("[{version}]")) && !section.has_link;
-        let dated = replace(source, &section.heading, &format!("{heading}{newline}"));
+        let (range, text) = section.date_edit(source, date, newline);
+        // Brackets without a link of their own can use a comparison to link to.
+        let brackets = format!("[{version}]");
+        let own = text.contains(&brackets) || section.text.contains(&brackets);
+        let dated = replace(source, &range, &text);
         return update_compare_links(&dated, version, own, newline);
     }
 

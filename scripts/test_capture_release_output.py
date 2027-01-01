@@ -126,6 +126,35 @@ class RunTests(unittest.TestCase):
         self.assertEqual([len(entries) for entries in runs.values()], [2, 2])
 
 
+class ProgramTests(unittest.TestCase):
+    """Choose the programs among everything that cargo reports."""
+
+    @staticmethod
+    def artifact(executable, kind="bin", *, test=False):
+        """Return the message of one artifact."""
+        return json.dumps({
+            "reason": "compiler-artifact", "target": {"kind": [kind], "name": "demo"}, "profile": {"test": test},
+            "executable": executable,
+        })
+
+    def test_only_binaries_count_in_any_order(self):
+        binary = self.artifact("/t/debug/demo")
+        for other in (
+            self.artifact("/t/debug/examples/demo", "example"), self.artifact("/t/debug/deps/demo", "test", test=True),
+            self.artifact("/t/debug/deps/demo", "bench"), self.artifact("/t/debug/deps/demo", test=True),
+            self.artifact(None, "lib"), '{"reason": "build-finished", "success": true}', binary,
+        ):
+            for messages in ([binary, other], [other, binary]):
+                with self.subTest(messages=messages):
+                    self.assertEqual(capture.built_programs("\n".join(messages)), {"demo": Path("/t/debug/demo")})
+
+    def test_two_binaries_with_one_name_are_an_error(self):
+        messages = [self.artifact("/t/x86_64/debug/demo"), self.artifact("/t/aarch64/debug/demo")]
+        for ordered in (messages, messages[::-1]):
+            with self.assertRaisesRegex(CaptureError, "more than one program named demo"):
+                capture.built_programs("\n".join(ordered))
+
+
 @unittest.skipUnless(shutil.which("cargo"), "needs cargo")
 class CaptureTests(unittest.TestCase):
     """Build and run two commits of a small crate."""
@@ -173,6 +202,14 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(status, 0, log)
         self.assertEqual({side: [entry["output"] for entry in entries] for side, entries in runs.items()},
                          {"before": ["demo 1.0.0"], "after": ["demo 1.1.0"]})
+
+    def test_an_example_with_the_same_name_is_not_shown(self):
+        (self.source / "examples").mkdir()
+        (self.source / "examples/demo.rs").write_text('fn main() { println!("tutorial"); }\n', encoding="utf-8")
+        self.commits = [self.release(version) for version in ("1.2.0", "1.3.0")]
+        status, log, runs = self.capture("--commands", "demo --version", "--build=--all-targets")
+        self.assertEqual(status, 0, log)
+        self.assertEqual([runs[side][0]["output"] for side in ("before", "after")], ["demo 1.2.0", "demo 1.3.0"])
 
     def test_a_failed_build_records_nothing(self):
         status, log, runs = self.capture("--commands", "demo", "--build=--bin other")
