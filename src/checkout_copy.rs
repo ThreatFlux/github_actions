@@ -2,10 +2,10 @@
 
 use std::{fs, path::Path};
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow};
 use walkdir::{DirEntry, WalkDir};
 
-use crate::{cargo::should_scan_entry, model::FileUpdate, remote::relative_repository_path};
+use crate::{cargo::should_scan_entry, model::FileUpdate};
 
 /// Copy the checkout with the updated manifests to a new directory.
 pub fn create_copy(
@@ -15,13 +15,15 @@ pub fn create_copy(
 ) -> Result<tempfile::TempDir> {
     let copy = temporary_resolver_directory(parent)?;
     copy_checkout(repo_root, copy.path())?;
+    let root = copy.path().canonicalize()?;
     for update in manifest_updates {
-        let file = copy.path().join(relative_repository_path(repo_root, &update.file)?);
-        ensure!(
-            file.canonicalize()?.starts_with(copy.path().canonicalize()?),
-            "'{}' is not in the checkout",
-            update.file.display()
-        );
+        // Never by a link of the copy: on Windows, one can share its content with the original
+        let original = update.file.canonicalize()?;
+        let file = original.strip_prefix(repo_root).ok().map(|inside| copy.path().join(inside));
+        let file =
+            file.filter(|file| file.canonicalize().is_ok_and(|file| file.starts_with(&root)));
+        let file =
+            file.with_context(|| format!("'{}' is not in the checkout", update.file.display()))?;
         fs::write(file, &update.updated_content)
             .context("failed to write an updated Cargo manifest")?;
     }
@@ -144,7 +146,7 @@ mod tests {
 
     use crate::FileUpdate;
 
-    /// The copy has a link to the same directory outside of the checkout.
+    /// The copy has a link to the same directory or file outside of the checkout.
     #[test]
     fn a_manifest_behind_a_link_out_of_the_checkout_is_not_written() {
         let directory = tempfile::tempdir().expect("tempdir");
@@ -155,11 +157,12 @@ mod tests {
         }
         fs::write(outside.join("Cargo.toml"), "old").expect("manifest");
         std::os::unix::fs::symlink("../outside", root.join("linked")).expect("link");
-        let file = root.join("linked/Cargo.toml");
-        let update = FileUpdate { file, updated_content: String::from("new") };
-
-        let error = super::create_copy(root.parent(), &root, &[update]).expect_err("link");
-        assert!(error.to_string().contains("is not in the checkout"), "{error}");
+        std::os::unix::fs::symlink("../outside/Cargo.toml", root.join("Cargo.toml")).expect("link");
+        for file in ["linked/Cargo.toml", "Cargo.toml"] {
+            let update = FileUpdate { file: root.join(file), updated_content: String::from("new") };
+            let error = super::create_copy(root.parent(), &root, &[update]).expect_err("link");
+            assert!(error.to_string().contains("is not in the checkout"), "{error}");
+        }
         assert_eq!(fs::read_to_string(outside.join("Cargo.toml")).expect("manifest"), "old");
     }
 
