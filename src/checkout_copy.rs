@@ -3,7 +3,7 @@
 use std::{fs, path::Path};
 
 use anyhow::{Context, Result, anyhow, ensure};
-use walkdir::WalkDir;
+use walkdir::{DirEntry, WalkDir};
 
 use crate::{cargo::should_scan_entry, model::FileUpdate, remote::relative_repository_path};
 
@@ -49,22 +49,12 @@ fn copy_checkout(repo_root: &Path, copy: &Path) -> Result<()> {
     for entry in entries {
         let entry = entry.context("failed to list the repository")?;
         let path = entry.path();
-        let copied = copy.join(path.strip_prefix(repo_root)?);
-        let is_manifest = entry.file_name() == "Cargo.toml";
-        if entry.file_type().is_dir() {
-            fs::create_dir(&copied)
-        } else if path.is_dir() || is_manifest && path.is_symlink() && path.is_file() {
+        if leads_to_a_copy(&entry) {
             links.push(path.to_path_buf());
             continue;
-        } else if !path.is_file() {
-            continue;
-        } else if is_manifest || entry.file_name() == "Cargo.lock" {
-            // Without the permissions of the original, which can be read-only
-            fs::read(path).and_then(|content| fs::write(&copied, content))
-        } else {
-            link_file(path, &copied)
         }
-        .with_context(|| format!("failed to copy '{}'", path.display()))?;
+        copy_entry(&entry, &copy.join(path.strip_prefix(repo_root)?))
+            .with_context(|| format!("failed to copy '{}'", path.display()))?;
     }
     // Windows may not allow the link to a directory like `target`. That matters only if Cargo
     // then misses something.
@@ -72,6 +62,28 @@ fn copy_checkout(repo_root: &Path, copy: &Path) -> Result<()> {
         let _ = copy_link(repo_root, copy, directory);
     }
     links.iter().try_for_each(|link| copy_link(repo_root, copy, link))
+}
+
+/// Whether this is a link to a directory or a manifest.
+fn leads_to_a_copy(entry: &DirEntry) -> bool {
+    let path = entry.path();
+    let is_manifest = entry.file_name() == "Cargo.toml" && path.is_file();
+    path.is_symlink() && (is_manifest || path.is_dir())
+}
+
+fn copy_entry(entry: &DirEntry, copied: &Path) -> std::io::Result<()> {
+    let path = entry.path();
+    if entry.file_type().is_dir() {
+        return fs::create_dir(copied);
+    }
+    if !path.is_file() {
+        return Ok(());
+    }
+    if entry.file_name() == "Cargo.toml" || entry.file_name() == "Cargo.lock" {
+        // Without the permissions of the original, which can be read-only
+        return fs::read(path).and_then(|content| fs::write(copied, content));
+    }
+    link_file(path, copied)
 }
 
 #[cfg(unix)]
