@@ -19,6 +19,7 @@ use regex::Regex;
 use semver::Version;
 
 use crate::{
+    changelog,
     conventional::{self, BumpLevel, ConventionalCommit},
     github::{GitHubClient, TreeEntry},
     model::FileUpdate,
@@ -91,6 +92,9 @@ pub struct ReleaseOptions {
     /// the manifest and lockfile rewrites. Paths already covered by the
     /// version rewrite are ignored so the rewrite stays authoritative.
     pub extra_files: Vec<PathBuf>,
+    /// Changelog that gets a dated section for the new version in the commit
+    /// that bumps it. A version the manifest already holds leaves it alone.
+    pub changelog_file: Option<PathBuf>,
     pub phase: ReleasePhase,
 }
 
@@ -629,6 +633,15 @@ impl ReleasePublisher {
         let mut file_updates = plan.file_updates;
         let extra = extra_file_updates(&options.repo_root, &options.extra_files, &file_updates)?;
         file_updates.extend(extra);
+        if let Some(changelog) = &options.changelog_file {
+            let next = next_version.to_string();
+            let notes = report.notes.as_deref().unwrap_or_default();
+            let base = &analysis.head_sha;
+            let proposal = release_branch_head.as_deref();
+            let update = self.changelog_update(options, changelog, &next, notes, base, proposal)?;
+            file_updates.retain(|planned| planned.file != update.file);
+            file_updates.push(update);
+        }
 
         let action = if options.create_pr {
             ReleaseAction::ProposeReleasePullRequest {
@@ -653,6 +666,59 @@ impl ReleasePublisher {
             },
             report,
         )
+    }
+
+    /// The changelog with its section for `version`, listing `notes` when
+    /// nothing is under `Unreleased`.
+    ///
+    /// A proposal that already stands on `base` keeps its date. Without that
+    /// its contents would change every day, and each change needs new checks
+    /// and a new review.
+    fn changelog_update(
+        &self,
+        options: &ReleaseOptions,
+        changelog: &Path,
+        version: &str,
+        notes: &str,
+        base: &str,
+        proposal: Option<&str>,
+    ) -> Result<FileUpdate> {
+        let mut updates = extra_file_updates(&options.repo_root, &[changelog.to_path_buf()], &[])?;
+        let mut update = updates.pop().context("the changelog was not read")?;
+        let proposed = match proposal {
+            Some(proposal) => self.proposed_date(options, &update.file, version, base, proposal)?,
+            None => None,
+        };
+        let date = proposed.unwrap_or_else(changelog::today);
+        // The notes open with a heading that names the release.
+        let entries = notes.split_once('\n').map_or("", |(_, entries)| entries);
+        update.updated_content =
+            changelog::date_release(&update.updated_content, version, &date, entries);
+        Ok(update)
+    }
+
+    fn proposed_date(
+        &self,
+        options: &ReleaseOptions,
+        changelog: &Path,
+        version: &str,
+        base: &str,
+        proposal: &str,
+    ) -> Result<Option<String>> {
+        let (owner, repo) = (&options.owner, &options.repo);
+        let (_, parent) = self.github.commit_tree_and_first_parent(owner, repo, proposal)?;
+        if parent.as_deref() != Some(base) {
+            return Ok(None);
+        }
+        let root = options.repo_root.canonicalize()?;
+        let path = remote::relative_repository_path(&root, changelog)?;
+        let tracked = self.github.regular_files_at_commit(owner, repo, proposal)?;
+        let Some(blob) = tracked.get(&path) else {
+            return Ok(None);
+        };
+        let raw = self.github.release_source_blob(owner, repo, &path, blob)?;
+        let source = String::from_utf8_lossy(raw.as_ref());
+        Ok(changelog::release_date(&source, version))
     }
 
     fn pending_release_version(
@@ -1157,6 +1223,11 @@ impl ReleasePublisher {
         previous_head: Option<&str>,
         commit_sha: &str,
     ) -> Result<bool> {
+        if previous_head == Some(commit_sha) {
+            // Nothing to move, but another run may have moved it meanwhile.
+            let head = self.github.reference_sha(owner, repo, branch_ref)?;
+            return Ok(head.as_deref() == Some(commit_sha));
+        }
         if previous_head.is_some() {
             return self.github.update_ref_fast_forward(owner, repo, branch_ref, commit_sha);
         }
@@ -1336,6 +1407,18 @@ impl ReleasePublisher {
             tree_entries.push(TreeEntry { path, sha: blob_sha });
         }
         let tree_sha = self.github.create_tree(owner, repo, &base_tree_sha, &tree_entries)?;
+
+        // Another check on the same commit can finish after the proposal was
+        // made. An equal proposal stays, because a new commit would dismiss its
+        // approval and start its checks again.
+        if options.create_pr
+            && let Some(previous) = prepared.release_branch_head.as_deref()
+        {
+            let (tree, parent) = self.github.commit_tree_and_first_parent(owner, repo, previous)?;
+            if tree == tree_sha && parent.as_deref() == Some(prepared.head_sha.as_str()) {
+                return Ok(previous.to_owned());
+            }
+        }
 
         let message =
             options.commit_message.replace("{version}", &prepared.next_version.to_string());

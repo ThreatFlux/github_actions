@@ -1,0 +1,118 @@
+use super::{civil_date, date_release, release_date, sections, today};
+
+const DATE: &str = "2027-01-02";
+const NOTES: &str = "\n### Features\n\n- add thing (`abc1234`)\n";
+
+#[test]
+fn entries_under_unreleased_move_into_the_dated_section() {
+    let source = "# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- A bug.\n\n## [1.0.0] - 2026-01-01\n\n- First.\n";
+    assert_eq!(
+        date_release(source, "1.0.1", DATE, NOTES),
+        "# Changelog\n\n## [Unreleased]\n\n## [1.0.1] - 2027-01-02\n\n### Fixed\n\n- A bug.\n\n## [1.0.0] - 2026-01-01\n\n- First.\n"
+    );
+}
+
+#[test]
+fn an_empty_unreleased_section_gets_the_listed_commits() {
+    let source = "# Changelog\n\n## [Unreleased]\n\n### Added\n\n<!-- entries go here -->\n\n## [1.0.0] - 2026-01-01\n";
+    assert_eq!(
+        date_release(source, "1.1.0", DATE, NOTES),
+        "# Changelog\n\n## [Unreleased]\n\n### Added\n\n<!-- entries go here -->\n\n## [1.1.0] - 2027-01-02\n\n### Features\n\n- add thing (`abc1234`)\n\n## [1.0.0] - 2026-01-01\n"
+    );
+}
+
+#[test]
+fn a_release_without_entries_or_commits_still_says_what_it_is() {
+    let dated = date_release("# Changelog\n\n## [Unreleased]\n", "1.0.1", DATE, "\n");
+    assert_eq!(
+        dated,
+        "# Changelog\n\n## [Unreleased]\n\n## [1.0.1] - 2027-01-02\n\n### Changed\n\n- Maintenance release without functional changes.\n"
+    );
+}
+
+#[test]
+fn a_changelog_without_unreleased_gets_the_section_on_top() {
+    let source = "# Changelog\n\n## 1.0.0 (2026-01-01)\n\n- First.\n";
+    let dated = date_release(source, "1.1.0", DATE, NOTES);
+    assert!(
+        dated.starts_with("# Changelog\n\n## [1.1.0] - 2027-01-02\n\n### Features\n"),
+        "{dated}"
+    );
+    assert!(dated.ends_with("(`abc1234`)\n\n## 1.0.0 (2026-01-01)\n\n- First.\n"), "{dated}");
+    assert_eq!(
+        date_release("", "1.1.0", DATE, NOTES),
+        "## [1.1.0] - 2027-01-02\n\n### Features\n\n- add thing (`abc1234`)\n"
+    );
+}
+
+#[test]
+fn a_dated_section_is_left_alone_and_an_undated_one_gets_the_date() {
+    for heading in
+        ["## [1.0.1] - 2026-12-31", "## v1.0.1 (2026-12-31)", "## [1.0.1](u) (2026-12-31)"]
+    {
+        let source = format!("## [Unreleased]\n\n- Later.\n\n{heading}\n\n- Fixed.\n");
+        assert_eq!(date_release(&source, "1.0.1", DATE, NOTES), source);
+        assert_eq!(release_date(&source, "1.0.1").as_deref(), Some("2026-12-31"));
+    }
+    let undated = "## [Unreleased]\n\n## [1.0.1]\n\n- Fixed.\n";
+    assert_eq!(release_date(undated, "1.0.1"), None);
+    assert_eq!(
+        date_release(undated, "1.0.1", DATE, NOTES),
+        "## [Unreleased]\n\n## [1.0.1] - 2027-01-02\n\n- Fixed.\n"
+    );
+}
+
+#[test]
+fn headings_in_code_blocks_and_comments_are_not_sections() {
+    let source = "<!--\n## [Unreleased]\n-->\n\n```text\n## [1.0.1] - 2020-01-01\n```\n\n## [Unreleased]\n\n- Entry.\n";
+    let names: Vec<String> = sections(source).into_iter().map(|section| section.name).collect();
+    assert_eq!(names, ["Unreleased"]);
+    assert!(
+        date_release(source, "1.0.1", DATE, NOTES)
+            .ends_with("## [Unreleased]\n\n## [1.0.1] - 2027-01-02\n\n- Entry.\n")
+    );
+}
+
+#[test]
+fn compare_links_follow_the_release() {
+    let source = "## [Unreleased]\n\n## [1.0.0] - 2026-01-01\n\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n[1.0.0]: https://example.com/releases/tag/v1.0.0\n";
+    let dated = date_release(source, "1.1.0", DATE, NOTES);
+    assert!(
+        dated.ends_with(
+            "\n\n[Unreleased]: https://example.com/compare/v1.1.0...HEAD\n[1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n[1.0.0]: https://example.com/releases/tag/v1.0.0\n"
+        ),
+        "{dated}"
+    );
+}
+
+#[test]
+fn a_first_section_goes_above_the_links_at_the_end() {
+    let source = "## [Unreleased]\n\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n";
+    assert_eq!(
+        date_release(source, "1.1.0", DATE, NOTES),
+        "## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n### Features\n\n- add thing (`abc1234`)\n\n[Unreleased]: https://example.com/compare/v1.1.0...HEAD\n[1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n"
+    );
+}
+
+#[test]
+fn windows_line_endings_stay() {
+    let source = "## [Unreleased]\r\n\r\n## [1.0.0] - 2026-01-01\r\n\r\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\r\n";
+    let dated = date_release(source, "1.1.0", DATE, NOTES);
+    assert_eq!(dated.matches('\n').count(), dated.matches("\r\n").count(), "{dated:?}");
+}
+
+#[test]
+fn days_become_calendar_dates() {
+    for (days, date) in [
+        (0, "1970-01-01"),
+        (11_016, "2000-02-29"),
+        (11_017, "2000-03-01"),
+        (20_818, "2026-12-31"),
+        (20_819, "2027-01-01"),
+        (47_540, "2100-02-28"),
+        (47_541, "2100-03-01"),
+    ] {
+        assert_eq!(civil_date(days), date);
+    }
+    assert_eq!(today().len(), DATE.len());
+}

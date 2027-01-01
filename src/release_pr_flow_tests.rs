@@ -500,6 +500,18 @@ fn pre_v1_opt_in_uses_minor_for_auto_and_preserves_an_explicit_major() {
     }
 }
 
+/// The commit the release branch holds, read to see whether it already proposes
+/// the same files on the same base.
+fn mock_proposal_commit(server: &mut ServerGuard, sha: &str, tree: &str, parent: &str) -> Mock {
+    server
+        .mock("GET", format!("/repos/acme/demo/git/commits/{sha}").as_str())
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"sha":"{sha}","tree":{{"sha":"{tree}"}},"parents":[{{"sha":"{parent}"}},{{"sha":"earliersha"}}]}}"#
+        ))
+        .create()
+}
+
 fn mock_open_major_proposal(server: &mut ServerGuard, pull_lookups: usize) -> Vec<Mock> {
     vec![
         server
@@ -537,7 +549,14 @@ fn auto_refresh_preserves_the_open_manual_major_and_protects_concurrent_updates(
         let range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
         let tag_missing = mock_tag_lookup(&mut server, "v1.0.0", 404, NOT_FOUND);
         let expected_success = branch_update_status == 200;
-        let proposal = mock_open_major_proposal(&mut server, if expected_success { 2 } else { 1 });
+        let mut proposal =
+            mock_open_major_proposal(&mut server, if expected_success { 2 } else { 1 });
+        proposal.push(mock_proposal_commit(
+            &mut server,
+            "proposalsha",
+            "oldtreesha",
+            "basecommitsha",
+        ));
         let build = mock_build_chain_with_parents(
             &mut server,
             Matcher::PartialJsonString(
@@ -772,6 +791,7 @@ fn mock_open_proposal_with_base(
     recorded_base: &str,
 ) -> Vec<Mock> {
     vec![
+        mock_proposal_commit(server, "proposalsha", "oldtreesha", recorded_base),
         server
             .mock("GET", "/repos/acme/demo/git/ref/heads/automation/release")
             .expect(1)
@@ -835,6 +855,64 @@ fn refresh_keeps_a_release_pull_request_opened_on_the_current_base() {
     assert_all(&proposal);
     assert_all(&build);
     assert_all(&forbidden);
+}
+
+/// CI and Security can both start a run for the same commit. The second one finds
+/// its own proposal and keeps the commit, so approvals and checks stay valid. An
+/// equal tree on another base is not the same proposal.
+#[test]
+fn refresh_keeps_an_equal_proposal_commit_on_the_same_base() {
+    for (parent, kept) in [("basecommitsha", true), ("olderbasesha", false)] {
+        let temp_dir = write_fixture_repo();
+        let mut server = Server::new();
+        let _range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
+        let _tag_missing = mock_tag_lookup(&mut server, "v0.2.4", 404, NOT_FOUND);
+        let mut proposal = mock_open_proposal_with_base(&mut server, 88, "basecommitsha");
+        proposal.remove(0).remove();
+        let equal = mock_proposal_commit(&mut server, "proposalsha", "treesha", parent);
+        let advance = proposal.pop().expect("branch update");
+        let build = mock_build_chain(&mut server);
+        let commit = build.last().expect("commit creation");
+        // Nothing moves the branch, so the run checks that it is still there.
+        let recheck = mock_release_branch_recheck(&mut server, "proposalsha");
+        let update = server
+            .mock("PATCH", "/repos/acme/demo/pulls/88")
+            .with_status(200)
+            .with_body(r#"{"number":88,"html_url":"https://github.com/acme/demo/pull/88"}"#)
+            .create();
+
+        let report = run(&server, temp_dir.path(), false);
+
+        assert_eq!(report.outcome, ReleaseOutcome::PullRequestUpdated);
+        let expected = if kept { "proposalsha" } else { "newcommitsha" };
+        assert_eq!(report.commit_sha.as_deref(), Some(expected));
+        assert_eq!(recheck.matched(), kept);
+        assert_eq!(commit.matched(), !kept);
+        assert_eq!(advance.matched(), !kept);
+        equal.assert();
+        update.assert();
+    }
+}
+
+/// The branch moved on between the two reads, so a newer run owns the proposal.
+#[test]
+fn an_equal_proposal_that_a_newer_run_replaced_is_left_alone() {
+    let temp_dir = write_fixture_repo();
+    let mut server = Server::new();
+    let _range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
+    let _tag_missing = mock_tag_lookup(&mut server, "v0.2.4", 404, NOT_FOUND);
+    let mut proposal = mock_open_proposal_with_base(&mut server, 88, "basecommitsha");
+    proposal.remove(0).remove();
+    let _equal = mock_proposal_commit(&mut server, "proposalsha", "treesha", "basecommitsha");
+    let _build = mock_build_chain(&mut server);
+    let recheck = mock_release_branch_recheck(&mut server, "newerproposalsha");
+    let update = server.mock("PATCH", "/repos/acme/demo/pulls/88").expect(0).create();
+
+    let report = run(&server, temp_dir.path(), false);
+
+    assert_eq!(report.outcome, ReleaseOutcome::SkippedRace);
+    recheck.assert();
+    update.assert();
 }
 
 /// GitHub keeps the base a pull request was opened on, and its stale-review
@@ -1294,6 +1372,7 @@ fn mock_proposal_after_closed_pull_requests(
     closed_pulls: &str,
 ) -> Vec<Mock> {
     vec![
+        mock_proposal_commit(server, "replacingsha", "oldtreesha", "olderbasesha"),
         server
             .mock("GET", "/repos/acme/demo/git/ref/heads/automation/release")
             .with_status(200)

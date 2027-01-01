@@ -164,6 +164,13 @@ inputs:
       value that can only be resolved at release time, such as a runtime image digest, inside the commit the release tag points at. (release only)
     required: false
     default: ""
+  changelog-file:
+    description: >-
+      Repository-relative changelog that gets a dated section for the new version in the release commit or pull request. The entries under
+      "## [Unreleased]" move into "## [X.Y.Z] - YYYY-MM-DD"; without any, the section lists the commits of the release. A section that is already
+      dated stays as it is. Leave empty to leave the changelog alone. (release only)
+    required: false
+    default: ""
   phase:
     description: >-
       Which part of the release to perform: all (default) bumps, tags, and publishes in one run; bump commits the version bump and stops, so an

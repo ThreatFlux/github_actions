@@ -131,6 +131,8 @@ struct ReferenceObject {
 #[derive(Debug, Deserialize)]
 struct CommitTreeResponse {
     tree: CommitTreeObject,
+    #[serde(default)]
+    parents: Vec<CommitTreeObject>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -703,6 +705,16 @@ impl GitHubClient {
         repository: &str,
         commit_sha: &str,
     ) -> Result<String> {
+        Ok(self.commit_tree_and_first_parent(owner, repository, commit_sha)?.0)
+    }
+
+    /// The tree of a commit and its first parent, which a root commit lacks.
+    pub(crate) fn commit_tree_and_first_parent(
+        &self,
+        owner: &str,
+        repository: &str,
+        commit_sha: &str,
+    ) -> Result<(String, Option<String>)> {
         let response = self.get_with_retry(
             &format!("/repos/{owner}/{repository}/git/commits/{commit_sha}"),
             || format!("fetch commit tree for {owner}/{repository}@{commit_sha}"),
@@ -710,7 +722,7 @@ impl GitHubClient {
         let commit = response.json::<CommitTreeResponse>().with_context(|| {
             format!("failed to decode commit tree for {owner}/{repository}@{commit_sha}")
         })?;
-        Ok(commit.tree.sha)
+        Ok((commit.tree.sha, commit.parents.into_iter().next().map(|parent| parent.sha)))
     }
 
     pub fn create_branch(

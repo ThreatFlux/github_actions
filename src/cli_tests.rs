@@ -274,6 +274,16 @@ fn release_extra_files_resolve_from_input_env() {
 }
 
 #[test]
+fn release_changelog_file_resolves_from_input_env() {
+    for (value, expected) in [("docs/CHANGELOG.md", Some("docs/CHANGELOG.md")), ("", None)] {
+        with_env(&[("INPUT_CHANGELOG-FILE", value)], || {
+            let parsed = release_args(parse(&["bin", "release"])).changelog_file;
+            assert_eq!(parsed, expected.map(PathBuf::from));
+        });
+    }
+}
+
+#[test]
 fn empty_extra_files_input_env_yields_no_files() {
     with_env(&[("INPUT_EXTRA-FILES", "")], || {
         assert_eq!(release_args(parse(&["bin", "release"])).extra_files, [] as [PathBuf; 0]);
