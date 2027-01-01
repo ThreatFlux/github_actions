@@ -63,7 +63,7 @@ class RunTests(unittest.TestCase):
 
     def test_a_program_sees_nothing_of_the_job(self):
         self.program("print(sorted(os.environ), os.getcwd(), os.environ['HOME'], repr(sys.stdin.read()), os.listdir())")
-        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "", "GITHUB_ENV": "/x"}):
+        with mock.patch.dict(os.environ, {"GITHUB_RUN_ID": "1", "GITHUB_ENV": "/x"}):
             output = run(["demo"], self.programs, self.root, 30)["output"]
         names = ["COLUMNS", "HOME", "LANG", "NO_COLOR", "PATH", "TERM"]
         self.assertEqual(output.replace("'LC_CTYPE', ", ""), f"{names} . ~ '' []")
