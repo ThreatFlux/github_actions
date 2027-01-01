@@ -388,9 +388,10 @@ fn refresh_workspace(
         "the workspace in '{}' is outside of the checkout",
         root.display()
     );
+    let roots = [copy, &real_copy].map(|path| path.display().to_string());
     let in_checkout = |file: PathBuf| {
-        let inside = file.strip_prefix(copy).or_else(|_| file.strip_prefix(&real_copy));
-        inside.map(|inside| repo_root.join(inside)).unwrap_or(file)
+        let inside = inside_of(&file, &roots).map(|inside| repo_root.join(inside));
+        inside.unwrap_or(file)
     };
     let manifest_of_root = workspace.root.join("Cargo.toml");
     // The manifest itself can be a link to one in another directory
@@ -417,6 +418,12 @@ fn refresh_workspace(
     Ok((true, used.into_iter().map(in_checkout).collect()))
 }
 
+/// The rest of a path in a directory with these names, each also as Cargo prints it.
+fn inside_of<'a>(file: &'a Path, names: &[String]) -> Option<&'a Path> {
+    let names = names.iter().flat_map(|name| [name.as_str(), as_printed(name)]);
+    names.into_iter().find_map(|name| file.strip_prefix(name).ok())
+}
+
 /// A path as Cargo prints it. On Windows, a canonical path starts with `\\?\`, which
 /// Cargo leaves out.
 fn as_printed(path: &str) -> &str {
@@ -439,7 +446,7 @@ fn discover_lockfile_manifests(repo_root: &Path) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, path::Path};
 
     use crate::FileUpdate;
 
@@ -491,5 +498,17 @@ mod tests {
     fn canonical_windows_paths_are_named_as_cargo_prints_them() {
         assert_eq!(super::as_printed(r"\\?\C:\work\demo"), r"C:\work\demo");
         assert_eq!(super::as_printed("/work/demo"), "/work/demo");
+    }
+
+    /// Cargo names a path dependency without the start of a canonical path.
+    #[test]
+    fn a_printed_path_is_in_the_canonical_directory() {
+        let root = if cfg!(windows) { r"\\?\C:\work\copy" } else { "/work/copy" };
+        let inside = Path::new("member").join("Cargo.toml");
+        for root_of_file in [root, super::as_printed(root)] {
+            let file = Path::new(root_of_file).join(&inside);
+            assert_eq!(super::inside_of(&file, &[root.to_owned()]), Some(&*inside));
+            assert_eq!(super::inside_of(&file, &[String::from("other")]), None);
+        }
     }
 }
