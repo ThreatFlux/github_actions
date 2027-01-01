@@ -74,19 +74,18 @@ fn places_of(repo_root: &Path, file: &Path) -> Vec<PathBuf> {
 
 /// The files that Git tracks and the checkout does not have, relative to the repository.
 pub fn deleted_files(repo_root: &Path) -> BTreeSet<PathBuf> {
-    let output =
-        Command::new("git").args(["ls-files", "--deleted", "-z"]).current_dir(repo_root).output();
-    // Without Git there are no tracked lockfiles
-    output.map_or_else(
-        |_| BTreeSet::new(),
-        |output| {
-            String::from_utf8_lossy(&output.stdout)
-                .split('\0')
-                .filter(|file| !file.is_empty())
-                .map(PathBuf::from)
-                .collect()
-        },
-    )
+    let list = |args: &[&str]| {
+        let output =
+            Command::new("git").args(["ls-files", "-z"]).args(args).current_dir(repo_root).output();
+        // Without Git there are no tracked lockfiles
+        let names = output.map(|output| output.stdout).unwrap_or_default();
+        let names = String::from_utf8_lossy(&names).into_owned();
+        names.split('\0').filter(|file| !file.is_empty()).map(PathBuf::from).collect::<Vec<_>>()
+    };
+    // Git does not call a file deleted that a sparse checkout leaves out
+    let left_out = list(&[]).into_iter();
+    let left_out = left_out.filter(|file| repo_root.join(file).symlink_metadata().is_err());
+    left_out.chain(list(&["--deleted"])).collect()
 }
 
 /// Stop if a lockfile may not fit the base branch: a file that only the checkout has can

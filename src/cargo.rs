@@ -235,7 +235,11 @@ pub(crate) fn should_scan_entry(entry: &DirEntry) -> bool {
         return true;
     }
 
-    !matches!(entry.file_name().to_str(), Some("target" | ".git" | ".hg" | ".svn" | "node_modules"))
+    !entry.file_name().to_str().is_some_and(is_skipped_directory)
+}
+
+pub(crate) fn is_skipped_directory(name: &str) -> bool {
+    matches!(name, "target" | ".git" | ".hg" | ".svn" | "node_modules")
 }
 
 fn collect_dependencies(file: &Path, document: &DocumentMut) -> Vec<ManifestDependency> {

@@ -32,8 +32,8 @@ pub struct LockfilePlan {
     /// branch must have the same contents: the pull request replaces whole files,
     /// and a lockfile has to fit the manifests that it does not change.
     pub sources: BTreeMap<PathBuf, String>,
-    /// More that must be the same on the base branch: links to those files, and
-    /// lockfiles and settings that Git does not track in the checkout.
+    /// More that must be the same on the base branch: links to those files, settings that Git
+    /// does not track in the checkout, and the lockfiles that this plan covers.
     pub base: BaseFiles,
     /// Lockfiles that Git does not track.
     pub untracked: Vec<PathBuf>,
@@ -86,13 +86,14 @@ pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Resu
     let mut reasons = Vec::new();
     let deleted = deleted_files(&repo_root);
     let manifests = sort_lockfiles(&repo_root, &deleted, &mut plan, &mut reasons)?;
-    plan.base.absent = absent_lockfiles(&repo_root, manifest_updates)
-        .chain(plan.untracked.iter().map(|lockfile| repo_root.join(lockfile)))
-        .filter(|lockfile| !plan.stale.iter().any(|stale| *lockfile == repo_root.join(stale)))
-        .collect();
+    let covered = manifests.iter().map(|manifest| relative_lockfile(&repo_root, manifest));
+    let covered = covered.chain(plan.stale.iter().cloned().map(Ok)).collect::<Result<_>>()?;
+    plan.base.lockfiles = Some(covered);
     let refresh = refresh_in_copy(repo_root.parent(), &repo_root, manifest_updates, &manifests)
         .and_then(|refresh| {
-            ensure_tracked(&repo_root, &refresh.sources, &refresh.settings, &deleted)?;
+            if !manifests.is_empty() {
+                ensure_tracked(&repo_root, &refresh.sources, &refresh.settings, &deleted)?;
+            }
             if let Some(package) = refresh.lost.first() {
                 bail!("the lockfile has the package '{package}' of this repository, which Cargo does not use in the checkout");
             }
@@ -141,34 +142,19 @@ fn sort_lockfiles(
             }
         }
     }
-    for lockfile in deleted.iter().filter(|file| file.ends_with("Cargo.lock")) {
-        if repo_root.join(lockfile).with_file_name("Cargo.toml").exists() {
-            reasons.push(format!("the checkout does not have '{}'", lockfile.display()));
-            plan.stale.push(lockfile.clone());
+    for file in
+        deleted.iter().filter(|file| file.ends_with("Cargo.lock") || file.ends_with("Cargo.toml"))
+    {
+        // Without one of the two, the other is still on the base branch
+        let [lockfile, manifest] =
+            ["Cargo.lock", "Cargo.toml"].map(|name| file.with_file_name(name));
+        let is_tracked = |file: &PathBuf| tracking(repo_root, file) == Tracking::Tracked;
+        if !plan.stale.contains(&lockfile) && is_tracked(&lockfile) && is_tracked(&manifest) {
+            reasons.push(format!("the checkout does not have '{}'", file.display()));
+            plan.stale.push(lockfile);
         }
     }
     Ok(manifests)
-}
-
-/// The places next to the updated manifests, and links to them, and above, where a workspace
-/// could have a lockfile and the checkout has none.
-fn absent_lockfiles(
-    repo_root: &Path,
-    manifest_updates: &[FileUpdate],
-) -> impl Iterator<Item = PathBuf> {
-    let updated = manifest_updates.iter().map(|update| update.file.clone()).collect::<Vec<_>>();
-    let links = files_named(repo_root, "Cargo.toml")
-        .filter(|manifest| manifest.is_symlink())
-        .filter(|link| link.canonicalize().is_ok_and(|manifest| updated.contains(&manifest)))
-        .collect::<Vec<_>>();
-    let directories = updated.iter().chain(&links).flat_map(|file| file.ancestors().skip(1));
-    directories
-        .filter(|directory| directory.starts_with(repo_root))
-        .filter(|directory| directory.join("Cargo.toml").exists())
-        .map(|directory| directory.join("Cargo.lock"))
-        .filter(|lockfile| lockfile.symlink_metadata().is_err())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
 }
 
 /// The lockfiles that [`refresh_lockfiles`] handles, relative to the repository.
@@ -391,19 +377,14 @@ fn as_printed(path: &str) -> &str {
     path.strip_prefix("\\\\?\\").unwrap_or(path)
 }
 
-/// The files with this name, and the links.
-fn files_named(repo_root: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
+/// The manifests next to a lockfile, which can be a link.
+fn discover_lockfile_manifests(repo_root: &Path) -> Vec<PathBuf> {
     WalkDir::new(repo_root)
         .into_iter()
         .filter_entry(should_scan_entry)
         .filter_map(std::result::Result::ok)
-        .filter(move |entry| !entry.file_type().is_dir() && entry.file_name() == name)
-        .map(walkdir::DirEntry::into_path)
-}
-
-fn discover_lockfile_manifests(repo_root: &Path) -> Vec<PathBuf> {
-    files_named(repo_root, "Cargo.lock")
-        .map(|lockfile| lockfile.with_file_name("Cargo.toml"))
+        .filter(|entry| !entry.file_type().is_dir() && entry.file_name() == "Cargo.lock")
+        .map(|entry| entry.path().with_file_name("Cargo.toml"))
         .filter(|manifest| manifest.exists())
         .collect::<BTreeSet<_>>()
         .into_iter()

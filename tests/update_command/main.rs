@@ -132,7 +132,7 @@ const ABSENT: &str = "(absent)";
 /// A link has `-> ` before the path. Unless `files` has others, the settings of [`checkout`] are there too.
 fn base(server: &mut ServerGuard, files: &[(&str, &str)]) -> Vec<Mock> {
     let mut trees = BTreeMap::from([(String::from("basetree"), BTreeSet::new())]);
-    let mut mocks = Vec::new();
+    let (mut mocks, mut all) = (Vec::new(), BTreeSet::new());
     let settings = (".cargo/config.toml", SETTINGS);
     let has_others = files.iter().any(|(path, _)| *path == settings.0);
     let files = files.iter().chain((!has_others).then_some(&settings));
@@ -140,6 +140,7 @@ fn base(server: &mut ServerGuard, files: &[(&str, &str)]) -> Vec<Mock> {
         let sha = format!("on-base-{}", path.replace('/', "-"));
         let (mode, content) =
             content.strip_prefix("-> ").map_or(("100644", *content), |target| ("120000", target));
+        all.insert((*path, mode, "blob", sha.clone()));
         mocks.push(
             server
                 .mock("GET", format!("/repos/acme/demo/git/blobs/{sha}").as_str())
@@ -154,19 +155,19 @@ fn base(server: &mut ServerGuard, files: &[(&str, &str)]) -> Vec<Mock> {
         }
         trees.entry(tree).or_default().insert((file, mode, "blob", sha));
     }
-    mocks.extend(trees.iter().map(|(tree, entries)| {
-        let entries = entries
-            .iter()
-            .map(|(path, mode, kind, sha)| {
-                format!(r#"{{"path":"{path}","mode":"{mode}","type":"{kind}","sha":"{sha}"}}"#)
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        server
-            .mock("GET", format!("/repos/acme/demo/git/trees/{tree}").as_str())
-            .with_body(format!(r#"{{"tree":[{entries}],"truncated":false}}"#))
-            .create()
-    }));
+    let mut add_tree = |place: &str, entries: BTreeSet<(&str, &str, &str, String)>| {
+        let entries = entries.iter().map(|(path, mode, kind, sha)| {
+            format!(r#"{{"path":"{path}","mode":"{mode}","type":"{kind}","sha":"{sha}"}}"#)
+        });
+        let entries = entries.collect::<Vec<_>>().join(",");
+        let place = format!("/repos/acme/demo/git/trees/{place}");
+        let body = format!(r#"{{"tree":[{entries}],"truncated":false}}"#);
+        mocks.push(server.mock("GET", place.as_str()).with_body(body).create());
+    };
+    for (tree, entries) in trees {
+        add_tree(&tree, entries);
+    }
+    add_tree("basetree?recursive=1", all);
     mocks
 }
 

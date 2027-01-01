@@ -1,11 +1,14 @@
 //! Read-only source identity checks for independently locked release consumers.
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
 use super::GitHubClient;
-use crate::{remote, versioning::SourceFiles};
+use crate::{cargo::is_skipped_directory, remote, versioning::SourceFiles};
 
 #[derive(Deserialize)]
 struct SourceTree {
@@ -71,6 +74,29 @@ impl<'a> TreeFiles<'a> {
 
     pub(crate) fn has(&mut self, path: &str) -> Result<bool> {
         self.entry(path).map(|entry| entry.is_some())
+    }
+
+    /// Every lockfile with a manifest next to it, except in the directories that an update skips.
+    pub(crate) fn lockfiles(&self) -> Result<Vec<String>> {
+        let response = self.github.get_with_retry(
+            &format!("/repos/{}/git/trees/{}?recursive=1", self.repository, self.root),
+            || String::from("list the lockfiles on the base branch"),
+        )?;
+        let tree = response.json::<SourceTree>().context("decode the files on the base branch")?;
+        ensure!(
+            !tree.truncated,
+            "the base branch has too many files for GitHub to list, so it can have a lockfile that this update does not know"
+        );
+        let files = tree.tree.into_iter().filter(|entry| entry.kind == "blob");
+        let files = files.map(|entry| entry.path).collect::<BTreeSet<_>>();
+        let has_manifest = |path: &&String| {
+            let directory = path.strip_suffix("Cargo.lock");
+            directory
+                .filter(|directory| directory.is_empty() || directory.ends_with('/'))
+                .filter(|directory| !directory.split('/').any(is_skipped_directory))
+                .is_some_and(|directory| files.contains(&format!("{directory}Cargo.toml")))
+        };
+        Ok(files.iter().filter(has_manifest).cloned().collect())
     }
 
     fn entry(&mut self, path: &str) -> Result<Option<&SourceEntry>> {

@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Result, bail, ensure};
@@ -20,6 +20,9 @@ pub struct BaseFiles {
     pub links: BTreeMap<PathBuf, String>,
     /// Files that it must not have.
     pub absent: BTreeSet<PathBuf>,
+    /// The lockfiles that the update covers, relative to the repository. It must not have
+    /// others, because they can depend on an updated manifest. Nothing if that does not matter.
+    pub lockfiles: Option<BTreeSet<PathBuf>>,
 }
 
 impl BaseFiles {
@@ -66,6 +69,17 @@ impl BaseFiles {
                 "'{path}' is on the base branch, and Git does not track it in the checkout; bring the checkout up to date with it and run again"
             );
         }
-        Ok(())
+        self.lockfiles.as_ref().map_or(Ok(()), |known| ensure_known(known, &files))
     }
+}
+
+/// Stop if the base branch has a lockfile that is not one of these.
+fn ensure_known(lockfiles: &BTreeSet<PathBuf>, files: &TreeFiles<'_>) -> Result<()> {
+    for path in files.lockfiles()? {
+        ensure!(
+            lockfiles.contains(Path::new(&path)),
+            "'{path}' is on the base branch, and Git does not track it with its manifest in the checkout; bring the checkout up to date with it and run again"
+        );
+    }
+    Ok(())
 }
