@@ -1,6 +1,6 @@
 //! Package sources behind a link, which Cargo looks up like the system.
 
-use std::{fs, os::unix::fs::symlink, path::Path};
+use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
 
 use tempfile::TempDir;
 
@@ -122,7 +122,7 @@ fn the_temporary_directory_does_not_replace_a_source_of_a_linked_home() {
             name_source_absolutely(&dir, "cache/home");
         }
         track(&dir.path().join("projects/app"), "");
-        let (succeeded, printed) = update_app(&dir, "cache/home");
+        let (succeeded, printed) = update_app(&dir, "cache/home", None);
         assert_eq!(succeeded, is_absolute, "{printed}");
         let lockfile = read(&dir, "projects/app/Cargo.lock");
         assert_eq!(lockfile.contains(NEW_CHECKSUM), is_absolute, "{lockfile}");
@@ -137,7 +137,7 @@ fn name_source_absolutely(dir: &TempDir, home: &str) {
 
 /// Preview a pull request for `projects/app` and then update it. Returns whether that succeeded,
 /// and otherwise checks that both say why and that nothing changed.
-fn update_app(dir: &TempDir, home: &str) -> (bool, String) {
+fn update_app(dir: &TempDir, home: &str, temporary: Option<&str>) -> (bool, String) {
     let app = dir.path().join("projects/app");
     let files = ["projects/app/Cargo.toml", "projects/app/Cargo.lock"];
     let before = files.map(|file| read(dir, file));
@@ -145,13 +145,21 @@ fn update_app(dir: &TempDir, home: &str) -> (bool, String) {
     let run = |args: &[&str]| {
         assert_eq!(files.map(|file| read(dir, file)), before);
         let mut command = update_command(&app, &server, None, args);
+        if let Some(place) = temporary {
+            command.envs(["TMPDIR", "TMP", "TEMP"].map(|name| (name, dir.path().join(place))));
+        }
         let output = command.env("CARGO_HOME", dir.path().join(home)).output().expect("run");
         (output.status.success(), text(&output))
     };
     let (is_planned, preview) = run(&["--cargo", "--create-pr", "--dry-run"]);
     let (succeeded, printed) = run(&["--cargo"]);
     for printed in [&preview, &printed] {
-        let is_refused = printed.contains("temporary directory would not use");
+        let is_refused = [
+            "temporary directory would not use",
+            "which a copy of the checkout does not have",
+            "in only one of the checkout and its copy",
+        ];
+        let is_refused = is_refused.iter().any(|message| printed.contains(message));
         assert_eq!(is_refused, !succeeded, "{printed}");
     }
     assert!(is_planned, "{preview}");
@@ -207,8 +215,87 @@ fn the_temporary_directory_does_not_replace_the_workspace_of_a_package() {
             };
             cargo(&["generate-lockfile"]);
             track(&dir.path().join("projects/app"), "");
-            let (succeeded, printed) = update_app(&dir, &home);
+            let (succeeded, printed) = update_app(&dir, &home, None);
             assert_eq!(succeeded, is_absolute, "{case}: {printed}");
+            cargo(&["metadata", "--locked", "--format-version=1"]);
+        }
+    }
+}
+
+/// Where a packaged `leaf` is, how it inherits its version, and the places of its workspace from
+/// the checkout in `projects/app` and from a temporary directory in `cache/`.
+struct Inherited {
+    source: &'static str,
+    leaf: &'static str,
+    workspaces: [&'static str; 2],
+}
+
+const INHERITED: [Inherited; 2] = [
+    Inherited {
+        source: "sources/vendor",
+        leaf: "version.workspace = true",
+        workspaces: ["projects/sources", "cache/sources"],
+    },
+    Inherited {
+        source: "app/vendor",
+        leaf: "version.workspace = true\nworkspace = \"../../../policy\"",
+        workspaces: ["projects/policy", "cache/policy"],
+    },
+];
+
+fn checkout_with(Inherited { source, leaf, workspaces }: &Inherited) -> TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    package(&dir, "projects/app", &MANIFEST.replace("\"1.0.0", "\"~1.0.0"));
+    for (place, details) in [("old", "version = \"1.0.0\""), ("leaf", leaf)] {
+        let place = format!("projects/{source}/{place}");
+        package(&dir, &place, &format!("[package]\nname = \"leaf\"\n{details}\n"));
+        let checksum = dir.path().join(place).join(".cargo-checksum.json");
+        fs::write(checksum, r#"{"files":{},"package":null}"#).expect("checksum");
+    }
+    for (place, version) in workspaces.iter().zip(["1.1.0", "1.1.1"]) {
+        let members = "members = [\"vendor/leaf\"]\nresolver = \"3\"";
+        let workspace =
+            format!("[workspace]\n{members}\n[workspace.package]\nversion = \"{version}\"\n");
+        fs::create_dir_all(dir.path().join(place)).expect("directory");
+        fs::write(dir.path().join(place).join("Cargo.toml"), workspace).expect("workspace");
+    }
+    if source.starts_with("sources") {
+        let link = dir.path().join("cache").join(source);
+        symlink(format!("../../projects/{source}"), link).expect("link");
+    }
+    let path = source.strip_prefix("app/").map_or_else(|| format!("../{source}"), str::to_owned);
+    let settings = dir.path().join("projects/app/.cargo");
+    fs::create_dir(&settings).expect("directory");
+    fs::write(settings.join("config.toml"), SETTINGS.replace("vendor", &path)).expect("settings");
+    fs::create_dir(dir.path().join("home")).expect("directory");
+    dir
+}
+
+/// A relative path out of the checkout starts from another place in the temporary directory.
+#[test]
+fn the_temporary_directory_does_not_replace_a_workspace_out_of_the_checkout() {
+    for inherited in &INHERITED {
+        for needs_temporary in [false, true] {
+            let case = format!("{}, {needs_temporary}", inherited.source);
+            let dir = checkout_with(inherited);
+            if needs_temporary {
+                // This workspace claims a copy next to the checkout
+                let workspace = "[workspace]\nmembers = []\nexclude = [\"app\", \"sources\"]\n";
+                fs::write(dir.path().join("projects/Cargo.toml"), workspace).expect("workspace");
+            }
+            let manifest = format!("{}/projects/app/Cargo.toml", dir.path().display());
+            let cargo = |args: &[&str]| {
+                let mut cargo = Command::new("cargo");
+                cargo.args(args).args(["--offline", "--manifest-path", &manifest]);
+                cargo.current_dir(dir.path().join("projects/app"));
+                let output = cargo.env("CARGO_HOME", dir.path().join("home")).output();
+                let output = output.expect("cargo");
+                assert!(output.status.success(), "{case}: {}", text(&output));
+            };
+            cargo(&["generate-lockfile"]);
+            track(&dir.path().join("projects/app"), "");
+            let (succeeded, printed) = update_app(&dir, "home", Some("cache"));
+            assert_eq!(succeeded, !needs_temporary, "{case}: {printed}");
             cargo(&["metadata", "--locked", "--format-version=1"]);
         }
     }

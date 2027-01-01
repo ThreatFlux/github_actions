@@ -44,17 +44,20 @@ pub struct Settings {
 }
 
 impl Settings {
-    fn add_sources(&mut self, sources: Vec<(Paths, bool)>) {
+    fn add_sources(&mut self, sources: Vec<(Paths, bool)>, roots: Roots<'_>) -> Result<()> {
         for ((named, copied), is_registry) in sources {
             let (manifests, workspaces) = packaged_manifests(&copied);
+            let places = packaged_manifests(&named).1;
+            roots.ensure_same_workspaces(&places, &workspaces)?;
             self.packaged.extend(manifests.into_iter().chain(workspaces));
             // The packages are compared on their own. Cargo read the workspaces that are there
-            for place in packaged_manifests(&named).1 {
+            for place in places {
                 let files = if place.is_file() { &mut self.deciding } else { &mut self.all };
                 files.insert(place);
             }
             self.sources.insert((named, is_registry));
         }
+        Ok(())
     }
 
     /// Stop if a package source has one of the `outdated` manifests, which are those in the
@@ -94,6 +97,7 @@ pub fn check_configurations(
     copy: &Path,
     manifests: &[PathBuf],
 ) -> Result<(Vec<Paths>, Settings)> {
+    let roots = Roots { checkout: repo_root, copy };
     let directories = manifests.iter().flat_map(|manifest| manifest.ancestors().skip(1));
     let directories = directories.collect::<BTreeSet<_>>();
     let names = ["config", "config.toml"];
@@ -116,13 +120,12 @@ pub fn check_configurations(
         })
         .collect();
     let Configured { overrides: mut packages, patches, mut sources, mut files } =
-        configured_packages(Some((repo_root, copy)), configurations)?;
+        configured_packages(roots, configurations)?;
     packages.extend(patches);
     if let Some(home) = cargo_home() {
         // Cargo does not read the copy of its home directory if that is in the checkout
         let configuration = configuration_in(&home).map(|file| (file.clone(), file));
-        let configured =
-            configured_packages(Some((repo_root, copy)), configuration.into_iter().collect())?;
+        let configured = configured_packages(roots, configuration.into_iter().collect())?;
         packages.extend(configured.overrides);
         files.all.extend(configured.files.all);
         files.deciding.extend(configured.files.deciding);
@@ -137,7 +140,7 @@ pub fn check_configurations(
     }
     files.all.extend(places);
     files.deciding.extend(selected);
-    files.add_sources(sources);
+    files.add_sources(sources, roots)?;
     Ok((packages, files))
 }
 
@@ -168,31 +171,70 @@ fn is_deciding(document: &DocumentMut) -> bool {
 }
 
 /// Whether Cargo gets the same paths from a configuration if it finds that by another name. They
-/// start from there, and not from where a link leads. The same place by another path is not
-/// enough, because Cargo looks for a workspace above the path of a package. Included files only
-/// have to be the same.
+/// start from there, and not from where a link leads. Included files only have to be the same.
 pub fn is_same_from(file: &Path, other_name: &Path) -> bool {
-    configured_packages(None, vec![(file.to_path_buf(), other_name.to_path_buf())]).is_ok()
+    // Nothing is in the directory of a file
+    let roots = Roots { checkout: file, copy: file };
+    configured_packages(roots, vec![(file.to_path_buf(), other_name.to_path_buf())]).is_ok()
 }
 
-/// Whether a path in a copy of the checkout leads to the same place as the one in the checkout,
-/// where `roots` has both directories. Nothing is the same as nothing.
-fn leads_to_the_same((root, copy): (&Path, &Path), paths: [&Path; 2]) -> bool {
-    let [named, copied] = paths.map(|path| path.canonicalize().ok());
-    let inside = || {
-        let copied = copied.as_ref()?.strip_prefix(copy.canonicalize().ok()?).ok()?;
-        Some(copied == named.as_ref()?.strip_prefix(root).ok()?)
-    };
-    named == copied || inside() == Some(true)
+/// The directories of the checkout and its copy.
+#[derive(Clone, Copy)]
+struct Roots<'a> {
+    checkout: &'a Path,
+    copy: &'a Path,
+}
+
+impl Roots<'_> {
+    /// Whether two paths, as Cargo names them from the checkout and from its copy, lead to the
+    /// same file or directory. Nothing is the same as nothing.
+    fn is_same_place(self, paths: [&Path; 2]) -> bool {
+        let [named, copied] = paths.map(|path| path.canonicalize().ok());
+        let inside = || {
+            let copied = copied.as_ref()?.strip_prefix(self.copy.canonicalize().ok()?).ok()?;
+            Some(copied == named.as_ref()?.strip_prefix(self.checkout).ok()?)
+        };
+        named == copied || inside() == Some(true)
+    }
+
+    /// Whether they also do so by the same path. Cargo looks for a workspace in each directory
+    /// of the path to a package, and a relative path out of the copy can have others.
+    fn is_same_path(self, [named, copied]: [&Path; 2]) -> bool {
+        self.is_same_place([named, copied])
+            && named == self.in_checkout(copied)
+            && joined(Path::new(""), named) == self.in_checkout(&joined(Path::new(""), copied))
+    }
+
+    /// The path in the checkout for one in the copy. Others stay as they are.
+    fn in_checkout(self, path: &Path) -> PathBuf {
+        let inside = path.strip_prefix(self.copy).map(|inside| self.checkout.join(inside));
+        inside.unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    /// Stop if a package in a source could inherit from another workspace in the copy, which are
+    /// at these places.
+    fn ensure_same_workspaces(self, named: &[PathBuf], copied: &[PathBuf]) -> Result<()> {
+        let existing = |places: &[PathBuf]| {
+            let places = places.iter().filter(|place| place.is_file());
+            let places = places.map(|place| self.in_checkout(&joined(Path::new(""), place)));
+            places.collect::<BTreeSet<_>>()
+        };
+        if let Some(place) = existing(named).symmetric_difference(&existing(copied)).next() {
+            bail!(
+                "a package of a source in the Cargo configuration can inherit from '{}' in only one of the checkout and its copy",
+                place.display()
+            );
+        }
+        Ok(())
+    }
 }
 
 /// The overrides and the patches of configurations, and of the files that they include. Each
-/// comes with the path that Cargo reads from the copy, where `roots` has the checkout and that.
-/// Without them, the paths are two names of the same configurations.
+/// comes with the path that Cargo reads from the copy.
 /// Stop if the copy does not have a file or directory which the original names, or leads to
 /// another one: Cargo says nothing if an optional include or the path of an override is missing,
 /// and could then use another source than in the checkout.
-fn configured_packages(roots: Option<(&Path, &Path)>, files: Vec<Paths>) -> Result<Configured> {
+fn configured_packages(roots: Roots<'_>, files: Vec<Paths>) -> Result<Configured> {
     let mut configured = Configured::default();
     let mut files =
         files.into_iter().map(|paths| Included { paths, by: Vec::new() }).collect::<Vec<_>>();
@@ -214,11 +256,10 @@ fn configured_packages(roots: Option<(&Path, &Path)>, files: Vec<Paths>) -> Resu
                 let [named, copied] = [&file, &copied].map(|file| {
                     join(file.ancestors().nth(levels).unwrap_or(file), Path::new(&name))
                 });
-                let is_same = match roots {
-                    Some(roots) => leads_to_the_same(roots, [&named, &copied]),
-                    None if levels == 1 => named.canonicalize().ok() == copied.canonicalize().ok(),
-                    None => named == copied,
-                };
+                let paths: [&Path; 2] = [&named, &copied];
+                let is_include = levels == 1;
+                let is_same =
+                    if is_include { roots.is_same_place(paths) } else { roots.is_same_path(paths) };
                 ensure!(
                     is_same,
                     "the Cargo configuration '{}' names '{name}', which a copy of the checkout does not have",
