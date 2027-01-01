@@ -181,6 +181,71 @@ fn settings_that_a_copy_does_not_find_stop_the_update() {
     }
 }
 
+/// Cargo reads `config` and not `config.toml` if both are there, and nothing from the
+/// configuration of a project next to this one.
+#[test]
+fn settings_that_cargo_does_not_read_do_not_stop_the_update() {
+    for unused in ["app/.cargo/config.toml", "app/tools/other/.cargo/config.toml"] {
+        let dir = checkout_below_settings();
+        fs::remove_dir_all(dir.path().join(".cargo")).expect("remove configuration");
+        fs::create_dir_all(dir.path().join("app/.cargo")).expect("directory");
+        let used = "include = [\"other.toml\"]\n";
+        fs::write(dir.path().join("app/.cargo/config"), used).expect("configuration");
+        fs::write(dir.path().join("app/.cargo/other.toml"), "").expect("configuration");
+        let unused = dir.path().join(unused);
+        let directory = unused.parent().expect("parent").to_path_buf();
+        fs::create_dir_all(&directory).expect("directory");
+        fs::create_dir_all(directory.join("../.git")).expect("directory");
+        fs::write(directory.join("../.git/source.toml"), "").expect("source");
+        let include = "include = [{ path = \"../.git/source.toml\", optional = true }]\n";
+        fs::write(&unused, include).expect("configuration");
+        let (server, _mocks) = server();
+        let (succeeded, printed) = update_app(&dir, &server);
+        assert!(succeeded, "{}: {printed}", unused.display());
+        assert!(read(&dir, "app/Cargo.lock").contains(NEW_CHECKSUM));
+    }
+}
+
+/// Cargo can have another place for the lockfile, also that of the checkout itself.
+#[test]
+fn planning_does_not_write_the_lockfile_that_cargo_is_set_to() {
+    for (in_environment, has_version) in
+        [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let dir = checkout();
+        track(dir.path(), "");
+        let lockfile = dir.path().join("Cargo.lock");
+        let settings = dir.path().join(".cargo/config.toml");
+        if !in_environment {
+            let more = format!("[resolver]\nlockfile-path = '{}'\n", lockfile.display());
+            fs::write(&settings, read(&dir, ".cargo/config.toml") + &more).expect("configuration");
+        }
+        if !has_version {
+            fs::remove_dir_all(dir.path().join("vendor/leaf")).expect("remove version");
+        }
+        let (server, _mocks) = server();
+        let run = |args: &[&str]| {
+            let mut command = update_command(dir.path(), &server, None, args);
+            if in_environment {
+                command.env("CARGO_RESOLVER_LOCKFILE_PATH", &lockfile);
+            }
+            let output = command.output().expect("run the command");
+            (output.status.success(), text(&output))
+        };
+        let (succeeded, printed) = run(&["--cargo", "--create-pr", "--dry-run"]);
+        assert!(succeeded, "{printed}");
+        let files = if has_version { "across 2 files" } else { "across 1 files" };
+        assert!(printed.contains(files), "{printed}");
+        assert_eq!(read(&dir, "Cargo.toml"), MANIFEST);
+        assert_eq!(read(&dir, "Cargo.lock"), LOCKFILE);
+
+        let (succeeded, printed) = run(&["--cargo"]);
+        assert_eq!(succeeded, has_version, "{printed}");
+        assert_eq!(read(&dir, "Cargo.lock").contains(NEW_CHECKSUM), has_version);
+        assert!(has_version || read(&dir, "Cargo.lock") == LOCKFILE);
+    }
+}
+
 #[test]
 fn a_package_source_can_be_in_the_target_directory() {
     let dir = checkout();

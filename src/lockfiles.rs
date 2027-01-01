@@ -156,7 +156,7 @@ fn refresh_in_copy(
         return Ok(Vec::new());
     }
     ensure!(cargo_runs(repo_root), "`cargo` could not be run");
-    let first = match create_copy(parent, repo_root, manifest_updates) {
+    let first = match create_copy(parent, repo_root, manifest_updates, manifests) {
         Ok(copy) => match refresh_copy(copy.path(), repo_root, manifests) {
             Err(error) if is_below_a_manifest(repo_root) => error,
             result => return result,
@@ -170,7 +170,7 @@ fn refresh_in_copy(
             settings.display()
         );
     }
-    create_copy(None, repo_root, manifest_updates)
+    create_copy(None, repo_root, manifest_updates, manifests)
         .and_then(|copy| refresh_copy(copy.path(), repo_root, manifests))
         .map_err(|last| {
             let last = format!("{last:#}");
@@ -209,9 +209,11 @@ fn create_copy(
     parent: Option<&Path>,
     repo_root: &Path,
     manifest_updates: &[FileUpdate],
+    manifests: &[PathBuf],
 ) -> Result<tempfile::TempDir> {
     let copy = temporary_resolver_directory(parent)?;
     copy_resolver_inputs(repo_root, copy.path())?;
+    check_configurations(repo_root, copy.path(), manifests)?;
     for update in manifest_updates {
         let file = copy.path().join(relative_repository_path(repo_root, &update.file)?);
         fs::write(file, &update.updated_content)
@@ -225,7 +227,7 @@ fn refresh_copy(copy: &Path, repo_root: &Path, manifests: &[PathBuf]) -> Result<
     let mut updates = Vec::new();
     for manifest in manifests {
         let copied = copy.join(relative_repository_path(repo_root, manifest)?);
-        run_cargo_update(&copied).map_err(|error| {
+        run_cargo_update(copy, &copied).map_err(|error| {
             // The copy is gone when the message is read.
             let [copy, root] = [copy, repo_root].map(|path| path.display().to_string());
             let manifest = manifest.strip_prefix(repo_root).unwrap_or(manifest).display();
@@ -245,7 +247,7 @@ fn refresh_copy(copy: &Path, repo_root: &Path, manifests: &[PathBuf]) -> Result<
 /// find the targets of each package, so those are created empty. A linked file is
 /// copied like any other, because Cargo reads paths in it from where the link is.
 fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
-    let (mut links, mut skipped, mut configurations) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut links, mut skipped) = (Vec::new(), Vec::new());
     let entries = WalkDir::new(repo_root).into_iter().filter_entry(|entry| {
         let is_scanned = should_scan_entry(entry);
         if !is_scanned && !entry.file_name().to_string_lossy().starts_with('.') {
@@ -256,9 +258,6 @@ fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
     for entry in entries {
         let entry = entry.context("failed to list the repository")?;
         let path = entry.path();
-        if entry.file_name() == ".cargo" {
-            configurations.extend(["config.toml", "config"].map(|name| path.join(name)));
-        }
         if entry.file_type().is_symlink() && path.is_dir() {
             links.push(path.to_path_buf());
         }
@@ -273,7 +272,23 @@ fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
     for directory in &skipped {
         let _ = copy_directory_link(repo_root, copy, directory);
     }
-    check_configurations(repo_root, copy, &configurations)
+    Ok(())
+}
+
+/// The configurations in the checkout that Cargo reads for the manifests. It reads one in
+/// each directory above a manifest, and `config` comes before `config.toml`.
+fn configurations_for(repo_root: &Path, manifests: &[PathBuf]) -> BTreeSet<PathBuf> {
+    manifests
+        .iter()
+        .flat_map(|manifest| manifest.ancestors().skip(1))
+        .filter(|directory| directory.starts_with(repo_root))
+        .filter_map(|directory| {
+            [".cargo/config", ".cargo/config.toml"]
+                .map(|name| directory.join(name))
+                .into_iter()
+                .find(|file| file.is_file())
+        })
+        .collect()
 }
 
 /// Copy a file with its contents, or only its name, if `cargo update` needs it.
@@ -295,10 +310,11 @@ fn copy_resolver_input(file: &Path, copy: &Path, inside: &Path) -> std::io::Resu
 /// Stop if Cargo would not find a file or directory from the copy that a configuration of
 /// the checkout names. It says nothing if an optional include or the path of an override is
 /// missing, and could then use another source than in the checkout.
-fn check_configurations(repo_root: &Path, copy: &Path, configurations: &[PathBuf]) -> Result<()> {
+fn check_configurations(repo_root: &Path, copy: &Path, manifests: &[PathBuf]) -> Result<()> {
     let mut files = Vec::new();
-    for configuration in configurations.iter().filter(|configuration| configuration.is_file()) {
-        files.push((configuration.clone(), copy.join(configuration.strip_prefix(repo_root)?)));
+    for configuration in configurations_for(repo_root, manifests) {
+        let copied = copy.join(configuration.strip_prefix(repo_root)?);
+        files.push((configuration, copied));
     }
     let mut seen = BTreeSet::new();
     while let Some((file, copied)) = files.pop() {
@@ -412,18 +428,36 @@ fn cargo_runs(directory: &Path) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
-fn run_cargo_update(manifest: &Path) -> Result<()> {
+/// Refresh the lockfile of the workspace in the copy. `resolver.lockfile-path` can name a
+/// lockfile in another place, such as the checkout, so this sets it to the one in the copy.
+fn run_cargo_update(copy: &Path, manifest: &Path) -> Result<()> {
+    let format = ["--workspace", "--message-format", "plain"];
+    let root = run_cargo("locate-project", &format, manifest)?;
+    let lockfile = Path::new(root.trim()).with_file_name("Cargo.lock");
+    let directory = lockfile.parent().unwrap_or(copy);
+    ensure!(
+        directory.canonicalize()?.starts_with(copy.canonicalize()?),
+        "the workspace in '{}' is outside of the checkout",
+        directory.display()
+    );
+    let lockfile = Value::from(lockfile.to_str().context("the path is not UTF-8")?);
+    let setting = format!("resolver.lockfile-path = {lockfile}");
+    run_cargo("update", &["--workspace", "--config", &setting], manifest).map(drop)
+}
+
+fn run_cargo(command: &str, args: &[&str], manifest: &Path) -> Result<String> {
     let directory = manifest.parent().context("manifest has no parent directory")?;
     let output = Command::new("cargo")
-        .args(["update", "--color", "never", "--workspace", "--manifest-path"])
+        .args([command, "--color", "never", "--manifest-path"])
         .arg(manifest)
+        .args(args)
         .current_dir(directory)
         .output()
         .context("failed to run it")?;
     if !output.status.success() {
         bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
-    Ok(())
+    String::from_utf8(output.stdout).context("the output of cargo is not UTF-8")
 }
 
 fn discover_lockfile_manifests(repo_root: &Path) -> Vec<PathBuf> {

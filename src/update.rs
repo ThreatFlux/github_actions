@@ -171,7 +171,13 @@ fn build_file_updates(changes: &[PinChange]) -> Result<Vec<FileUpdate>> {
     Ok(file_updates)
 }
 
-/// Write every update. If one file cannot be written, put all of them back.
+/// Write every update. If one file cannot be written, put all of them back where possible.
+///
+/// # Errors
+///
+/// Fails if a file cannot be read or written. The error names each file that could not be put
+/// back and can be incomplete, so inspect those before another try. If it names none, every
+/// file is as it was before.
 pub fn write_file_updates(file_updates: &[FileUpdate]) -> Result<()> {
     write_or_restore(file_updates, |file, content| fs::write(file, content))
 }
