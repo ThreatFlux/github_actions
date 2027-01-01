@@ -10,7 +10,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 
 #[path = "github_source.rs"]
-mod source;
+pub(crate) mod source;
 
 #[derive(Debug, Clone)]
 pub struct GitHubClient {

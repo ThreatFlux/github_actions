@@ -28,6 +28,8 @@ pub struct Settings {
     pub all: BTreeSet<PathBuf>,
     /// Those with patches or overrides, and those that include them.
     pub deciding: BTreeSet<PathBuf>,
+    /// Places where Cargo looks for one and finds none.
+    pub absent: BTreeSet<PathBuf>,
 }
 
 /// A configuration to read, and those that led to it by an include.
@@ -53,8 +55,13 @@ pub fn check_configurations(
     manifests: &[PathBuf],
 ) -> Result<(Vec<Paths>, Settings)> {
     let directories = manifests.iter().flat_map(|manifest| manifest.ancestors().skip(1));
+    let directories = directories.collect::<BTreeSet<_>>();
+    let names = ["config", "config.toml"];
+    let places = directories
+        .iter()
+        .flat_map(|directory| names.map(|name| directory.join(".cargo").join(name)));
+    let absent = places.filter(|file| !file.exists()).collect::<Vec<_>>();
     let configurations = directories
-        .collect::<BTreeSet<_>>()
         .into_iter()
         .filter_map(|directory| configuration_in(&directory.join(".cargo")))
         .map(|file| {
@@ -73,6 +80,7 @@ pub fn check_configurations(
         packages.extend(configured.overrides);
         files.all.extend(configured.files.all);
         files.deciding.extend(configured.files.deciding);
+        files.absent.extend(configured.files.absent);
         // If the home directory is the `.cargo` above every manifest, the same patches in the
         // copy come first. Lists of overrides are joined.
         let above = home.parent().filter(|_| home.ends_with(".cargo"));
@@ -86,7 +94,9 @@ pub fn check_configurations(
         files.filter(|file| file.starts_with(repo_root)).collect()
     };
     let (all, deciding) = (in_checkout(files.all), in_checkout(files.deciding));
-    Ok((packages, Settings { all, deciding }))
+    let absent = files.absent.into_iter().chain(absent);
+    let absent = absent.filter(|file| file.starts_with(repo_root)).collect();
+    Ok((packages, Settings { all, deciding, absent }))
 }
 
 /// The overrides and the patches of configurations, and of the files that they include. Each
@@ -134,6 +144,8 @@ fn configured_packages(copy: &Path, files: Vec<Paths>) -> Result<Configured> {
         let includes = pairs_of(1, named_paths(document.get("include")))?;
         configured.overrides.extend(pairs_of(2, named_paths(document.get("paths")))?);
         configured.patches.extend(pairs_of(2, patch_paths(&document))?);
+        let missing = includes.iter().filter(|(named, _)| !named.exists());
+        configured.files.absent.extend(missing.map(|(named, _)| named.clone()));
         by.push(file);
         if document.contains_key("paths") || document.contains_key("patch") {
             configured.files.deciding.extend(by.iter().cloned());

@@ -22,6 +22,72 @@ struct SourceEntry {
     sha: String,
 }
 
+/// The files of one tree. Only the directories on the path of a file are read, each of
+/// them once, so the size of the repository does not matter.
+pub struct TreeFiles<'a> {
+    github: &'a GitHubClient,
+    repository: String,
+    root: String,
+    directories: BTreeMap<String, SourceTree>,
+}
+
+impl<'a> TreeFiles<'a> {
+    pub(crate) fn new(github: &'a GitHubClient, owner: &str, repository: &str, root: &str) -> Self {
+        Self {
+            github,
+            repository: format!("{owner}/{repository}"),
+            root: root.to_owned(),
+            directories: BTreeMap::new(),
+        }
+    }
+
+    /// The blob of a file. Links and executable files are refused, because an update would
+    /// turn them into plain files.
+    pub(crate) fn regular_file_sha(&mut self, path: &str) -> Result<String> {
+        let file =
+            self.entry(path)?.with_context(|| format!("'{path}' is not on the base branch"))?;
+        ensure!(
+            file.kind == "blob" && file.mode == "100644",
+            "'{path}' is a link or an executable file on the base branch; update it by hand"
+        );
+        Ok(file.sha.clone())
+    }
+
+    pub(crate) fn has(&mut self, path: &str) -> Result<bool> {
+        self.entry(path).map(|entry| entry.is_some())
+    }
+
+    fn entry(&mut self, path: &str) -> Result<Option<&SourceEntry>> {
+        let mut directory = self.root.clone();
+        let (parents, name) = path.rsplit_once('/').unwrap_or(("", path));
+        for part in parents.split('/').filter(|part| !part.is_empty()) {
+            match self.find(&directory, part, path)? {
+                Some(entry) if entry.kind == "tree" => directory = entry.sha.clone(),
+                _ => return Ok(None),
+            }
+        }
+        self.find(&directory, name, path)
+    }
+
+    fn find(&mut self, directory: &str, name: &str, path: &str) -> Result<Option<&SourceEntry>> {
+        if !self.directories.contains_key(directory) {
+            let response = self.github.get_with_retry(
+                &format!("/repos/{}/git/trees/{directory}", self.repository),
+                || format!("read the directory of '{path}'"),
+            )?;
+            let tree = response.json().context("decode a source directory")?;
+            self.directories.insert(directory.to_owned(), tree);
+        }
+        let tree = &self.directories[directory];
+        let entry = tree.tree.iter().find(|entry| entry.path == name);
+        ensure!(
+            entry.is_some() || !tree.truncated,
+            "GitHub does not list all files in the directory of '{path}'"
+        );
+        Ok(entry)
+    }
+}
+
 impl GitHubClient {
     pub(crate) fn regular_files_at_commit(
         &self,
@@ -66,40 +132,6 @@ impl GitHubClient {
             })
             .map(|entry| (entry.path, entry.sha))
             .collect())
-    }
-
-    /// The blob of one file below `tree`. Only the directories on its path are
-    /// read, so the size of the repository does not matter. Links and executable
-    /// files are refused, because an update would turn them into plain files.
-    pub(crate) fn regular_file_sha(
-        &self,
-        owner: &str,
-        repository: &str,
-        tree: &str,
-        path: &str,
-    ) -> Result<String> {
-        let mut found = None;
-        let mut directory = tree.to_owned();
-        for part in path.split('/') {
-            let response = self.get_with_retry(
-                &format!("/repos/{owner}/{repository}/git/trees/{directory}"),
-                || format!("read the directory of '{path}'"),
-            )?;
-            let source = response.json::<SourceTree>().context("decode a source directory")?;
-            let entry = source
-                .tree
-                .into_iter()
-                .find(|entry| entry.path == part)
-                .with_context(|| format!("'{path}' is not on the base branch"))?;
-            directory.clone_from(&entry.sha);
-            found = Some(entry);
-        }
-        let file = found.context("empty path")?;
-        ensure!(
-            file.kind == "blob" && file.mode == "100644",
-            "'{path}' is a link or an executable file on the base branch; update it by hand"
-        );
-        Ok(file.sha)
     }
 
     pub(crate) fn validate_release_sources(

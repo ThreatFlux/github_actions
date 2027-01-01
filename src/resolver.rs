@@ -215,6 +215,18 @@ impl Package {
     }
 }
 
+/// The names of the packages in a lockfile that have no source, which are those in directories.
+pub fn local_packages(lockfile: &str) -> BTreeSet<String> {
+    let document = lockfile.parse::<DocumentMut>().unwrap_or_default();
+    let packages = document.get("package").and_then(Item::as_array_of_tables);
+    packages
+        .into_iter()
+        .flatten()
+        .filter(|package| !package.contains_key("source"))
+        .filter_map(|package| package.get("name")?.as_str().map(str::to_owned))
+        .collect()
+}
+
 /// The paths in a list of strings or of tables with a `path`.
 pub fn named_paths(list: Option<&Item>) -> Vec<String> {
     let path_of = |table: &dyn TableLike| table.get("path")?.as_str().map(str::to_owned);

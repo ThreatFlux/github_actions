@@ -10,9 +10,9 @@ use super::{
     pull_request, read, server, text, track, update_command,
 };
 
-const MEMBER: &str = "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+pub const MEMBER: &str = "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
 
-fn package(dir: &TempDir, place: &str, manifest: &str) {
+pub fn package(dir: &TempDir, place: &str, manifest: &str) {
     let directory = dir.path().join(place);
     fs::create_dir_all(directory.join("src")).expect("directory");
     fs::write(directory.join("src/lib.rs"), "").expect("library");
@@ -100,7 +100,7 @@ fn depend_through_another_package(dir: &TempDir, case: &str) -> String {
     String::from(outside)
 }
 
-fn patch_to(member: &str) -> String {
+pub fn patch_to(member: &str) -> String {
     format!("[patch.crates-io]\nmember = {{ path = {member} }}\n")
 }
 
@@ -201,15 +201,15 @@ fn a_leftover_lockfile_of_a_member_stays() {
     }
 }
 
-struct Proposal {
-    printed: String,
-    succeeded: bool,
-    has_branch: bool,
-    has_lockfile: bool,
+pub struct Proposal {
+    pub printed: String,
+    pub succeeded: bool,
+    pub has_branch: bool,
+    pub has_lockfile: bool,
 }
 
 /// Open a pull request from a checkout where the base branch has these files.
-fn propose(dir: &TempDir, on_base: &[(&str, &str)]) -> Proposal {
+pub fn propose(dir: &TempDir, on_base: &[(&str, &str)]) -> Proposal {
     let (mut server, mocks) = server();
     let _base = base(&mut server, on_base);
     let _manifest = blob(&mut server, r"leaf = ..1\.1\.0", 1);
@@ -248,11 +248,17 @@ fn a_pull_request_needs_the_other_files_that_cargo_read() {
         ("new package", "member2", &member, &settings, "'member2/Cargo.toml', which Git does not"),
         ("own patches", ".cargo", &member, &settings, "'.cargo/config.toml', which Git does not"),
         ("deleted", "", &member, &settings, "'member3/Cargo.toml', which Git tracks"),
+        ("package on base", "", &member, &settings, "the package 'member4' of this repository"),
     ] {
         let dir = checkout();
         fs::write(dir.path().join("Cargo.toml"), &workspace).expect("workspace");
         fs::write(dir.path().join(".cargo/config.toml"), &settings).expect("settings");
         package(&dir, "member", &member);
+        let mut lockfile = LOCKFILE.to_owned();
+        if case == "package on base" {
+            lockfile += "\n[[package]]\nname = \"member4\"\nversion = \"0.1.0\"\n";
+            fs::write(dir.path().join("Cargo.lock"), &lockfile).expect("lockfile");
+        }
         for (name, place) in [("new package", "member2"), ("deleted", "member3")] {
             if case == name {
                 package(&dir, place, &MEMBER.replace("member", place));
@@ -264,7 +270,7 @@ fn a_pull_request_needs_the_other_files_that_cargo_read() {
         }
         let files = [
             ("Cargo.toml", &*workspace),
-            ("Cargo.lock", LOCKFILE),
+            ("Cargo.lock", &lockfile),
             ("member/Cargo.toml", member_on_base),
             (".cargo/config.toml", settings_on_base),
         ];

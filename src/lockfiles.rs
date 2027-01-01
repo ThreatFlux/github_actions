@@ -5,7 +5,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -16,7 +15,8 @@ use crate::{
     cargo_configuration::{Paths, check_configurations},
     model::FileUpdate,
     remote::relative_repository_path,
-    resolver::{CargoProblem, Workspace, cargo_home, check_cargo},
+    resolver::{CargoProblem, Workspace, cargo_home, check_cargo, local_packages},
+    tracked_files::{Tracking, deleted_files, ensure_tracked, tracking},
 };
 
 /// What a pull request with manifest updates does with the lockfiles. The
@@ -30,6 +30,9 @@ pub struct LockfilePlan {
     /// branch must have the same contents: the pull request replaces whole files,
     /// and a lockfile has to fit the manifests that it does not change.
     pub sources: BTreeMap<PathBuf, String>,
+    /// Lockfiles and settings that the checkout does not have. With one of them on
+    /// the base branch, its lockfiles need another refresh.
+    pub absent: BTreeSet<PathBuf>,
     /// Lockfiles that Git does not track.
     pub untracked: Vec<PathBuf>,
     /// Lockfiles that need a refresh by hand.
@@ -46,13 +49,10 @@ struct Refresh {
     sources: BTreeSet<PathBuf>,
     /// Every configuration of Cargo in the checkout.
     settings: BTreeSet<PathBuf>,
-}
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-enum Tracking {
-    Tracked,
-    Untracked,
-    Unknown,
+    /// Configurations that Cargo looks for in the checkout and does not find.
+    absent: BTreeSet<PathBuf>,
+    /// Packages of the repository that are only in the lockfiles of the checkout.
+    lost: BTreeSet<String>,
 }
 
 /// Refresh the lockfiles for `manifest_updates` without a change to the checkout.
@@ -63,25 +63,24 @@ pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Resu
     if manifest_updates.is_empty() {
         return Ok(plan);
     }
-    let mut manifests = Vec::new();
     let mut reasons = Vec::new();
-    for manifest in discover_lockfile_manifests(&repo_root) {
-        let lockfile = relative_lockfile(&repo_root, &manifest)?;
-        match tracking(&repo_root, &lockfile) {
-            Tracking::Tracked => manifests.push(manifest),
-            Tracking::Untracked => plan.untracked.push(lockfile),
-            Tracking::Unknown => {
-                reasons
-                    .push(format!("Git could not say whether it tracks '{}'", lockfile.display()));
-                plan.stale.push(lockfile);
-            }
-        }
-    }
+    let deleted = deleted_files(&repo_root);
+    let manifests = sort_lockfiles(&repo_root, &deleted, &mut plan, &mut reasons)?;
+    plan.absent = absent_lockfiles(&repo_root, manifest_updates)
+        .filter(|lockfile| !plan.stale.iter().any(|stale| *lockfile == repo_root.join(stale)))
+        .collect();
     let refresh = refresh_in_copy(repo_root.parent(), &repo_root, manifest_updates, &manifests)
-        .and_then(|refresh| ensure_tracked(&repo_root, &refresh.sources).map(|()| refresh));
+        .and_then(|refresh| {
+            ensure_tracked(&repo_root, &refresh.sources, &refresh.absent, &deleted)?;
+            if let Some(package) = refresh.lost.first() {
+                bail!("the lockfile has the package '{package}' of this repository, which Cargo does not use in the checkout");
+            }
+            Ok(refresh)
+        });
     match refresh {
         Ok(refresh) => {
             plan.updates = refresh.updates;
+            plan.absent.extend(refresh.absent);
             let lockfiles = manifests.iter().map(|manifest| manifest.with_file_name("Cargo.lock"));
             // The base branch can have patches where the checkout has none
             let settings = refresh.settings.into_iter().filter(|file| {
@@ -105,6 +104,50 @@ pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Resu
     }
     plan.reason = reasons.join("; ");
     Ok(plan)
+}
+
+/// Put the lockfiles in the plan that it does not refresh, and return the manifests next to
+/// the others.
+fn sort_lockfiles(
+    repo_root: &Path,
+    deleted: &BTreeSet<PathBuf>,
+    plan: &mut LockfilePlan,
+    reasons: &mut Vec<String>,
+) -> Result<Vec<PathBuf>> {
+    let mut manifests = Vec::new();
+    for manifest in discover_lockfile_manifests(repo_root) {
+        let lockfile = relative_lockfile(repo_root, &manifest)?;
+        match tracking(repo_root, &lockfile) {
+            Tracking::Tracked => manifests.push(manifest),
+            Tracking::Untracked => plan.untracked.push(lockfile),
+            Tracking::Unknown => {
+                reasons
+                    .push(format!("Git could not say whether it tracks '{}'", lockfile.display()));
+                plan.stale.push(lockfile);
+            }
+        }
+    }
+    for lockfile in deleted.iter().filter(|file| file.ends_with("Cargo.lock")) {
+        if repo_root.join(lockfile).with_file_name("Cargo.toml").exists() {
+            reasons.push(format!("the checkout does not have '{}'", lockfile.display()));
+            plan.stale.push(lockfile.clone());
+        }
+    }
+    Ok(manifests)
+}
+
+/// The places next to the updated manifests, and above, where a workspace could have a
+/// lockfile and the checkout has none.
+fn absent_lockfiles<'a>(
+    repo_root: &'a Path,
+    manifest_updates: &'a [FileUpdate],
+) -> impl Iterator<Item = PathBuf> + 'a {
+    let directories = manifest_updates.iter().flat_map(|update| update.file.ancestors().skip(1));
+    directories
+        .filter(move |directory| directory.starts_with(repo_root))
+        .filter(|directory| directory.join("Cargo.toml").exists())
+        .map(|directory| directory.join("Cargo.lock"))
+        .filter(|lockfile| !lockfile.exists())
 }
 
 /// The lockfiles that [`refresh_lockfiles`] handles, relative to the repository.
@@ -140,32 +183,6 @@ pub fn refresh_lockfiles(
         .context("Cargo.lock could not be refreshed; no file was changed")
 }
 
-/// A file that only the checkout has, such as a new package or ignored settings, can change a
-/// lockfile so that it does not fit the base branch. So can one that is missing here.
-fn ensure_tracked(repo_root: &Path, files: &BTreeSet<PathBuf>) -> Result<()> {
-    let output = Command::new("git")
-        .args(["ls-files", "--deleted", "-z", "--"])
-        .args([":(glob)**/Cargo.toml", ":(glob)**/.cargo/**"])
-        .current_dir(repo_root)
-        .output()
-        .context("failed to run git")?;
-    let missing = String::from_utf8_lossy(&output.stdout);
-    if let Some(file) = missing.split('\0').find(|file| !file.is_empty()) {
-        bail!(
-            "the lockfile can depend on '{file}', which Git tracks and the checkout does not have"
-        );
-    }
-    for file in files {
-        let file = PathBuf::from(relative_repository_path(repo_root, file)?);
-        ensure!(
-            tracking(repo_root, &file) == Tracking::Tracked,
-            "the lockfile depends on '{}', which Git does not track",
-            file.display()
-        );
-    }
-    Ok(())
-}
-
 fn canonical_root(repo_root: &Path) -> Result<PathBuf> {
     repo_root
         .canonicalize()
@@ -178,21 +195,6 @@ fn relative_lockfile(repo_root: &Path, manifest: &Path) -> Result<PathBuf> {
 
 fn read(file: &Path) -> Result<String> {
     fs::read_to_string(file).with_context(|| format!("failed to read '{}'", file.display()))
-}
-
-fn tracking(repo_root: &Path, lockfile: &Path) -> Tracking {
-    let code = Command::new("git")
-        .args(["--literal-pathspecs", "ls-files", "--error-unmatch", "--"])
-        .arg(lockfile)
-        .current_dir(repo_root)
-        .output()
-        .ok()
-        .and_then(|output| output.status.code());
-    match code {
-        Some(0) => Tracking::Tracked,
-        Some(1) => Tracking::Untracked,
-        _ => Tracking::Unknown,
-    }
 }
 
 /// Refresh the lockfiles in a copy below `parent`, or else in the temporary directory.
@@ -218,14 +220,25 @@ fn refresh_in_copy(
         Err(error) => error,
     };
     let first = format!("{first:#}");
-    if let Some(settings) = settings_above(repo_root) {
+    if let Some(settings) = settings_above(repo_root).first() {
         bail!(
             "{first}\nA copy in the system's temporary directory would not use '{}'",
             settings.display()
         );
     }
     create_copy(None, repo_root, manifest_updates)
-        .and_then(|copy| refresh_copy(copy.path(), repo_root, manifest_updates, manifests))
+        .and_then(|copy| {
+            // That directory can be in the checkout, which has the same settings as its copy
+            let own = SETTINGS.map(|name| repo_root.join(name));
+            let above = settings_above(&copy.path().canonicalize()?);
+            if let Some(settings) = above.iter().find(|file| !own.contains(file)) {
+                bail!(
+                    "a copy in the system's temporary directory would use '{}', which the checkout does not",
+                    settings.display()
+                );
+            }
+            refresh_copy(copy.path(), repo_root, manifest_updates, manifests)
+        })
         .map_err(|last| {
             let last = format!("{last:#}");
             if first == last {
@@ -241,19 +254,20 @@ fn is_below_a_manifest(repo_root: &Path) -> bool {
     repo_root.ancestors().skip(1).any(|directory| directory.join("Cargo.toml").is_file())
 }
 
-/// A file above the checkout that changes what Cargo does in it. Cargo's home directory
+const SETTINGS: [&str; 4] =
+    [".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"];
+
+/// The files above a directory that change what Cargo does in it. Cargo's home directory
 /// does not count, because Cargo reads its configuration everywhere.
-fn settings_above(repo_root: &Path) -> Option<PathBuf> {
+fn settings_above(directory: &Path) -> Vec<PathBuf> {
     let home = cargo_home().and_then(|home| home.canonicalize().ok());
-    repo_root
+    directory
         .ancestors()
         .skip(1)
-        .flat_map(|directory| {
-            [".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"]
-                .map(|name| directory.join(name))
-        })
+        .flat_map(|above| SETTINGS.map(|name| above.join(name)))
         .filter(|file| file.is_file())
-        .find(|file| file.parent().and_then(|place| place.canonicalize().ok()) != home)
+        .filter(|file| file.parent().and_then(|place| place.canonicalize().ok()) != home)
+        .collect()
 }
 
 /// Copy the checkout with the updated manifests to a new directory.
@@ -280,11 +294,16 @@ fn refresh_copy(
     manifests: &[PathBuf],
 ) -> Result<Refresh> {
     let (named, settings) = check_configurations(repo_root, copy, manifests)?;
+    ensure!(
+        named.is_empty() || !copy.canonicalize()?.starts_with(repo_root),
+        "the temporary directory is in the checkout, where Cargo finds the same patches and overrides twice"
+    );
     let outdated = manifest_updates
         .iter()
         .map(|update| update.file.canonicalize())
         .collect::<std::io::Result<BTreeSet<_>>>()?;
     let (mut updates, mut sources) = (Vec::new(), settings.deciding);
+    let mut lost = BTreeSet::new();
     for manifest in manifests {
         let copied = copy.join(relative_repository_path(repo_root, manifest)?);
         let used = refresh_workspace((repo_root, manifest), (copy, &copied), &outdated, &named)
@@ -301,11 +320,13 @@ fn refresh_copy(
         sources.extend(used);
         let file = manifest.with_file_name("Cargo.lock");
         let updated_content = read(&copied.with_file_name("Cargo.lock"))?;
-        if updated_content != read(&file)? {
+        let content = read(&file)?;
+        lost.extend(&local_packages(&content) - &local_packages(&updated_content));
+        if updated_content != content {
             updates.push(FileUpdate { file, updated_content });
         }
     }
-    Ok(Refresh { updates, sources, settings: settings.all })
+    Ok(Refresh { updates, sources, settings: settings.all, absent: settings.absent, lost })
 }
 
 /// Refresh the lockfile next to a manifest in the copy, and return the manifests of the

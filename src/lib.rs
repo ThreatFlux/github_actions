@@ -23,6 +23,7 @@ pub mod policy;
 pub mod release;
 pub mod remote;
 mod resolver;
+mod tracked_files;
 pub mod update;
 mod version_pin_config;
 pub mod version_pins;

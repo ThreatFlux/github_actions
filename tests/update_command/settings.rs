@@ -132,6 +132,36 @@ fn the_temporary_directory_does_not_replace_a_package() {
     }
 }
 
+/// Next to the checkout and in it, the new version is missing. Settings above the temporary
+/// directory name a source that has it.
+#[test]
+fn settings_above_the_temporary_directory_stop_the_update() {
+    let dir = checkout_below_settings();
+    let workspace = "[workspace]\nmembers = []\nexclude = [\"app\"]\n";
+    fs::write(dir.path().join("Cargo.toml"), workspace).expect("workspace");
+    fs::remove_file(dir.path().join(".cargo/config.toml")).expect("remove configuration");
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let settings = read(&dir, "home/config.toml");
+    fs::create_dir(temporary.path().join(".cargo")).expect("directory");
+    fs::write(temporary.path().join(".cargo/config.toml"), &settings).expect("configuration");
+    let empty = dir.path().join("vendor").display().to_string();
+    let source = dir.path().join("home/vendor").display().to_string();
+    fs::write(dir.path().join("home/config.toml"), settings.replace(&source, &empty))
+        .expect("configuration");
+    let (server, _mocks) = server();
+    let output = update_command(&dir.path().join("app"), &server, None, &["--cargo"])
+        .env("CARGO_HOME", dir.path().join("home"))
+        .env("TMPDIR", temporary.path())
+        .env("TMP", temporary.path())
+        .output()
+        .expect("run");
+    let printed = text(&output);
+    assert!(!output.status.success(), "{printed}");
+    assert!(printed.contains("which the checkout does not"), "{printed}");
+    assert_eq!(read(&dir, "app/Cargo.toml"), MANIFEST);
+    assert_eq!(read(&dir, "app/Cargo.lock"), LOCKFILE);
+}
+
 /// The configuration is a link in `app/.cargo`, or that directory is one. It leads to a
 /// directory outside the checkout or inside, which also has a Rust file.
 #[cfg(unix)]
