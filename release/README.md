@@ -143,6 +143,10 @@ The date is the day, in UTC, on which the version was first proposed on the
 current base branch. The run fails when the file is missing. The reusable
 workflow's dry run does not show this change.
 
+This input needs a release of this repository whose runtime image knows
+`--changelog-file`. Versions up to 0.9.1 do not. With an older image, the run
+stops before it writes anything.
+
 ### Before and after pictures
 
 A version change shows in `--version` and in banners, which a diff of
@@ -152,7 +156,6 @@ A version change shows in `--version` and in banners, which a diff of
     uses: ThreatFlux/github_actions/.github/workflows/reusable-auto-release.yml@<sha>
     with:
       create-pr: true
-      changelog-file: CHANGELOG.md
       release-pictures: |
         my-cli --version
         my-cli serve --port 0
@@ -182,7 +185,9 @@ The calling job needs the `contents: write` and `pull-requests: write`
 permissions that `create-pr` already asks for. To add pictures to a release pull
 request that another tool opens, call
 [`reusable-release-pictures.yml`](../.github/workflows/reusable-release-pictures.yml)
-with its number and commit.
+yourself. It requires three inputs: `pull-request` with the number, `head` with
+the commit, and `commands` with what `release-pictures` holds above. `build` and
+`packages` are optional.
 
 ## Reusable workflow inputs
 

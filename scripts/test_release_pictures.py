@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shlex
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -74,12 +75,12 @@ class PicturesTests(unittest.TestCase):
             self.assertEqual(pictures.plan(args, api), 0)
         return output.read_text()
 
-    def publish(self, api, runs=None, *, captured=True):
+    def publish(self, api, runs=None, *, captured=True, commands=COMMANDS, build="--features cli"):
         """Run the publish step and return its log."""
         capture, log = self.folder / "capture.json", io.StringIO()
         capture.write_text(json.dumps(recorded() if runs is None else runs))
         args = argparse.Namespace(
-            repository=TARGET.repository, pull=7, base=BASE, head=HEAD, commands=COMMANDS, build="--features cli",
+            repository=TARGET.repository, pull=7, base=BASE, head=HEAD, commands=commands, build=build,
             captured=captured, capture=capture, run_id="12-1", run_url="https://github.com/ThreatFlux/example/actions/runs/12",
         )
         with redirect_stdout(log):
@@ -179,6 +180,28 @@ class PicturesTests(unittest.TestCase):
         self.assertTrue(text.endswith("\n`````"))
         runs[0]["output"] = "x" * 60_000
         self.assertLess(len(pictures.transcript("before", runs)), 25_000)
+
+    def test_arguments_with_markdown_hide_no_picture(self):
+        for argument in ("']'", "'](x)'", "'`a``'", "'<!--'", "'![x]('", r"'\'"):
+            with self.subTest(argument):
+                command, runs = f"demo --delimiter {argument}", recorded()
+                shown = shlex.join(shlex.split(command))
+                for side in pictures.SIDES:
+                    runs[side] = [{**runs[side][0], "command": shown}]
+                api = FakeGitHub()
+                self.assertEqual(self.publish(api, runs, commands=command, build=argument), "")
+                body, commit = api.writes[-1][2]["body"], f"{4:040x}"
+                address = f"https://github.com/ThreatFlux/example/raw/{commit}"
+                # Each on a line of its own, with nothing in the label that a command chose.
+                self.assertEqual([line for line in body.splitlines() if line.startswith("![")], [
+                    f"![Output before this release]({address}/before.png)",
+                    f"![Output after this release]({address}/after.png)",
+                ])
+                self.assertEqual(body.count(f"\n$ {shown}\n"), 2)
+
+    def test_a_code_span_holds_any_text(self):
+        self.assertEqual(pictures.code_span("cargo build"), "`cargo build`")
+        self.assertEqual(pictures.code_span("a `b`` c"), "``` a `b`` c ```")
 
     def test_a_comment_always_fits(self):
         runs = recorded()

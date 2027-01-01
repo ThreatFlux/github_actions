@@ -105,6 +105,57 @@ fn a_section_that_only_gets_its_date_keeps_the_link_in_its_heading() {
 }
 
 #[test]
+fn compare_links_keep_the_tag_prefix() {
+    let source =
+        "## [Unreleased]\n\n[Unreleased]: https://example.com/compare/sdk2-v1.0.0...HEAD\n";
+    assert!(date_release(source, "1.1.0", DATE, NOTES).ends_with(
+        "\n[Unreleased]: https://example.com/compare/sdk2-v1.1.0...HEAD\n[1.1.0]: https://example.com/compare/sdk2-v1.0.0...sdk2-v1.1.0\n"
+    ));
+}
+
+#[test]
+fn a_heading_that_gets_its_date_keeps_every_link_as_written() {
+    for (heading, dated) in [
+        (
+            r#"[1.1.0](https://example.com/v1.1.0 "Release notes")"#,
+            r#"[1.1.0](https://example.com/v1.1.0 "Release notes") - 2027-01-02"#,
+        ),
+        // A date in an address is not one that a reader sees.
+        (
+            "[1.1.0](https://example.com/releases/2026-12-15/v1.1.0)",
+            "[1.1.0](https://example.com/releases/2026-12-15/v1.1.0) - 2027-01-02",
+        ),
+        ("[v1.1.0](<https://example.com/a b>)", "[v1.1.0](<https://example.com/a b>) - 2027-01-02"),
+        ("[1.1.0][tag] - Unreleased", "[1.1.0][tag] - 2027-01-02"),
+        (
+            "1.1.0 ([diff](https://example.com/2026-12-15))",
+            "[1.1.0] - 2027-01-02 ([diff](https://example.com/2026-12-15))",
+        ),
+        ("v1.1.0 - TBD ##", "[1.1.0] - 2027-01-02"),
+    ] {
+        let rest = "\n\n- Entry.\n\n[tag]: https://example.com/tag\n";
+        let source = format!("## {heading}{rest}");
+        assert_eq!(
+            date_release(&source, "1.1.0", DATE, NOTES),
+            format!("## {dated}{rest}"),
+            "{heading}"
+        );
+        assert_eq!(release_date(&source, "1.1.0"), None, "{heading}");
+        assert_eq!(release_date(&format!("## {dated}{rest}"), "1.1.0").as_deref(), Some(DATE));
+    }
+}
+
+#[test]
+fn a_date_in_the_address_of_a_heading_does_not_keep_the_compare_link_back() {
+    let source = "## [1.1.0](https://example.com/2026-12-15)\n\n- Entry.\n\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n";
+    let dated = date_release(source, "1.1.0", DATE, NOTES);
+    assert!(
+        dated.ends_with("\n[Unreleased]: https://example.com/compare/v1.1.0...HEAD\n"),
+        "{dated}"
+    );
+}
+
+#[test]
 fn compare_links_in_a_code_block_are_an_example() {
     let example = "```text\n[Unreleased]: https://example.com/compare/v0.1.0...HEAD\n[1.1.0]: https://example.com/x\n```\n";
     let source = format!(

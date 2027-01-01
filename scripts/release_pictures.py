@@ -177,6 +177,12 @@ def fence_for(text: str) -> str:
     return "`" * max(3, 1 + max(map(len, re.findall(r"`+", text)), default=0))
 
 
+def code_span(text: str) -> str:
+    """Show one line of text as code, whatever Markdown is in it."""
+    fence = "`" * (1 + max(map(len, re.findall(r"`+", text)), default=0))
+    return f"{fence} {text} {fence}" if "`" in text else f"`{text}`"
+
+
 def transcript(side: str, runs: list[dict[str, str]]) -> str:
     """Return the same output as text, for anyone who cannot see the picture."""
     text = "\n\n".join(
@@ -194,19 +200,18 @@ def pictures_comment(target: Target, commit: str, runs: dict[str, list[dict[str,
     """Write the comment that shows both pictures."""
     # This address also works in a private repository, for everyone who can read it.
     address = f"https://github.com/{target.repository}/raw/{commit}"
-    commands = ", ".join(f"`{run['command']}`" for run in runs["after"])
     return f"""{done_marker(target)}
 ### Before and after this release
 
-Both commits were built with `{f"cargo build --locked {build}".strip()}` in [this run]({run_url}), and the same commands ran in an empty folder without settings or keys.
+Both commits were built with {code_span(f"cargo build --locked {build}".strip())} in [this run]({run_url}), and the same commands ran in an empty folder without settings or keys.
 
 **Before** (base {target.base})
 
-![Before: {commands.replace("`", "")}]({address}/before.png)
+![Output before this release]({address}/before.png)
 
 **After** (head {target.head})
 
-![After: {commands.replace("`", "")}]({address}/after.png)
+![Output after this release]({address}/after.png)
 
 <details>
 <summary>The same output as text</summary>
@@ -217,7 +222,7 @@ Both commits were built with `{f"cargo build --locked {build}".strip()}` in [thi
 
 </details>
 
-Commands: {commands}. A new commit on this pull request gets new pictures.
+A new commit on this pull request gets new pictures.
 """
 
 

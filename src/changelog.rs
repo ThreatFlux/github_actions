@@ -21,10 +21,56 @@ const MAINTENANCE_ENTRY: &str = "### Changed\n\n- Maintenance release without fu
 /// One `##` section: its heading line, the name in it and where its text ends.
 struct Section {
     heading: Range<usize>,
+    /// The heading without its marks: what it says, and where that is.
+    text: String,
+    content: Range<usize>,
+    links: Vec<Range<usize>>,
     name: String,
     end: usize,
     /// Whether anything but empty subheadings and comments is in it.
     has_entries: bool,
+}
+
+impl Section {
+    fn read_heading(&mut self, event: &Event, range: Range<usize>) {
+        match event {
+            Event::Start(Tag::Link { .. }) => self.links.push(range.clone()),
+            Event::Text(text) | Event::Code(text) => self.text.push_str(text),
+            Event::SoftBreak | Event::HardBreak => self.text.push(' '),
+            _ => {}
+        }
+        self.content.start = self.content.start.min(range.start);
+        self.content.end = self.content.end.max(range.end);
+    }
+
+    /// The link that the version in the heading is, such as `[1.2.3](url)`.
+    fn name_link(&self) -> Option<&Range<usize>> {
+        self.links.first().filter(|link| link.start == self.content.start)
+    }
+
+    /// The heading with a date. Links stay as they are written; other text after
+    /// the version, such as `Unreleased`, makes way for the date.
+    fn dated_heading(&self, source: &str, version: &str, date: &str) -> String {
+        let (name, end) = self.name_link().map_or_else(
+            || {
+                let content = &source[self.content.clone()];
+                let length = if content.starts_with('[') {
+                    content.find(']').map(|at| at + 1)
+                } else {
+                    content.find(char::is_whitespace)
+                };
+                let length = length.unwrap_or(content.len());
+                (format!("[{version}]"), self.content.start + length)
+            },
+            |link| (source[link.clone()].to_owned(), link.end),
+        );
+        let rest = if self.links.iter().any(|link| link.start >= end) {
+            format!(" {}", source[end..self.content.end].trim())
+        } else {
+            String::new()
+        };
+        format!("## {name} - {date}{rest}")
+    }
 }
 
 /// Return `source` with a section for `version` dated `date`.
@@ -37,14 +83,13 @@ pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> Str
     let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
     let sections = sections(source);
     if let Some(section) = sections.iter().find(|section| section.name == version) {
-        let heading = &source[section.heading.clone()];
-        if date_in(heading).is_some() {
+        if date_in(&section.text).is_some() {
             return source.to_owned();
         }
-        let link = inline_link(heading);
-        let dated_heading = format!("## [{version}]{link} - {date}{newline}");
-        let dated = replace(source, &section.heading, &dated_heading);
-        return update_compare_links(&dated, version, link.is_empty(), newline);
+        let linked = section.name_link().is_some();
+        let heading = format!("{}{newline}", section.dated_heading(source, version, date));
+        let dated = replace(source, &section.heading, &heading);
+        return update_compare_links(&dated, version, !linked, newline);
     }
 
     let heading = format!("## [{version}] - {date}{newline}");
@@ -77,7 +122,7 @@ pub fn release_date(source: &str, version: &str) -> Option<String> {
     sections(source)
         .iter()
         .find(|section| section.name == version)
-        .and_then(|section| date_in(&source[section.heading.clone()]))
+        .and_then(|section| date_in(&section.text))
 }
 
 /// Today in UTC as `YYYY-MM-DD`.
@@ -109,6 +154,7 @@ fn sections(source: &str) -> Vec<Section> {
     let mut events = Parser::new_ext(source, Options::empty()).into_offset_iter();
     let mut sections: Vec<Section> = Vec::new();
     let mut in_heading = false;
+    let mut in_section_heading = false;
     for (event, range) in events.by_ref() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
@@ -118,16 +164,31 @@ fn sections(source: &str) -> Vec<Section> {
                 {
                     open.end = range.start;
                 }
-                if level == HeadingLevel::H2 {
+                in_section_heading = level == HeadingLevel::H2;
+                if in_section_heading {
                     sections.push(Section {
-                        name: section_name(&source[range.clone()]),
+                        text: String::new(),
+                        content: range.end..range.start,
+                        links: Vec::new(),
+                        name: String::new(),
                         heading: range,
                         end: source.len(),
                         has_entries: false,
                     });
                 }
             }
-            Event::End(TagEnd::Heading(_)) => in_heading = false,
+            Event::End(TagEnd::Heading(_)) => {
+                if in_section_heading && let Some(section) = sections.last_mut() {
+                    section.name = section_name(&section.text);
+                }
+                in_heading = false;
+                in_section_heading = false;
+            }
+            event if in_section_heading => {
+                if let Some(section) = sections.last_mut() {
+                    section.read_heading(&event, range);
+                }
+            }
             Event::Text(_) | Event::Code(_) if !in_heading => {
                 if let Some(open) = last_open(&mut sections, source) {
                     open.has_entries = true;
@@ -155,9 +216,9 @@ fn last_open<'a>(sections: &'a mut [Section], source: &str) -> Option<&'a mut Se
     sections.last_mut().filter(|section| section.end == source.len())
 }
 
-/// `1.2.3` for `## [1.2.3] - 2027-01-01`, `## v1.2.3` and `## [1.2.3](url) (date)`.
-fn section_name(heading: &str) -> String {
-    let title = heading.trim_start_matches('#').trim();
+/// `1.2.3` for headings that say `[1.2.3] - 2027-01-01`, `v1.2.3` or `1.2.3 (date)`.
+fn section_name(text: &str) -> String {
+    let title = text.trim();
     let name = title
         .strip_prefix('[')
         .map_or_else(|| title.split_whitespace().next(), |rest| rest.split(']').next())
@@ -166,14 +227,6 @@ fn section_name(heading: &str) -> String {
         Some(rest) if rest.starts_with(|first: char| first.is_ascii_digit()) => rest.to_owned(),
         _ => name.to_owned(),
     }
-}
-
-/// `(url)` of a heading like `## [1.2.3](url)`.
-fn inline_link(heading: &str) -> &str {
-    Regex::new(r"^#+\s*\[[^\]]*\](?P<link>\(\S+\))")
-        .ok()
-        .and_then(|pattern| pattern.captures(heading)?.name("link"))
-        .map_or("", |link| link.as_str())
 }
 
 fn date_in(heading: &str) -> Option<String> {
@@ -200,7 +253,11 @@ fn update_compare_links(source: &str, version: &str, own: bool, newline: &str) -
         return source.to_owned();
     };
     let (name, url, from) = (&link["name"], &link["url"], &link["from"]);
-    let prefix = from.find(|first: char| first.is_ascii_digit()).map_or("", |at| &from[..at]);
+    // A prefix can have digits of its own, as in `sdk2-v1.2.2`.
+    let prefix = Regex::new(r"\d+\.\d+\.\d+")
+        .ok()
+        .and_then(|number| number.find(from))
+        .map_or("", |number| &from[..number.start()]);
     let to = format!("{prefix}{version}");
     let own = if own && definitions.get(version).is_none() {
         format!("{newline}[{version}]: {url}{from}...{to}")
