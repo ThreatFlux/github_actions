@@ -141,7 +141,9 @@ fn tracking(repo_root: &Path, lockfile: &Path) -> Tracking {
 
 /// Refresh the lockfiles in a copy below `parent`, or else in the temporary directory.
 /// Next to the checkout, Cargo finds the same path dependencies and settings outside of
-/// it. That directory can be read-only or part of a workspace.
+/// it. That directory can be read-only or part of a workspace, and only then does the
+/// temporary directory get a try: a version that is missing here can exist in another
+/// source, which the checkout does not use.
 fn refresh_in_copy(
     parent: Option<&Path>,
     repo_root: &Path,
@@ -152,39 +154,78 @@ fn refresh_in_copy(
         return Ok(Vec::new());
     }
     ensure!(cargo_runs(repo_root), "`cargo` could not be run");
-    refresh_in_copy_below(parent, repo_root, manifest_updates, manifests).or_else(|first| {
-        refresh_in_copy_below(None, repo_root, manifest_updates, manifests).map_err(|last| {
-            let (first, last) = (format!("{first:#}"), format!("{last:#}"));
+    let first = match create_copy(parent, repo_root, manifest_updates) {
+        Ok(copy) => match refresh_copy(copy.path(), repo_root, manifests) {
+            Err(error) if is_below_a_manifest(repo_root) => error,
+            result => return result,
+        },
+        Err(error) => error,
+    };
+    let first = format!("{first:#}");
+    if let Some(settings) = settings_above(repo_root) {
+        bail!(
+            "{first}\nA copy in the system's temporary directory would not use '{}'",
+            settings.display()
+        );
+    }
+    create_copy(None, repo_root, manifest_updates)
+        .and_then(|copy| refresh_copy(copy.path(), repo_root, manifests))
+        .map_err(|last| {
+            let last = format!("{last:#}");
             if first == last {
                 return anyhow!(last);
             }
             anyhow!("{last}\nBefore that, a copy next to the checkout failed: {first}")
         })
-    })
 }
 
-fn refresh_in_copy_below(
+/// Whether the checkout is in the directory of another manifest. That can be a workspace
+/// which leaves the checkout out by its name, and so would claim a copy next to it.
+fn is_below_a_manifest(repo_root: &Path) -> bool {
+    repo_root.ancestors().skip(1).any(|directory| directory.join("Cargo.toml").is_file())
+}
+
+/// A file above the checkout that changes what Cargo does in it. Cargo's home directory
+/// does not count, because Cargo reads its configuration everywhere.
+fn settings_above(repo_root: &Path) -> Option<PathBuf> {
+    let home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")))
+        .and_then(|home| home.canonicalize().ok());
+    repo_root
+        .ancestors()
+        .skip(1)
+        .flat_map(|directory| {
+            [".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"]
+                .map(|name| directory.join(name))
+        })
+        .find(|file| file.is_file() && file.parent() != home.as_deref())
+}
+
+/// Copy the checkout with the updated manifests to a new directory.
+fn create_copy(
     parent: Option<&Path>,
     repo_root: &Path,
     manifest_updates: &[FileUpdate],
-    manifests: &[PathBuf],
-) -> Result<Vec<FileUpdate>> {
+) -> Result<tempfile::TempDir> {
     let copy = temporary_resolver_directory(parent)?;
     copy_resolver_inputs(repo_root, copy.path())?;
-    let in_copy = |file: &Path| -> Result<PathBuf> {
-        Ok(copy.path().join(relative_repository_path(repo_root, file)?))
-    };
     for update in manifest_updates {
-        fs::write(in_copy(&update.file)?, &update.updated_content)
+        let file = copy.path().join(relative_repository_path(repo_root, &update.file)?);
+        fs::write(file, &update.updated_content)
             .context("failed to write an updated Cargo manifest")?;
     }
+    Ok(copy)
+}
 
+/// Refresh the lockfiles in the copy, and return those that differ from the checkout.
+fn refresh_copy(copy: &Path, repo_root: &Path, manifests: &[PathBuf]) -> Result<Vec<FileUpdate>> {
     let mut updates = Vec::new();
     for manifest in manifests {
-        let copied = in_copy(manifest)?;
+        let copied = copy.join(relative_repository_path(repo_root, manifest)?);
         run_cargo_update(&copied).map_err(|error| {
             // The copy is gone when the message is read.
-            let [copy, root] = [copy.path(), repo_root].map(|path| path.display().to_string());
+            let [copy, root] = [copy, repo_root].map(|path| path.display().to_string());
             let manifest = manifest.strip_prefix(repo_root).unwrap_or(manifest).display();
             let error = format!("{error:#}").replace(as_printed(&copy), as_printed(&root));
             anyhow!("cargo update failed for '{manifest}': {error}")
@@ -331,6 +372,23 @@ mod tests {
         assert!(error.contains("`leaf`"), "{error}");
         assert!(error.contains("failed to create a temporary directory in"), "{error}");
         assert!(!error.contains(".github-actions-maintainer-"), "{error}");
+    }
+
+    #[test]
+    fn a_read_only_parent_does_not_hide_its_settings() {
+        let parent = tempfile::tempdir().expect("tempdir");
+        let root = parent.path().canonicalize().expect("canonical path").join("app");
+        fs::create_dir_all(root.with_file_name(".cargo")).expect("directory");
+        fs::create_dir_all(&root).expect("directory");
+        fs::write(root.with_file_name(".cargo").join("config.toml"), "").expect("configuration");
+        let manifest = root.join("Cargo.toml");
+
+        let missing = root.join("missing");
+        let error = super::refresh_in_copy(Some(&missing), &root, &[], &[manifest])
+            .expect_err("no directory")
+            .to_string();
+        assert!(error.starts_with("failed to create a temporary directory in"), "{error}");
+        assert!(error.contains("would not use") && error.contains("config.toml"), "{error}");
     }
 
     #[test]

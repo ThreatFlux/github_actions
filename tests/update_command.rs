@@ -153,11 +153,16 @@ fn pull_request(server: &mut ServerGuard, body: Matcher) -> Mock {
 
 /// Run `update` in `dir`. `path` replaces the `PATH`.
 fn update(dir: &Path, server: &ServerGuard, path: Option<&Path>, args: &[&str]) -> Output {
+    update_command(dir, server, path, args).output().expect("run the command")
+}
+
+fn update_command(dir: &Path, server: &ServerGuard, path: Option<&Path>, args: &[&str]) -> Command {
     let path = path.map_or_else(
         || std::env::var_os("PATH").expect("PATH"),
         |path| OsString::from(path.as_os_str()),
     );
-    Command::new(env!("CARGO_BIN_EXE_github-actions-maintainer"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_github-actions-maintainer"));
+    command
         .arg("update")
         .args(args)
         .current_dir(dir)
@@ -165,9 +170,8 @@ fn update(dir: &Path, server: &ServerGuard, path: Option<&Path>, args: &[&str]) 
         .env("NO_PROXY", "127.0.0.1")
         .env("CARGO_TERM_COLOR", "always")
         .env("GITHUB_API_BASE_URL", server.url())
-        .env("CRATES_IO_API_BASE_URL", server.url())
-        .output()
-        .expect("run the command")
+        .env("CRATES_IO_API_BASE_URL", server.url());
+    command
 }
 
 const PROPOSE: [&str; 8] = [
@@ -433,4 +437,70 @@ fn a_path_dependency_can_be_outside_the_checkout() {
         name.to_string_lossy().starts_with(".github-actions-maintainer-")
     });
     assert_eq!(copies.count(), 0, "the copy is removed");
+}
+
+/// A project in `app/` that takes its dependency from the configuration in the directory
+/// above, where the new version is missing. Cargo's home names a source that has it.
+fn checkout_below_settings() -> TempDir {
+    let dir = checkout();
+    for (from, to) in [("Cargo.toml", "app/Cargo.toml"), ("Cargo.lock", "app/Cargo.lock")] {
+        fs::create_dir_all(dir.path().join("app/src")).expect("directory");
+        fs::rename(dir.path().join(from), dir.path().join(to)).expect(to);
+    }
+    fs::write(dir.path().join("app/src/lib.rs"), "").expect("library");
+    fs::create_dir_all(dir.path().join("home")).expect("directory");
+    fs::rename(dir.path().join("vendor"), dir.path().join("home/vendor")).expect("source");
+    fs::create_dir_all(dir.path().join("vendor")).expect("empty source");
+    let source = dir.path().join("home/vendor");
+    let settings = format!(
+        "[source.crates-io]\nreplace-with = \"other\"\n[source.other]\ndirectory = '{}'\n",
+        source.display()
+    );
+    fs::write(dir.path().join("home/config.toml"), settings).expect("configuration");
+    dir
+}
+
+/// Apply cargo updates in `app/`. Returns whether it succeeded, and what it printed.
+fn update_app(dir: &TempDir, server: &ServerGuard) -> (bool, String) {
+    let output = update_command(&dir.path().join("app"), server, None, &["--cargo"])
+        .env("CARGO_HOME", dir.path().join("home"))
+        .output()
+        .expect("run the command");
+    (output.status.success(), text(&output))
+}
+
+#[test]
+fn a_missing_version_is_not_taken_from_another_source() {
+    let dir = checkout_below_settings();
+    let (server, _mocks) = server();
+    let (succeeded, printed) = update_app(&dir, &server);
+    assert!(!succeeded, "{printed}");
+    assert!(printed.contains("no matching package named `leaf` found"), "{printed}");
+    assert!(!printed.contains("temporary directory"), "{printed}");
+    assert_eq!(read(&dir, "app/Cargo.toml"), MANIFEST);
+    assert_eq!(read(&dir, "app/Cargo.lock"), LOCKFILE);
+
+    // Without the configuration above, the other source is the one that the checkout uses
+    fs::remove_file(dir.path().join(".cargo/config.toml")).expect("remove configuration");
+    let (succeeded, printed) = update_app(&dir, &server);
+    assert!(succeeded, "{printed}");
+    assert!(read(&dir, "app/Cargo.lock").contains(NEW_CHECKSUM));
+}
+
+#[test]
+fn a_checkout_can_be_excluded_from_a_workspace_above() {
+    let dir = checkout_below_settings();
+    let workspace = "[workspace]\nmembers = []\nexclude = [\"app\"]\nresolver = \"3\"\n";
+    fs::write(dir.path().join("Cargo.toml"), workspace).expect("workspace");
+    let (server, _mocks) = server();
+    // The temporary directory would not have the configuration
+    let (succeeded, printed) = update_app(&dir, &server);
+    assert!(!succeeded, "{printed}");
+    assert!(printed.contains("temporary directory would not use"), "{printed}");
+    assert_eq!(read(&dir, "app/Cargo.toml"), MANIFEST);
+
+    fs::remove_file(dir.path().join(".cargo/config.toml")).expect("remove configuration");
+    let (succeeded, printed) = update_app(&dir, &server);
+    assert!(succeeded, "{printed}");
+    assert!(read(&dir, "app/Cargo.lock").contains(NEW_CHECKSUM));
 }
