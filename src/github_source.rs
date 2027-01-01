@@ -31,8 +31,9 @@ impl SourceEntry {
     }
 }
 
-/// The files of one tree. Only the directories on the path of a file are read, each of
-/// them once, so the size of the repository does not matter.
+/// The files of one tree. To look up a single path, only the directories on that path are
+/// read, each of them once, so the size of the repository does not matter for that.
+/// [`Self::all`] needs the complete list of the tree.
 pub struct TreeFiles<'a> {
     github: &'a GitHubClient,
     repository: String,
@@ -82,7 +83,8 @@ impl<'a> TreeFiles<'a> {
         self.entry(path).map(|entry| entry.is_some())
     }
 
-    /// Every file and link, by its path from the root.
+    /// Every file and link, by its path from the root. Stop if GitHub cannot list the whole tree
+    /// at once: its limits are 100,000 entries, with the directories, and 7 MB.
     pub(crate) fn all(&self) -> Result<Vec<SourceEntry>> {
         let response = self.github.get_with_retry(
             &format!("/repos/{}/git/trees/{}?recursive=1", self.repository, self.root),

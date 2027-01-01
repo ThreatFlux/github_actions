@@ -26,6 +26,8 @@ pub struct BaseFiles {
     pub absent: BTreeSet<PathBuf>,
     /// The lockfiles that the update covers, relative to the repository. It must not have
     /// others, because they can depend on an updated manifest. Nothing if that does not matter.
+    /// Otherwise GitHub has to list the whole base branch, also if this is empty, and it does
+    /// that for up to 100,000 files and directories, and 7 MB.
     pub lockfiles: Option<BTreeSet<PathBuf>>,
     /// The packages in the checkout that Cargo read for a refreshed lockfile.
     pub packages: PackageSources,
