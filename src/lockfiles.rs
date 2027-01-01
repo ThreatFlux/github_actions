@@ -19,9 +19,10 @@ use crate::{cargo::should_scan_entry, model::FileUpdate, remote::relative_reposi
 pub struct LockfilePlan {
     /// The new contents of the lockfiles that change.
     pub updates: Vec<FileUpdate>,
-    /// The changed manifests and the lockfiles in `updates`, as they are in the
-    /// checkout. The base branch must have the same contents, because the pull
-    /// request replaces whole files.
+    /// The changed manifests and every refreshed lockfile, as they are in the
+    /// checkout. The base branch must have the same contents: the pull request
+    /// replaces whole files, and a lockfile that the refresh leaves as it is can
+    /// still be older on the base branch.
     pub sources: BTreeMap<PathBuf, String>,
     /// Lockfiles that Git does not track.
     pub untracked: Vec<PathBuf>,
@@ -61,7 +62,14 @@ pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Resu
         }
     }
     match refresh_in_copy(repo_root.parent(), &repo_root, manifest_updates, &manifests) {
-        Ok(updates) => plan.updates = updates,
+        Ok(updates) => {
+            plan.updates = updates;
+            for manifest in &manifests {
+                let lockfile = manifest.with_file_name("Cargo.lock");
+                let content = read(&lockfile)?;
+                plan.sources.insert(lockfile, content);
+            }
+        }
         Err(error) => {
             reasons.push(format!("{error:#}"));
             for manifest in &manifests {
@@ -69,7 +77,7 @@ pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Resu
             }
         }
     }
-    for update in plan.updates.iter().chain(manifest_updates) {
+    for update in manifest_updates {
         plan.sources.insert(update.file.clone(), read(&update.file)?);
     }
     plan.reason = reasons.join("; ");
