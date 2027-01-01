@@ -1,4 +1,5 @@
-//! A package source in the checkout can have manifests that change with the others.
+//! A package source in the checkout can have manifests that change with the others, and it has
+//! to be the same on the base branch.
 
 use std::{
     fs,
@@ -7,7 +8,11 @@ use std::{
 
 use tempfile::TempDir;
 
-use super::{MANIFEST, checkout, read, server, text, track, update_command};
+use super::{
+    ABSENT, LOCKFILE, MANIFEST, NEW_CHECKSUM, PACKAGED, checkout, packaged_checksum,
+    packages::{Proposal, package, propose_with_home},
+    read, server, text, track, update_command,
+};
 
 /// A checkout whose package source has a package `mid` that needs exactly `leaf` 1.0.0, in its
 /// own manifest or as the workspace says.
@@ -37,8 +42,6 @@ fn checkout_with_packaged_dependency(is_inherited: bool) -> TempDir {
     dir
 }
 
-const VERSIONS: &str = r#"{"crate":{"id":"mid","name":"mid","max_version":"1.0.0","max_stable_version":"1.0.0","newest_version":"1.0.0"}}"#;
-
 fn offline_cargo(dir: &TempDir, home: &str, args: &[&str]) -> Output {
     let mut cargo = Command::new("cargo");
     cargo.args(args).arg("--offline").current_dir(dir.path());
@@ -65,8 +68,7 @@ fn an_updated_package_source_must_be_in_the_copy() {
         let files = ["Cargo.toml", "Cargo.lock", "vendor/mid/Cargo.toml"];
         let before = files.map(|file| read(&dir, file));
 
-        let (mut server, _mocks) = server();
-        let _mid = server.mock("GET", "/crates/mid").with_body(VERSIONS).create();
+        let (server, _mocks) = server();
         let run = |args: &[&str]| {
             let mut command = update_command(dir.path(), &server, None, args);
             let output = command.env("CARGO_HOME", dir.path().join(home)).output().expect("run");
@@ -86,5 +88,133 @@ fn an_updated_package_source_must_be_in_the_copy() {
         assert_eq!(before != after, is_found, "{case}");
         let metadata = offline_cargo(&dir, home, &["metadata", "--locked", "--format-version=1"]);
         assert!(metadata.status.success(), "{case}: {}", text(&metadata));
+    }
+}
+
+/// The files that decide on a lockfile in `vendor/`, with their contents.
+pub fn packaged_files(dir: &TempDir) -> Vec<(String, String)> {
+    let packages = fs::read_dir(dir.path().join("vendor")).expect("source");
+    let names = packages.map(|package| package.expect("package").file_name());
+    let names = names.map(|name| name.into_string().expect("name")).collect::<Vec<_>>();
+    let files = names.iter().flat_map(|name| {
+        ["Cargo.toml", ".cargo-checksum.json"].map(|file| format!("vendor/{name}/{file}"))
+    });
+    files.map(|file| (file.clone(), read(dir, &file))).collect()
+}
+
+/// The package source has a version of `leaf` that needs `mid`, which the lockfile then has.
+fn checkout_with_new_dependency(dependency: &str) -> TempDir {
+    let dir = checkout();
+    package(&dir, "vendor/leaf", &format!("{PACKAGED}[dependencies]\nmid{dependency}\n"));
+    package(&dir, "vendor/mid", "[package]\nname = \"mid\"\nversion = \"1.0.0\"\n");
+    let checksum = packaged_checksum(&"2".repeat(64));
+    fs::write(dir.path().join("vendor/mid/.cargo-checksum.json"), checksum).expect("checksum");
+    let workspace = "[workspace.dependencies]\nmid = \"1.0.0\"\n";
+    fs::write(dir.path().join("Cargo.toml"), format!("{MANIFEST}{workspace}")).expect("manifest");
+    dir
+}
+
+/// Open a pull request from a checkout with another home directory of Cargo, where the base
+/// branch is the same except for one file.
+fn propose_with_change(dir: &TempDir, home: &str, change: (&str, &str)) -> Proposal {
+    if home != ".cargo" {
+        fs::rename(dir.path().join(".cargo"), dir.path().join(home)).expect("settings");
+    }
+    track(dir.path(), "");
+    let settings = format!("{home}/config.toml");
+    let mut files = packaged_files(dir);
+    files.push((String::from(".cargo/config.toml"), ABSENT.to_owned()));
+    for (path, content) in [
+        ("Cargo.toml", read(dir, "Cargo.toml")),
+        ("Cargo.lock", LOCKFILE.to_owned()),
+        (&settings, read(dir, &settings)),
+        (change.0, change.1.to_owned()),
+    ] {
+        files.retain(|(known, _)| known != path);
+        files.push((path.to_owned(), content));
+    }
+    let files = files.iter().map(|(path, content)| (path.as_str(), content.as_str()));
+    let files = files.collect::<Vec<_>>();
+    propose_with_home(dir, &files, Some(&dir.path().join(home)))
+}
+
+#[test]
+fn a_pull_request_needs_the_same_package_source() {
+    let (other, missing) = ("is not the same on the base branch", "and not in the checkout");
+    let inherited = ".workspace = true";
+    let other_checksum = packaged_checksum(&"3".repeat(64));
+    let other_version = PACKAGED.replace("1.1.0", "1.1.1");
+    for (dependency, home, file, on_base, message) in [
+        (" = \"1.0.0\"", ".cargo", "vendor/leaf/src/lib.rs", "// other", None),
+        (" = \"1.0.0\"", "home", "vendor/.hidden/Cargo.toml", "", None),
+        (" = \"1.0.0\"", ".cargo", "vendor/Cargo.toml", "[workspace]\n", None),
+        (" = \"1.0.0\"", ".cargo", "vendor/leaf/Cargo.toml", PACKAGED, Some(other)),
+        (" = \"1.0.0\"", "home", "vendor/leaf/Cargo.toml", PACKAGED, Some(other)),
+        (" = \"1.0.0\"", ".cargo", "vendor/mid/Cargo.toml", ABSENT, Some(other)),
+        (
+            " = \"1.0.0\"",
+            ".cargo",
+            "vendor/leaf/.cargo-checksum.json",
+            &other_checksum,
+            Some(other),
+        ),
+        (" = \"1.0.0\"", ".cargo", "vendor/new/Cargo.toml", &other_version, Some(missing)),
+        (" = \"1.0.0\"", ".cargo", "vendor/new", "-> ../new", Some(missing)),
+        (inherited, ".cargo", "vendor/leaf/src/lib.rs", "// other", None),
+        (inherited, ".cargo", "vendor/Cargo.toml", "[workspace]\n", Some("is on the base branch")),
+    ] {
+        let case = format!("{home}, {file}, {dependency}");
+        let dir = checkout_with_new_dependency(dependency);
+        let Proposal { printed, succeeded, has_branch, has_lockfile } =
+            propose_with_change(&dir, home, (file, on_base));
+        assert_eq!(
+            [succeeded, has_branch, has_lockfile],
+            [message.is_none(); 3],
+            "{case}: {printed}"
+        );
+        assert!(message.is_none_or(|message| printed.contains(message)), "{case}: {printed}");
+    }
+}
+
+/// The base branch cannot have a source that Git ignores.
+#[test]
+fn a_pull_request_leaves_the_lockfile_for_an_ignored_package_source() {
+    let dir = checkout();
+    track(dir.path(), "vendor\n");
+    let files = [("Cargo.toml", MANIFEST), ("Cargo.lock", LOCKFILE)];
+    let Proposal { printed, succeeded, has_lockfile, .. } = propose_with_home(&dir, &files, None);
+    assert!(succeeded && !has_lockfile, "{printed}");
+    assert!(printed.contains("', which Git does not track"), "{printed}");
+}
+
+#[test]
+fn a_pull_request_needs_the_same_local_registry() {
+    for (version, is_same) in [("1.1.0", true), ("1.1.1", false)] {
+        let dir = checkout();
+        let entry = |version: &str| {
+            format!(
+                "{{\"name\":\"leaf\",\"vers\":\"{version}\",\"deps\":[],\"cksum\":\"{NEW_CHECKSUM}\",\"features\":{{}},\"yanked\":false}}\n"
+            )
+        };
+        let index = dir.path().join("registry/index/le/af");
+        fs::create_dir_all(&index).expect("directory");
+        fs::write(index.join("leaf"), entry("1.1.0")).expect("index");
+        fs::write(dir.path().join("registry/leaf-1.1.0.crate"), "").expect("package");
+        let settings = read(&dir, ".cargo/config.toml")
+            .replace("directory = \"vendor\"", "local-registry = \"registry\"");
+        fs::write(dir.path().join(".cargo/config.toml"), &settings).expect("configuration");
+        track(dir.path(), "");
+        let on_base = entry(version);
+        let files = [
+            ("Cargo.toml", MANIFEST),
+            ("Cargo.lock", LOCKFILE),
+            (".cargo/config.toml", &*settings),
+            ("registry/index/le/af/leaf", &*on_base),
+            ("registry/leaf-1.1.0.crate", ""),
+        ];
+        let Proposal { printed, succeeded, has_lockfile, .. } =
+            propose_with_home(&dir, &files, None);
+        assert_eq!([succeeded, has_lockfile], [is_same; 2], "{printed}");
+        assert_eq!(printed.contains("'registry/index/le/af/leaf' in a package"), !is_same);
     }
 }

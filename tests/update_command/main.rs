@@ -12,8 +12,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
+    io::Write,
     path::Path,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 use mockito::{Matcher, Mock, Server, ServerGuard};
@@ -47,21 +48,37 @@ const SETTINGS: &str =
     "[source.crates-io]\nreplace-with = \"local\"\n[source.local]\ndirectory = \"vendor\"\n";
 const WORKFLOW: &str = "steps:\n  - uses: actions/checkout@v4\n";
 
+const PACKAGED: &str = "[package]\nname = \"leaf\"\nversion = \"1.1.0\"\nedition = \"2024\"\n";
+
+fn packaged_checksum(package: &str) -> String {
+    format!(r#"{{"files":{{}},"package":"{package}"}}"#)
+}
+
+/// The hash that Git gives to a file with this content.
+fn hash_of(content: &str) -> String {
+    let mut git = Command::new("git")
+        .args(["hash-object", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("git");
+    git.stdin.take().expect("input").write_all(content.as_bytes()).expect("input");
+    let output = git.wait_with_output().expect("git");
+    String::from_utf8(output.stdout).expect("hash").trim().to_owned()
+}
+
 /// A checkout whose dependency `leaf` can go from 1.0.0 to 1.1.0. Cargo finds
 /// 1.1.0 in the vendored source, so it needs no network.
 fn checkout() -> TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
-    let checksum = format!(r#"{{"files":{{}},"package":"{NEW_CHECKSUM}"}}"#);
+    let checksum = packaged_checksum(NEW_CHECKSUM);
     for (file, content) in [
         ("Cargo.toml", MANIFEST),
         ("Cargo.lock", LOCKFILE),
         ("src/lib.rs", "//! Demo.\n"),
         (".github/workflows/ci.yml", WORKFLOW),
         (".cargo/config.toml", SETTINGS),
-        (
-            "vendor/leaf/Cargo.toml",
-            "[package]\nname = \"leaf\"\nversion = \"1.1.0\"\nedition = \"2024\"\n",
-        ),
+        ("vendor/leaf/Cargo.toml", PACKAGED),
         ("vendor/leaf/src/lib.rs", "//! Leaf.\n"),
         ("vendor/leaf/.cargo-checksum.json", checksum.as_str()),
     ] {
@@ -112,6 +129,7 @@ fn server() -> (ServerGuard, Vec<Mock>) {
         ("POST", "/repos/acme/demo/git/commits", r#"{"sha":"commit"}"#),
         ("PATCH", "/repos/acme/demo/git/refs/heads/updates", r#"{"object":{"sha":"commit"}}"#),
         ("POST", "/repos/acme/demo/issues/7/labels", "{}"),
+        ("GET", "/crates/mid", r#"{"crate":{"id":"mid","name":"mid","max_version":"1.0.0","max_stable_version":"1.0.0","newest_version":"1.0.0"}}"#),
     ]
     .map(|(method, path, body)| server.mock(method, path).with_body(body).create());
     (server, mocks.into())
@@ -129,18 +147,24 @@ fn blob(server: &mut ServerGuard, content: &str, uploads: usize) -> Mock {
 /// Instead of the content of a file that the base branch does not have.
 const ABSENT: &str = "(absent)";
 
-/// The files on the base branch of the repository, at most one directory deep.
-/// A link has `-> ` before the path. Unless `files` has others, the settings of [`checkout`] are there too.
+/// The files on the base branch of the repository.
+/// A link has `-> ` before the path. Unless `files` has others, the settings and the package
+/// source of [`checkout`] are there too.
 fn base(server: &mut ServerGuard, files: &[(&str, &str)]) -> Vec<Mock> {
     let mut trees = BTreeMap::from([(String::from("basetree"), BTreeSet::new())]);
     let (mut mocks, mut all) = (Vec::new(), BTreeSet::new());
-    let settings = (".cargo/config.toml", SETTINGS);
-    let has_others = files.iter().any(|(path, _)| *path == settings.0);
-    let files = files.iter().chain((!has_others).then_some(&settings));
+    let checksum = packaged_checksum(NEW_CHECKSUM);
+    let defaults = [
+        (".cargo/config.toml", SETTINGS),
+        ("vendor/leaf/Cargo.toml", PACKAGED),
+        ("vendor/leaf/.cargo-checksum.json", checksum.as_str()),
+    ];
+    let has = |default: &&(&str, &str)| files.iter().any(|(path, _)| *path == default.0);
+    let files = files.iter().chain(defaults.iter().filter(|default| !has(default)));
     for (path, content) in files.filter(|(_, content)| *content != ABSENT) {
-        let sha = format!("on-base-{}", path.replace('/', "-"));
         let (mode, content) =
             content.strip_prefix("-> ").map_or(("100644", *content), |target| ("120000", target));
+        let sha = hash_of(content);
         all.insert((*path, mode, "blob", sha.clone()));
         mocks.push(
             server
@@ -149,10 +173,11 @@ fn base(server: &mut ServerGuard, files: &[(&str, &str)]) -> Vec<Mock> {
                 .create(),
         );
         let (mut tree, mut file) = (String::from("basetree"), *path);
-        if let Some((directory, name)) = path.split_once('/') {
-            let entry = (directory, "040000", "tree", format!("tree-{directory}"));
+        while let Some((directory, name)) = file.split_once('/') {
+            let below = format!("{tree}-{directory}");
+            let entry = (directory, "040000", "tree", below.clone());
             trees.entry(tree).or_default().insert(entry);
-            (tree, file) = (format!("tree-{directory}"), name);
+            (tree, file) = (below, name);
         }
         trees.entry(tree).or_default().insert((file, mode, "blob", sha));
     }

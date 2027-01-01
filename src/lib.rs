@@ -20,6 +20,7 @@ pub mod crates_io;
 pub mod github;
 pub mod lockfiles;
 pub mod model;
+mod package_sources;
 pub mod pinning;
 pub mod policy;
 pub mod release;

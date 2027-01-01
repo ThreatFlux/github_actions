@@ -378,7 +378,6 @@ fn a_package_source_can_be_in_the_target_directory() {
 fn a_local_registry_in_the_checkout_is_found() {
     for is_included in [false, true] {
         let dir = checkout();
-        track(dir.path(), "");
         let index = dir.path().join("registry/index/le/af");
         fs::create_dir_all(&index).expect("directory");
         fs::write(dir.path().join("registry/leaf-1.1.0.crate"), "").expect("package");
@@ -393,6 +392,7 @@ fn a_local_registry_in_the_checkout_is_found() {
             settings = String::from("include = [\"source.toml\"]\n");
         }
         fs::write(dir.path().join(".cargo/config.toml"), settings).expect("configuration");
+        track(dir.path(), "");
         let (server, _mocks) = server();
         for args in [&["--cargo", "--create-pr", "--dry-run"][..], &["--cargo"]] {
             assert_eq!(read(&dir, "Cargo.lock"), LOCKFILE);

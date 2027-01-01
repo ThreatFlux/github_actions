@@ -17,12 +17,18 @@ struct SourceTree {
 }
 
 #[derive(Deserialize)]
-struct SourceEntry {
-    path: String,
+pub struct SourceEntry {
+    pub(crate) path: String,
     mode: String,
     #[serde(rename = "type")]
     kind: String,
-    sha: String,
+    pub(crate) sha: String,
+}
+
+impl SourceEntry {
+    pub(crate) fn is_link(&self) -> bool {
+        self.mode == "120000"
+    }
 }
 
 /// The files of one tree. Only the directories on the path of a file are read, each of
@@ -59,7 +65,7 @@ impl<'a> TreeFiles<'a> {
     /// The blob of a symbolic link, if there is one.
     pub(crate) fn link_sha(&mut self, path: &str) -> Result<Option<String>> {
         let entry = self.entry(path)?;
-        Ok(entry.filter(|entry| entry.mode == "120000").map(|link| link.sha.clone()))
+        Ok(entry.filter(|entry| entry.is_link()).map(|link| link.sha.clone()))
     }
 
     /// The first symbolic link above a path. The tree does not say what is behind it.
@@ -76,27 +82,18 @@ impl<'a> TreeFiles<'a> {
         self.entry(path).map(|entry| entry.is_some())
     }
 
-    /// Every lockfile with a manifest next to it, except in the directories that an update skips.
-    pub(crate) fn lockfiles(&self) -> Result<Vec<String>> {
+    /// Every file and link, by its path from the root.
+    pub(crate) fn all(&self) -> Result<Vec<SourceEntry>> {
         let response = self.github.get_with_retry(
             &format!("/repos/{}/git/trees/{}?recursive=1", self.repository, self.root),
-            || String::from("list the lockfiles on the base branch"),
+            || String::from("list the files on the base branch"),
         )?;
         let tree = response.json::<SourceTree>().context("decode the files on the base branch")?;
         ensure!(
             !tree.truncated,
             "the base branch has too many files for GitHub to list, so it can have a lockfile that this update does not know"
         );
-        let files = tree.tree.into_iter().filter(|entry| entry.kind == "blob");
-        let files = files.map(|entry| entry.path).collect::<BTreeSet<_>>();
-        let has_manifest = |path: &&String| {
-            let directory = path.strip_suffix("Cargo.lock");
-            directory
-                .filter(|directory| directory.is_empty() || directory.ends_with('/'))
-                .filter(|directory| !directory.split('/').any(is_skipped_directory))
-                .is_some_and(|directory| files.contains(&format!("{directory}Cargo.toml")))
-        };
-        Ok(files.iter().filter(has_manifest).cloned().collect())
+        Ok(tree.tree.into_iter().filter(|entry| entry.kind == "blob").collect())
     }
 
     fn entry(&mut self, path: &str) -> Result<Option<&SourceEntry>> {
@@ -128,6 +125,19 @@ impl<'a> TreeFiles<'a> {
         );
         Ok(entry)
     }
+}
+
+/// Every lockfile with a manifest next to it, except in the directories that an update skips.
+pub fn lockfiles(files: &[SourceEntry]) -> Vec<&str> {
+    let files = files.iter().map(|entry| entry.path.as_str()).collect::<BTreeSet<_>>();
+    let has_manifest = |path: &&str| {
+        let directory = path.strip_suffix("Cargo.lock");
+        directory
+            .filter(|directory| directory.is_empty() || directory.ends_with('/'))
+            .filter(|directory| !directory.split('/').any(is_skipped_directory))
+            .is_some_and(|directory| files.contains(format!("{directory}Cargo.toml").as_str()))
+    };
+    files.iter().copied().filter(has_manifest).collect()
 }
 
 impl GitHubClient {

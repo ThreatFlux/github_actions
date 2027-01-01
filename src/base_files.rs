@@ -8,8 +8,12 @@ use std::{
 use anyhow::{Result, bail, ensure};
 
 use crate::{
-    github::{GitHubClient, source::TreeFiles},
+    github::{
+        GitHubClient,
+        source::{SourceEntry, TreeFiles, lockfiles},
+    },
     model::FileUpdate,
+    package_sources::PackageSources,
     remote::{PullRequestOptions, relative_repository_path},
 };
 
@@ -23,6 +27,8 @@ pub struct BaseFiles {
     /// The lockfiles that the update covers, relative to the repository. It must not have
     /// others, because they can depend on an updated manifest. Nothing if that does not matter.
     pub lockfiles: Option<BTreeSet<PathBuf>>,
+    /// The packages in the checkout that Cargo read for a refreshed lockfile.
+    pub packages: PackageSources,
 }
 
 impl BaseFiles {
@@ -69,15 +75,20 @@ impl BaseFiles {
                 "'{path}' is on the base branch, and Git does not track it in the checkout; bring the checkout up to date with it and run again"
             );
         }
-        self.lockfiles.as_ref().map_or(Ok(()), |known| ensure_known(known, &files))
+        if let Some(known) = &self.lockfiles {
+            let files = files.all()?;
+            ensure_known(known, &files)?;
+            self.packages.ensure_same(&files)?;
+        }
+        Ok(())
     }
 }
 
 /// Stop if the base branch has a lockfile that is not one of these.
-fn ensure_known(lockfiles: &BTreeSet<PathBuf>, files: &TreeFiles<'_>) -> Result<()> {
-    for path in files.lockfiles()? {
+fn ensure_known(known: &BTreeSet<PathBuf>, files: &[SourceEntry]) -> Result<()> {
+    for path in lockfiles(files) {
         ensure!(
-            lockfiles.contains(Path::new(&path)),
+            known.contains(Path::new(path)),
             "'{path}' is on the base branch, and Git does not track it with its manifest in the checkout; bring the checkout up to date with it and run again"
         );
     }

@@ -16,6 +16,7 @@ use crate::{
     cargo_configuration::{Paths, check_configurations},
     checkout_copy::create_copy,
     model::FileUpdate,
+    package_sources::PackageSources,
     remote::relative_repository_path,
     resolver::{CargoProblem, Workspace, cargo_home, check_cargo, local_packages},
     tracked_files::{Tracking, deleted_files, ensure_tracked, resolved, tracking},
@@ -72,6 +73,8 @@ struct Refresh {
     /// Every place in the checkout where Cargo looks for its configuration, and those above a
     /// manifest where it finds no workspace.
     settings: BTreeSet<PathBuf>,
+    /// The package sources, as the checkout names them.
+    packages: BTreeSet<PathBuf>,
     /// Packages of the repository that are only in the lockfiles of the checkout.
     lost: BTreeSet<String>,
 }
@@ -98,13 +101,15 @@ pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Resu
             if let Some(package) = refresh.lost.first() {
                 bail!("the lockfile has the package '{package}' of this repository, which Cargo does not use in the checkout");
             }
-            Ok(refresh)
+            let packages = PackageSources::read(&repo_root, &refresh.packages)?;
+            Ok((refresh, packages))
         });
     match refresh {
-        Ok(refresh) => {
+        Ok((refresh, (packages, links))) => {
+            plan.base.packages = packages;
             plan.updates = refresh.updates;
             let lockfiles = manifests.iter().map(|manifest| manifest.with_file_name("Cargo.lock"));
-            for file in lockfiles.chain(refresh.sources).chain(refresh.settings) {
+            for file in lockfiles.chain(refresh.sources).chain(refresh.settings).chain(links) {
                 plan.compare(&repo_root, file)?;
             }
         }
@@ -329,8 +334,8 @@ fn refresh_copy(
         }
     }
     add_workspaces_above(repo_root, &mut sources, &mut settings.all);
-    let [sources, settings] = [sources, settings.all].map(|files| resolved(repo_root, &files));
-    Ok(Refresh { updates, sources, settings, lost })
+    let [sources, places] = [sources, settings.all].map(|files| resolved(repo_root, &files));
+    Ok(Refresh { updates, sources, settings: places, packages: settings.sources, lost })
 }
 
 /// Add the manifests in the directories above these, and the places without one. Cargo looks for

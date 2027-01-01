@@ -21,8 +21,8 @@ pub type Paths = (PathBuf, PathBuf);
 struct Configured {
     overrides: Vec<Paths>,
     patches: Vec<Paths>,
-    /// The directories of package sources that Cargo reads from the copy.
-    sources: Vec<PathBuf>,
+    /// The directories of package sources.
+    sources: Vec<Paths>,
     files: Settings,
 }
 
@@ -36,6 +36,8 @@ pub struct Settings {
     /// The manifests in the package sources that Cargo reads from the copy, and those of the
     /// workspaces that they can inherit from.
     packaged: BTreeSet<PathBuf>,
+    /// The package sources, as the checkout names them.
+    pub sources: BTreeSet<PathBuf>,
 }
 
 impl Settings {
@@ -118,17 +120,22 @@ pub fn check_configurations(
     }
     files.all.extend(places);
     files.deciding.extend(selected);
-    files.packaged = sources.iter().flat_map(|source| packaged_manifests(source)).collect();
+    for (named, copied) in sources {
+        let (manifests, workspaces) = packaged_manifests(&copied);
+        files.packaged.extend(manifests.into_iter().chain(workspaces));
+        files.all.extend(packaged_manifests(&named).1);
+        files.sources.insert(named);
+    }
     Ok((packages, files))
 }
 
-/// The manifests that Cargo reads in the directory of a package source. One that inherits
-/// from a workspace also needs the manifest of that, which it names or is in a directory above.
-fn packaged_manifests(source: &Path) -> Vec<PathBuf> {
+/// The manifests that Cargo reads in the directory of a package source, and every place of a
+/// workspace for those that inherit from one: the named one, or the directories above.
+fn packaged_manifests(source: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let entries = fs::read_dir(source).into_iter().flatten().filter_map(Result::ok);
     // Cargo leaves out hidden directories
     let packages = entries.filter(|entry| !entry.file_name().as_encoded_bytes().starts_with(b"."));
-    let mut files = Vec::new();
+    let (mut manifests, mut places) = (Vec::new(), Vec::new());
     for package in packages.map(|package| package.path()) {
         let manifest = package.join("Cargo.toml");
         let Ok(text) = fs::read_to_string(&manifest) else { continue };
@@ -137,11 +144,11 @@ fn packaged_manifests(source: &Path) -> Vec<PathBuf> {
             let named = document.get("package").and_then(|package| package.get("workspace"));
             let named = named.and_then(Item::as_str).map(|path| joined(&package, Path::new(path)));
             let workspaces = package.ancestors().skip(1).map(Path::to_path_buf).chain(named);
-            files.extend(workspaces.map(|directory| directory.join("Cargo.toml")));
+            places.extend(workspaces.map(|directory| directory.join("Cargo.toml")));
         }
-        files.push(manifest);
+        manifests.push(manifest);
     }
-    files
+    (manifests, places)
 }
 
 /// The overrides and the patches of configurations, and of the files that they include. Each
@@ -189,8 +196,7 @@ fn configured_packages(copy: &Path, files: Vec<Paths>) -> Result<Configured> {
         let includes = pairs_of(1, named_paths(document.get("include")))?;
         configured.overrides.extend(pairs_of(2, named_paths(document.get("paths")))?);
         configured.patches.extend(pairs_of(2, patch_paths(&document))?);
-        let sources = pairs_of(2, source_paths(&document))?;
-        configured.sources.extend(sources.into_iter().map(|(_, copied)| copied));
+        configured.sources.extend(pairs_of(2, source_paths(&document))?);
         configured.files.all.extend(includes.iter().map(|(named, _)| named.clone()));
         by.push(file);
         if document.contains_key("paths") || document.contains_key("patch") {

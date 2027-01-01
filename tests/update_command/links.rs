@@ -7,7 +7,9 @@ use tempfile::TempDir;
 use super::{
     ABSENT, LOCKFILE, MANIFEST, NEW_CHECKSUM, SETTINGS, checkout,
     packages::{MEMBER, Proposal, package, patch_to, propose, propose_with_home, toml_path},
-    read, server, text, track, update,
+    read, server,
+    sources::packaged_files,
+    text, track, update,
 };
 
 /// Link to settings, where the target is in the checkout and on the base branch.
@@ -237,13 +239,15 @@ fn a_linked_manifest_changes_with_the_one_that_it_leads_to() {
         track(dir.path(), "");
         dir
     };
+    let packaged = packaged_files(&prepare());
     for (on_base, is_same) in [("-> ../actual/Cargo.toml", true), (LINKED, false)] {
-        let files = [
+        let mut files = vec![
             ("Cargo.toml", &*manifest),
             ("Cargo.lock", &lockfile),
             ("actual/Cargo.toml", LINKED),
             ("alias/Cargo.toml", on_base),
         ];
+        files.extend(packaged.iter().map(|(path, content)| (path.as_str(), content.as_str())));
         let Proposal { printed, succeeded, has_lockfile, .. } = propose(&prepare(), &files);
         assert_eq!([succeeded, has_lockfile], [is_same; 2], "{on_base}: {printed}");
     }
@@ -266,11 +270,13 @@ fn a_lockfile_next_to_a_linked_manifest_is_refreshed() {
         fs::remove_file(dir.path().join(file)).expect("remove file");
     }
     track(dir.path(), "");
-    let files = [
+    let packaged = packaged_files(&dir);
+    let mut files = vec![
         ("actual/Cargo.toml", LINKED),
         ("alias/Cargo.toml", "-> ../actual/Cargo.toml"),
         ("alias/Cargo.lock", &*own),
     ];
+    files.extend(packaged.iter().map(|(path, content)| (path.as_str(), content.as_str())));
     let proposal = propose(&dir, &files);
     assert!(!proposal.has_branch, "{}", proposal.printed);
     assert!(
