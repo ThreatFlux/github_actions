@@ -31,7 +31,7 @@ That keeps the original intent visible while making the executed dependency immu
 - `src/tracked_files.rs`: asks `git` which files of the checkout it tracks and which are missing
 - `src/base_files.rs`: compares the files that an update was built from with the base branch, before a branch is created
 - `src/resolver.rs`: runs `cargo` for that copy, and stops if a dependency leads back to a manifest in the checkout
-- `src/cargo_configuration.rs`: finds the patches and overrides that the Cargo configuration names for the checkout and the copy, and stops if they are not the same
+- `src/cargo_configuration.rs`: finds the patches, overrides and package sources that the Cargo configuration names for the checkout and the copy, and stops if they are not the same
 - `src/crates_io.rs`: blocking crates.io API client with retry handling
 - `src/version_pins.rs`, `src/version_pin_config.rs`, `src/version_pins_cli.rs`: declared version pins: configuration, lookup, comparison and rewrites
 - `src/apt.rs`: read-only apt package index lookup

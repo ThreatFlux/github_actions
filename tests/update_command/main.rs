@@ -6,6 +6,7 @@ mod links;
 mod missing;
 mod packages;
 mod settings;
+mod sources;
 
 use std::{
     collections::{BTreeMap, BTreeSet},

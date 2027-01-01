@@ -6,10 +6,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Result, ensure};
-use toml_edit::DocumentMut;
+use anyhow::{Result, bail, ensure};
+use toml_edit::{DocumentMut, Item};
 
-use crate::resolver::{cargo_home, joined, named_paths, patch_paths, source_paths};
+use crate::resolver::{
+    cargo_home, joined, named_paths, patch_paths, path_dependencies, source_paths,
+};
 
 /// A path that a file of the checkout names, and the same one as its copy names it.
 pub type Paths = (PathBuf, PathBuf);
@@ -19,6 +21,8 @@ pub type Paths = (PathBuf, PathBuf);
 struct Configured {
     overrides: Vec<Paths>,
     patches: Vec<Paths>,
+    /// The directories of package sources that Cargo reads from the copy.
+    sources: Vec<PathBuf>,
     files: Settings,
 }
 
@@ -29,6 +33,25 @@ pub struct Settings {
     pub all: BTreeSet<PathBuf>,
     /// Those with patches or overrides, those that include them, and those that hide another.
     pub deciding: BTreeSet<PathBuf>,
+    /// The manifests in the package sources that Cargo reads from the copy, and those of the
+    /// workspaces that they can inherit from.
+    packaged: BTreeSet<PathBuf>,
+}
+
+impl Settings {
+    /// Stop if a package source has one of the `outdated` manifests, which are those in the
+    /// checkout that have an updated copy. An absolute path leads there, and so does a home
+    /// directory in the checkout.
+    pub fn ensure_current(&self, outdated: &BTreeSet<PathBuf>) -> Result<()> {
+        let mut packaged = self.packaged.iter().filter_map(|file| file.canonicalize().ok());
+        if let Some(file) = packaged.find(|file| outdated.contains(file)) {
+            bail!(
+                "a package source in the Cargo configuration leads to '{}' and not to its copy with the new versions; name the source with a relative path in `.cargo` of the checkout",
+                file.display()
+            );
+        }
+        Ok(())
+    }
 }
 
 /// A configuration to read, and those that led to it by an include.
@@ -74,7 +97,7 @@ pub fn check_configurations(
             (file.clone(), copied.unwrap_or(file))
         })
         .collect();
-    let Configured { overrides: mut packages, patches, mut files } =
+    let Configured { overrides: mut packages, patches, mut sources, mut files } =
         configured_packages(copy, configurations)?;
     packages.extend(patches);
     if let Some(home) = cargo_home() {
@@ -84,17 +107,41 @@ pub fn check_configurations(
         packages.extend(configured.overrides);
         files.all.extend(configured.files.all);
         files.deciding.extend(configured.files.deciding);
-        // If the home directory is the `.cargo` above every manifest, the same patches in the
-        // copy come first. Lists of overrides are joined.
+        // If the home directory is the `.cargo` above every manifest, the same patches and
+        // sources in the copy come first. Lists of overrides are joined.
         let above = home.parent().filter(|_| home.ends_with(".cargo"));
         let above = above.and_then(|above| above.canonicalize().ok());
         if !above.is_some_and(|above| manifests.iter().all(|file| file.starts_with(&above))) {
             packages.extend(configured.patches);
+            sources.extend(configured.sources);
         }
     }
     files.all.extend(places);
     files.deciding.extend(selected);
+    files.packaged = sources.iter().flat_map(|source| packaged_manifests(source)).collect();
     Ok((packages, files))
+}
+
+/// The manifests that Cargo reads in the directory of a package source. One that inherits
+/// from a workspace also needs the manifest of that, which it names or is in a directory above.
+fn packaged_manifests(source: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(source).into_iter().flatten().filter_map(Result::ok);
+    // Cargo leaves out hidden directories
+    let packages = entries.filter(|entry| !entry.file_name().as_encoded_bytes().starts_with(b"."));
+    let mut files = Vec::new();
+    for package in packages.map(|package| package.path()) {
+        let manifest = package.join("Cargo.toml");
+        let Ok(text) = fs::read_to_string(&manifest) else { continue };
+        let document = text.parse::<DocumentMut>().unwrap_or_default();
+        if path_dependencies(&document).is_none() {
+            let named = document.get("package").and_then(|package| package.get("workspace"));
+            let named = named.and_then(Item::as_str).map(|path| joined(&package, Path::new(path)));
+            let workspaces = package.ancestors().skip(1).map(Path::to_path_buf).chain(named);
+            files.extend(workspaces.map(|directory| directory.join("Cargo.toml")));
+        }
+        files.push(manifest);
+    }
+    files
 }
 
 /// The overrides and the patches of configurations, and of the files that they include. Each
@@ -142,8 +189,8 @@ fn configured_packages(copy: &Path, files: Vec<Paths>) -> Result<Configured> {
         let includes = pairs_of(1, named_paths(document.get("include")))?;
         configured.overrides.extend(pairs_of(2, named_paths(document.get("paths")))?);
         configured.patches.extend(pairs_of(2, patch_paths(&document))?);
-        // Only the check: a source has no manifest that an update changes
-        pairs_of(2, source_paths(&document))?;
+        let sources = pairs_of(2, source_paths(&document))?;
+        configured.sources.extend(sources.into_iter().map(|(_, copied)| copied));
         configured.files.all.extend(includes.iter().map(|(named, _)| named.clone()));
         by.push(file);
         if document.contains_key("paths") || document.contains_key("patch") {

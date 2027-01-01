@@ -296,6 +296,7 @@ fn refresh_copy(
         .iter()
         .map(|update| update.file.canonicalize())
         .collect::<std::io::Result<BTreeSet<_>>>()?;
+    settings.ensure_current(&outdated)?;
     let (mut updates, mut sources) = (Vec::new(), settings.deciding);
     let mut lost = BTreeSet::new();
     for manifest in manifests {
