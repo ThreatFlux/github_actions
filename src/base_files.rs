@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
     github::{
@@ -53,20 +53,22 @@ impl BaseFiles {
             let mut updates = updates.peekable();
             let sha = files.regular_file_sha(&path, updates.peek().is_some())?;
             let on_base = github.release_source_blob(owner, repo, &path, &sha)?;
-            let on_base = String::from_utf8_lossy(on_base.as_ref());
-            ensure!(
-                with_short_line_ends(&on_base) == with_short_line_ends(source),
+            // No text of a checkout is the same as one with other bytes than UTF-8
+            let on_base = std::str::from_utf8(on_base.as_ref()).ok();
+            let is_same =
+                |on_base: &&str| with_short_line_ends(on_base) == with_short_line_ends(source);
+            let on_base = on_base.filter(is_same).with_context(|| format!(
                 "'{path}' on the base branch differs from the file this update was built from; bring the checkout up to date with it and run again"
-            );
+            ))?;
             if !self.converts_line_ends {
                 ensure!(
-                    on_base == *source,
+                    on_base == source,
                     "'{path}' has other line ends on the base branch than in the checkout, and the update has to be published as it is; check it out without the conversion, for example with `git config core.autocrlf false` or without `eol=crlf` in .gitattributes, and run again"
                 );
                 continue;
             }
             for update in updates {
-                update.updated_content = with_line_ends_of(&on_base, &update.updated_content);
+                update.updated_content = with_line_ends_of(on_base, &update.updated_content);
             }
         }
         self.ensure_same_links(&mut files, github, options)?;

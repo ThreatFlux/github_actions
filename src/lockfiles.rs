@@ -55,7 +55,10 @@ impl LockfilePlan {
         if tracking(repo_root, Path::new(&path)) != Tracking::Tracked {
             self.base.absent.insert(file);
         } else if let Ok(target) = file.read_link() {
-            self.base.links.insert(file, target.to_string_lossy().into_owned());
+            let target = target
+                .to_str()
+                .with_context(|| format!("the link '{path}' leads to a name that is not UTF-8"))?;
+            self.base.links.insert(file, target.to_owned());
         } else {
             let content = read(&file)?;
             self.sources.insert(file, content);
