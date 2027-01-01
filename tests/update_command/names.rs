@@ -8,7 +8,7 @@ use tempfile::TempDir;
 use super::{
     LOCKFILE, MANIFEST, NEW_CHECKSUM, PROPOSE, TREE, base,
     line_ends::upload,
-    packages::{MEMBER, package, propose},
+    packages::{MEMBER, package},
     pull_request, read, refreshed_lockfile, server, text, track, update,
 };
 
@@ -91,6 +91,8 @@ fn a_pull_request_keeps_a_backslash_in_a_name() {
 fn settings_with_a_name_that_is_not_utf8_leave_the_lockfile_out() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
+    use super::packages::propose;
+
     let dir = super::checkout();
     let (link, target) =
         (dir.path().join(".cargo/config.toml"), OsStr::from_bytes(b"caf\xe9.toml"));
@@ -102,4 +104,36 @@ fn settings_with_a_name_that_is_not_utf8_leave_the_lockfile_out() {
     assert!(proposal.succeeded && proposal.has_branch && !proposal.has_lockfile, "{printed}");
     assert!(printed.contains("does not update `Cargo.lock`"), "{printed}");
     assert!(printed.contains("has a name that is not UTF-8"), "{printed}");
+}
+
+/// GitHub replaces the other bytes in the names that it lists.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lockfile_in_a_directory_that_is_not_utf8_is_named() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    use super::packages::propose;
+
+    let listed = ["toml", "lock"].map(|kind| format!("bad-\u{fffd}/Cargo.{kind}"));
+    for deleted in [None, Some("Cargo.toml"), Some("Cargo.lock")] {
+        let dir = super::checkout();
+        let bad = dir.path().join(OsStr::from_bytes(b"bad-\xff"));
+        fs::create_dir(&bad).expect("directory");
+        fs::write(bad.join("Cargo.toml"), MEMBER).expect("manifest");
+        fs::write(bad.join("Cargo.lock"), MEMBER_LOCKFILE).expect("lockfile");
+        track(dir.path(), "");
+        if let Some(file) = deleted {
+            fs::remove_file(bad.join(file)).expect(file);
+        }
+        let files = [
+            ("Cargo.toml", MANIFEST),
+            ("Cargo.lock", LOCKFILE),
+            (&*listed[0], MEMBER),
+            (&*listed[1], MEMBER_LOCKFILE),
+        ];
+        let proposal = propose(&dir, &files);
+        let printed = &proposal.printed;
+        assert!(proposal.succeeded && proposal.has_branch, "{deleted:?}: {printed}");
+        assert!(printed.contains(&listed[1]), "{deleted:?}: {printed}");
+    }
 }

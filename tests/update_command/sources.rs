@@ -10,8 +10,8 @@ use std::{
 use tempfile::TempDir;
 
 use super::{
-    ABSENT, LOCKFILE, MANIFEST, NEW_CHECKSUM, checkout,
-    packages::{Proposal, package, propose_with_home},
+    ABSENT, LOCKFILE, MANIFEST, NEW_CHECKSUM, SETTINGS, checkout,
+    packages::{Proposal, package, propose, propose_with_home},
     read, server, text, track, update_command,
 };
 
@@ -37,7 +37,7 @@ pub fn hash_of(content: &str) -> String {
 
 /// A checkout whose package source has a package `mid` that needs exactly `leaf` 1.0.0, in its
 /// own manifest or as the workspace says.
-fn checkout_with_packaged_dependency(is_inherited: bool) -> TempDir {
+pub fn checkout_with_packaged_dependency(is_inherited: bool) -> TempDir {
     let dir = checkout();
     let pin = "leaf = \"=1.0.0\"\n";
     let (workspace, packaged) = if is_inherited {
@@ -63,7 +63,7 @@ fn checkout_with_packaged_dependency(is_inherited: bool) -> TempDir {
     dir
 }
 
-fn offline_cargo(dir: &TempDir, home: &str, args: &[&str]) -> Output {
+pub fn offline_cargo(dir: &TempDir, home: &str, args: &[&str]) -> Output {
     let mut cargo = Command::new("cargo");
     cargo.args(args).arg("--offline").current_dir(dir.path());
     cargo.env("CARGO_HOME", dir.path().join(home)).output().expect("cargo")
@@ -370,5 +370,30 @@ fn a_pull_request_needs_the_same_local_registry() {
             propose_with_home(&dir, &files, None);
         assert_eq!([succeeded, has_lockfile], [is_same; 2], "{printed}");
         assert_eq!(printed.contains("'registry/index/le/af/leaf' in a package"), !is_same);
+    }
+}
+
+/// A name can be a directory source and a registry, and then the files of both count.
+#[test]
+fn a_directory_can_be_two_kinds_of_package_source() {
+    let other = packaged_checksum(&"2".repeat(64));
+    for (more, on_base, is_same) in [
+        ("", None, true),
+        ("[source.unused]\nlocal-registry = \"vendor\"\n", None, true),
+        ("[source.unused]\nlocal-registry = \"vendor\"\n", Some(&other), false),
+    ] {
+        let dir = checkout();
+        let settings = format!("{SETTINGS}{more}");
+        fs::write(dir.path().join(".cargo/config.toml"), &settings).expect("settings");
+        track(dir.path(), "");
+        let checksum = packaged_checksum(NEW_CHECKSUM);
+        let files = [
+            ("Cargo.toml", MANIFEST),
+            ("Cargo.lock", LOCKFILE),
+            (".cargo/config.toml", &settings),
+            ("vendor/leaf/.cargo-checksum.json", on_base.unwrap_or(&checksum)),
+        ];
+        let Proposal { printed, succeeded, has_branch, has_lockfile } = propose(&dir, &files);
+        assert_eq!([succeeded, has_branch, has_lockfile], [is_same; 3], "{printed}");
     }
 }

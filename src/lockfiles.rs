@@ -13,7 +13,7 @@ use walkdir::WalkDir;
 use crate::{
     base_files::BaseFiles,
     cargo::should_scan_entry,
-    cargo_configuration::{Paths, check_configurations},
+    cargo_configuration::{Paths, check_configurations, is_same_from},
     checkout_copy::create_copy,
     model::FileUpdate,
     package_sources::PackageSources,
@@ -82,7 +82,7 @@ struct Refresh {
     /// manifest where it finds no workspace.
     settings: BTreeSet<PathBuf>,
     /// The package sources, as the checkout names them, and whether each is a local registry.
-    packages: BTreeMap<PathBuf, bool>,
+    packages: BTreeSet<(PathBuf, bool)>,
     /// Packages of the repository, with their versions, that are only in the lockfiles of the
     /// checkout.
     lost: BTreeSet<String>,
@@ -99,6 +99,10 @@ impl Refresh {
         // Cargo read nothing without a lockfile
         if !self.sources.is_empty() {
             ensure_tracked(repo_root, &self.sources, &self.settings, deleted)?;
+            // Their names have to fit those on GitHub
+            for file in &self.settings {
+                relative_repository_path(repo_root, file)?;
+            }
         }
         PackageSources::read(repo_root, &self.packages)
     }
@@ -116,7 +120,9 @@ pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Resu
     let deleted = deleted_files(&repo_root);
     let manifests = sort_lockfiles(&repo_root, &deleted, &mut plan, &mut reasons)?;
     let covered = manifests.iter().map(|manifest| relative_lockfile(&repo_root, manifest));
-    let covered = covered.chain(plan.stale.iter().cloned().map(Ok)).collect::<Result<_>>()?;
+    let covered = covered.chain(plan.stale.iter().cloned().map(Ok)).collect::<Result<Vec<_>>>()?;
+    // GitHub lists a name that is not UTF-8 in this way too
+    let covered = covered.iter().map(|file| file.to_string_lossy().into_owned().into()).collect();
     plan.base.lockfiles = Some(covered);
     plan.base.converts_line_ends = true;
     let refresh = refresh_in_copy(repo_root.parent(), &repo_root, manifest_updates, &manifests)
@@ -179,8 +185,7 @@ fn sort_lockfiles(
         // Without one of the two, the other is still on the base branch
         // As the others: Windows would print another separator
         let [lockfile, manifest] =
-            ["Cargo.lock", "Cargo.toml"].map(|name| with_slashes(&file.with_file_name(name)));
-        let [lockfile, manifest] = [lockfile?, manifest?].map(PathBuf::from);
+            ["Cargo.lock", "Cargo.toml"].map(|name| as_in_git(&file.with_file_name(name)));
         let is_tracked = |file: &PathBuf| tracking(repo_root, file) == Tracking::Tracked;
         if !plan.stale.contains(&lockfile) && is_tracked(&lockfile) && is_tracked(&manifest) {
             reasons.push(format!("the checkout does not have '{}'", file.display()));
@@ -230,7 +235,12 @@ fn canonical_root(repo_root: &Path) -> Result<PathBuf> {
 }
 
 fn relative_lockfile(repo_root: &Path, manifest: &Path) -> Result<PathBuf> {
-    relative_repository_path(repo_root, &manifest.with_file_name("Cargo.lock")).map(PathBuf::from)
+    Ok(as_in_git(manifest.with_file_name("Cargo.lock").strip_prefix(repo_root)?))
+}
+
+/// A path with slashes. One that is not UTF-8 stays as it is, so that a warning can name it.
+fn as_in_git(path: &Path) -> PathBuf {
+    with_slashes(path).map_or_else(|_| path.to_path_buf(), PathBuf::from)
 }
 
 fn read(file: &Path) -> Result<String> {
@@ -297,16 +307,24 @@ fn is_below_a_manifest(repo_root: &Path) -> bool {
 const SETTINGS: [&str; 4] =
     [".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"];
 
-/// The files above a directory that change what Cargo does in it. Cargo's home directory
-/// does not count, because Cargo reads its configuration everywhere.
+/// The files above a directory that change what Cargo does in it. The configuration in its home
+/// directory does not count, because Cargo reads that everywhere. With a link to it, paths in it
+/// can lead to another place than from there, and then it counts.
 fn settings_above(directory: &Path) -> Vec<PathBuf> {
-    let home = cargo_home().and_then(|home| home.canonicalize().ok());
+    let home = cargo_home();
+    let is_in_home = |file: &PathBuf| {
+        let (Some(home), Some(place), Some(name)) = (&home, file.parent(), file.file_name()) else {
+            return false;
+        };
+        place.ends_with(".cargo")
+            && place.canonicalize().ok() == home.canonicalize().ok()
+            && is_same_from(file, &home.join(name))
+    };
     directory
         .ancestors()
         .skip(1)
         .flat_map(|above| SETTINGS.map(|name| above.join(name)))
-        .filter(|file| file.is_file())
-        .filter(|file| file.parent().and_then(|place| place.canonicalize().ok()) != home)
+        .filter(|file| file.is_file() && !is_in_home(file))
         .collect()
 }
 

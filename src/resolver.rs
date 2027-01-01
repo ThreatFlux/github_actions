@@ -59,6 +59,12 @@ pub fn joined(directory: &Path, path: &Path) -> PathBuf {
     whole
 }
 
+/// Join the path of a package source like Cargo, which leaves it to the system: `..` after a link
+/// goes up from where that leads. On Windows, it removes the name before it there too.
+pub fn joined_source(directory: &Path, path: &Path) -> PathBuf {
+    if cfg!(windows) { joined(directory, path) } else { directory.join(path) }
+}
+
 fn cargo_in(directory: &Path) -> Command {
     let mut cargo = Command::new("cargo");
     cargo.current_dir(directory);

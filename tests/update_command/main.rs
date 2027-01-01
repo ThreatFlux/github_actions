@@ -9,6 +9,8 @@ mod missing;
 mod names;
 mod packages;
 mod settings;
+#[cfg(unix)]
+mod source_links;
 mod sources;
 mod version_pins;
 

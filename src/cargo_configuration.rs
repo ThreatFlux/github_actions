@@ -1,7 +1,7 @@
 //! Finds the packages that the configuration of Cargo names for a checkout and its copy.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -10,7 +10,7 @@ use anyhow::{Result, bail, ensure};
 use toml_edit::{DocumentMut, Item, TableLike};
 
 use crate::resolver::{
-    cargo_home, joined, named_paths, patch_paths, source_paths, workspace_places,
+    cargo_home, joined, joined_source, named_paths, patch_paths, source_paths, workspace_places,
 };
 
 /// A path that a file of the checkout names, and the same one as its copy names it.
@@ -39,7 +39,8 @@ pub struct Settings {
     /// workspaces that they can inherit from.
     packaged: BTreeSet<PathBuf>,
     /// The package sources, as the checkout names them, and whether each is a local registry.
-    pub sources: BTreeMap<PathBuf, bool>,
+    /// One can be both.
+    pub sources: BTreeSet<(PathBuf, bool)>,
 }
 
 impl Settings {
@@ -52,7 +53,7 @@ impl Settings {
                 let files = if place.is_file() { &mut self.deciding } else { &mut self.all };
                 files.insert(place);
             }
-            self.sources.insert(named, is_registry);
+            self.sources.insert((named, is_registry));
         }
     }
 
@@ -115,12 +116,13 @@ pub fn check_configurations(
         })
         .collect();
     let Configured { overrides: mut packages, patches, mut sources, mut files } =
-        configured_packages(copy, configurations)?;
+        configured_packages(Some((repo_root, copy)), configurations)?;
     packages.extend(patches);
     if let Some(home) = cargo_home() {
         // Cargo does not read the copy of its home directory if that is in the checkout
         let configuration = configuration_in(&home).map(|file| (file.clone(), file));
-        let configured = configured_packages(copy, configuration.into_iter().collect())?;
+        let configured =
+            configured_packages(Some((repo_root, copy)), configuration.into_iter().collect())?;
         packages.extend(configured.overrides);
         files.all.extend(configured.files.all);
         files.deciding.extend(configured.files.deciding);
@@ -165,12 +167,29 @@ fn is_deciding(document: &DocumentMut) -> bool {
         || registries.any(|(_, registry)| registry.get("index").is_some())
 }
 
+/// Whether the paths in a configuration lead to the same places if Cargo finds it by another
+/// name. They start from where that is, and not from where a link leads.
+pub fn is_same_from(file: &Path, other_name: &Path) -> bool {
+    configured_packages(None, vec![(file.to_path_buf(), other_name.to_path_buf())]).is_ok()
+}
+
+/// Whether a path in a copy of the checkout leads to the same place as the one in the checkout,
+/// where `roots` has both directories. Nothing is the same as nothing.
+fn leads_to_the_same(roots: Option<(&Path, &Path)>, paths: [&Path; 2]) -> bool {
+    let [named, copied] = paths.map(|path| path.canonicalize().ok());
+    let inside = |(root, copy): (&Path, &Path)| {
+        let copied = copied.as_ref()?.strip_prefix(copy.canonicalize().ok()?).ok()?;
+        Some(copied == named.as_ref()?.strip_prefix(root).ok()?)
+    };
+    named == copied || roots.and_then(inside) == Some(true)
+}
+
 /// The overrides and the patches of configurations, and of the files that they include. Each
-/// comes with the path that Cargo reads from the copy. Stop if that does not have a file or
-/// directory which the original names, or leads to another one: Cargo says nothing if an
-/// optional include or the path of an override is missing, and could then use another source
-/// than in the checkout.
-fn configured_packages(copy: &Path, files: Vec<Paths>) -> Result<Configured> {
+/// comes with the path that Cargo reads from the copy, where `roots` has the checkout and that.
+/// Stop if the copy does not have a file or directory which the original names, or leads to
+/// another one: Cargo says nothing if an optional include or the path of an override is missing,
+/// and could then use another source than in the checkout.
+fn configured_packages(roots: Option<(&Path, &Path)>, files: Vec<Paths>) -> Result<Configured> {
     let mut configured = Configured::default();
     let mut files =
         files.into_iter().map(|paths| Included { paths, by: Vec::new() }).collect::<Vec<_>>();
@@ -186,19 +205,14 @@ fn configured_packages(copy: &Path, files: Vec<Paths>) -> Result<Configured> {
             continue;
         }
         configured.files.all.insert(file.clone());
-        let pairs_of = |levels: usize, names: Vec<String>| {
+        let pairs_of = |join: fn(&Path, &Path) -> PathBuf, levels: usize, names: Vec<String>| {
             let pair_of = |name: String| {
                 // Cargo reads paths in a linked file from where the link is
                 let [named, copied] = [&file, &copied].map(|file| {
-                    joined(file.ancestors().nth(levels).unwrap_or(file), Path::new(&name))
+                    join(file.ancestors().nth(levels).unwrap_or(file), Path::new(&name))
                 });
-                let is_same = if copied.starts_with(copy) {
-                    copied.exists() || !named.exists()
-                } else {
-                    copied.canonicalize().ok() == named.canonicalize().ok()
-                };
                 ensure!(
-                    is_same,
+                    leads_to_the_same(roots, [&named, &copied]),
                     "the Cargo configuration '{}' names '{name}', which a copy of the checkout does not have",
                     file.display()
                 );
@@ -207,11 +221,11 @@ fn configured_packages(copy: &Path, files: Vec<Paths>) -> Result<Configured> {
             names.into_iter().map(pair_of).collect::<Result<Vec<_>>>()
         };
         // Paths of packages start from the directory above the one of the file
-        let includes = pairs_of(1, named_paths(document.get("include")))?;
-        configured.overrides.extend(pairs_of(2, named_paths(document.get("paths")))?);
-        configured.patches.extend(pairs_of(2, patch_paths(&document))?);
+        let includes = pairs_of(joined, 1, named_paths(document.get("include")))?;
+        configured.overrides.extend(pairs_of(joined, 2, named_paths(document.get("paths")))?);
+        configured.patches.extend(pairs_of(joined, 2, patch_paths(&document))?);
         for (kind, is_registry) in [("directory", false), ("local-registry", true)] {
-            let sources = pairs_of(2, source_paths(&document, kind))?;
+            let sources = pairs_of(joined_source, 2, source_paths(&document, kind))?;
             configured.sources.extend(sources.into_iter().map(|paths| (paths, is_registry)));
         }
         configured.files.all.extend(includes.iter().map(|(named, _)| named.clone()));

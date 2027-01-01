@@ -21,8 +21,8 @@ use crate::{
 /// repository.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub struct PackageSources {
-    /// Whether each is a local registry.
-    directories: BTreeMap<String, bool>,
+    /// Each with whether it is a local registry. One can be both.
+    directories: BTreeSet<(String, bool)>,
     /// The hash that Git gives to each file.
     files: BTreeMap<String, String>,
     links: BTreeSet<String>,
@@ -34,19 +34,19 @@ impl PackageSources {
     /// them, because the base branch then does not have it.
     pub fn read(
         repo_root: &Path,
-        directories: &BTreeMap<PathBuf, bool>,
+        directories: &BTreeSet<(PathBuf, bool)>,
     ) -> Result<(Self, BTreeSet<PathBuf>)> {
         let mut sources = Self::default();
         let mut used = BTreeSet::new();
-        for (directory, &is_registry) in directories {
+        for (directory, is_registry) in directories {
             let Ok(real) = directory.canonicalize() else { continue };
             if real == repo_root {
-                sources.directories.insert(String::new(), is_registry);
+                sources.directories.insert((String::new(), *is_registry));
             } else if real.starts_with(repo_root) {
                 let real = relative_repository_path(repo_root, &real)?;
-                sources.directories.insert(real, is_registry);
+                sources.directories.insert((real, *is_registry));
             }
-            used.extend(files_in(directory, is_registry));
+            used.extend(files_in(directory, *is_registry));
         }
         let places = resolved(repo_root, &used);
         let (links, files) =
@@ -89,7 +89,7 @@ impl PackageSources {
                 && self
                     .directories
                     .iter()
-                    .any(|(directory, &is_registry)| is_read(directory, is_registry, file))
+                    .any(|(directory, is_registry)| is_read(directory, *is_registry, file))
         };
         if let Some(file) = files.iter().find(is_other) {
             bail!(
