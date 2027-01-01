@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use toml_edit::{DocumentMut, Item, TableLike, Value};
 use walkdir::WalkDir;
 
 use crate::{cargo::should_scan_entry, model::FileUpdate, remote::relative_repository_path};
@@ -243,10 +244,20 @@ fn refresh_copy(copy: &Path, repo_root: &Path, manifests: &[PathBuf]) -> Result<
 /// find the targets of each package, so those are created empty. A linked file is
 /// copied like any other, because Cargo reads paths in it from where the link is.
 fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
-    let mut links = Vec::new();
-    for entry in WalkDir::new(repo_root).into_iter().filter_entry(should_scan_entry) {
+    let (mut links, mut skipped, mut configurations) = (Vec::new(), Vec::new(), Vec::new());
+    let entries = WalkDir::new(repo_root).into_iter().filter_entry(|entry| {
+        let is_scanned = should_scan_entry(entry);
+        if !is_scanned && !entry.file_name().to_string_lossy().starts_with('.') {
+            skipped.push(entry.path().to_path_buf());
+        }
+        is_scanned
+    });
+    for entry in entries {
         let entry = entry.context("failed to list the repository")?;
         let path = entry.path();
+        if entry.file_name() == ".cargo" {
+            configurations.extend(["config.toml", "config"].map(|name| path.join(name)));
+        }
         if entry.file_type().is_symlink() && path.is_dir() {
             links.push(path.to_path_buf());
         }
@@ -274,7 +285,67 @@ fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
             })
             .with_context(|| format!("failed to copy '{}'", path.display()))?;
     }
-    links.iter().try_for_each(|link| copy_directory_link(repo_root, copy, link))
+    links.iter().try_for_each(|link| copy_directory_link(repo_root, copy, link))?;
+    // The settings or a package source can be in a directory like `target`. Windows may not
+    // allow the link, which matters only if Cargo then misses something.
+    for directory in &skipped {
+        let _ = copy_directory_link(repo_root, copy, directory);
+    }
+    check_configurations(repo_root, copy, &configurations)
+}
+
+/// Stop if Cargo would not find a file or directory from the copy that a configuration of
+/// the checkout names. It says nothing if an optional include or the path of an override is
+/// missing, and could then use another source than in the checkout.
+fn check_configurations(repo_root: &Path, copy: &Path, configurations: &[PathBuf]) -> Result<()> {
+    let mut files = Vec::new();
+    for configuration in configurations.iter().filter(|configuration| configuration.is_file()) {
+        files.push((configuration.clone(), copy.join(configuration.strip_prefix(repo_root)?)));
+    }
+    let mut seen = BTreeSet::new();
+    while let Some((file, copied)) = files.pop() {
+        // Cargo reports a file that it cannot read
+        let Some(document) =
+            fs::read_to_string(&file).ok().and_then(|text| text.parse::<DocumentMut>().ok())
+        else {
+            continue;
+        };
+        if file == copied || !seen.insert(file.canonicalize()?) {
+            continue;
+        }
+        // Paths of packages start from the directory above the one of the file
+        for (key, levels) in [("include", 1), ("paths", 2)] {
+            for name in named_paths(document.get(key)) {
+                let [named, copied] = [&file, &copied]
+                    .map(|file| file.ancestors().nth(levels).unwrap_or(file).join(&name));
+                ensure!(
+                    copied.exists() || !named.exists(),
+                    "the Cargo configuration '{}' names '{name}', which a copy of the checkout does not have",
+                    file.display()
+                );
+                if key == "include" {
+                    files.push((named, copied));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The paths in a list of strings or of tables with a `path`.
+fn named_paths(list: Option<&Item>) -> Vec<String> {
+    let path_of = |table: &dyn TableLike| table.get("path")?.as_str().map(str::to_owned);
+    match list {
+        Some(Item::Value(Value::Array(list))) => list
+            .iter()
+            .filter_map(|value| match value {
+                Value::InlineTable(table) => path_of(table),
+                value => value.as_str().map(str::to_owned),
+            })
+            .collect(),
+        Some(Item::ArrayOfTables(tables)) => tables.iter().filter_map(|t| path_of(t)).collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn is_in_cargo_directory(inside: &Path) -> bool {

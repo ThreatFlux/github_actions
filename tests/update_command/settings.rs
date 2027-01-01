@@ -127,11 +127,17 @@ fn linked_settings_of_the_checkout_apply() {
 
 #[test]
 fn included_settings_of_the_checkout_apply() {
-    for included in ["source.toml", "../settings/source.toml"] {
+    // Manifests are not looked for in `target` and `node_modules`
+    for included in [
+        "source.toml",
+        "../settings/source.toml",
+        "../target/source.toml",
+        "../settings/node_modules/source.toml",
+    ] {
         let dir = checkout_below_settings();
         let app = dir.path().join("app/.cargo");
         fs::rename(dir.path().join(".cargo"), &app).expect("move configuration");
-        fs::create_dir(dir.path().join("app/settings")).expect("directory");
+        fs::create_dir_all(app.join(included).parent().expect("parent")).expect("directory");
         let vendor = dir.path().join("vendor").display().to_string().replace('\\', "/");
         let source = read(&dir, "app/.cargo/config.toml").replace("vendor", &vendor);
         fs::write(app.join(included), source).expect("source");
@@ -144,6 +150,48 @@ fn included_settings_of_the_checkout_apply() {
         assert_eq!(read(&dir, "app/Cargo.toml"), MANIFEST);
         assert_eq!(read(&dir, "app/Cargo.lock"), LOCKFILE);
     }
+}
+
+/// Cargo says nothing if an optional file or the path of an override is missing.
+#[test]
+fn settings_that_a_copy_does_not_find_stop_the_update() {
+    for (settings, place, is_below_workspace) in [
+        ("include = [{ path = \"../.git/source.toml\", optional = true }]", ".git", false),
+        ("paths = [\".git/source.toml\"]", ".git", false),
+        // The copy is in the temporary directory then
+        ("include = [{ path = \"../../other/source.toml\", optional = true }]", "../other", true),
+        ("paths = [\"../other/source.toml\"]", "../other", true),
+    ] {
+        let dir = checkout_below_settings();
+        let app = dir.path().join("app");
+        fs::rename(dir.path().join(".cargo"), app.join(".cargo")).expect("move configuration");
+        fs::create_dir_all(app.join(place)).expect("directory");
+        fs::write(app.join(place).join("source.toml"), "").expect("source");
+        fs::write(app.join(".cargo/config.toml"), settings).expect("configuration");
+        if is_below_workspace {
+            let workspace = "[workspace]\nmembers = []\nexclude = [\"app\"]\nresolver = \"3\"\n";
+            fs::write(dir.path().join("Cargo.toml"), workspace).expect("workspace");
+        }
+        let (server, _mocks) = server();
+        let (succeeded, printed) = update_app(&dir, &server);
+        assert!(!succeeded, "{settings}: {printed}");
+        assert!(printed.contains("source.toml', which a copy of the checkout"), "{printed}");
+        assert_eq!(read(&dir, "app/Cargo.toml"), MANIFEST);
+        assert_eq!(read(&dir, "app/Cargo.lock"), LOCKFILE);
+    }
+}
+
+#[test]
+fn a_package_source_can_be_in_the_target_directory() {
+    let dir = checkout();
+    fs::create_dir(dir.path().join("target")).expect("directory");
+    fs::rename(dir.path().join("vendor"), dir.path().join("target/vendor")).expect("source");
+    let settings = read(&dir, ".cargo/config.toml").replace("vendor", "target/vendor");
+    fs::write(dir.path().join(".cargo/config.toml"), settings).expect("configuration");
+    let (server, _mocks) = server();
+    let output = update_command(dir.path(), &server, None, &["--cargo"]).output().expect("run");
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(read(&dir, "Cargo.lock").contains(NEW_CHECKSUM));
 }
 
 /// A workspace whose member is a link to a directory, inside the checkout or outside.

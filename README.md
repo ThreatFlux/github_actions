@@ -141,7 +141,7 @@ Applying cargo updates to a checkout also refreshes each `Cargo.lock` with `carg
 
 A pull request opened with `--create-pr` contains the refreshed `Cargo.lock` files that Git tracks, and a warning names each one that it does not. Every changed manifest, and every refreshed lockfile, even one that the refresh leaves as it is, must be the same in the checkout as on the base branch, with or without `cargo`; otherwise the run fails before it creates a branch.
 
-The lockfiles are refreshed in a temporary copy next to the checkout, which stays as it is, with the Cargo configuration of the checkout. Only when that directory cannot be used, because it is read-only or in another Cargo workspace, the copy goes to the system's temporary directory. That does not happen if a Cargo configuration or toolchain file above the checkout would then have no effect.
+The lockfiles are refreshed in a temporary copy next to the checkout, which stays as it is, with the Cargo configuration of the checkout. Only when that directory cannot be used, because it is read-only or in another Cargo workspace, the copy goes to the system's temporary directory. That does not happen if a Cargo configuration or toolchain file above the checkout would then have no effect. The refresh also fails if the configuration of the checkout includes a file, or overrides a package with a path, that the copy does not have.
 
 When the refresh fails, for example because a version cannot be found, the outcome depends on the run:
 
