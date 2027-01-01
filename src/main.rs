@@ -578,13 +578,7 @@ fn publish_updates(
     };
     let note = lockfile_note(lockfiles);
     let result = RemoteUpdatePublisher::new(github)
-        .publish_with_note(
-            &plan.files,
-            &plan.changes,
-            note.as_deref(),
-            &lockfiles.absent,
-            &options,
-        )?
+        .publish_with_note(&plan.files, &plan.changes, note.as_deref(), &lockfiles.base, &options)?
         .expect("remote publish returns a pull request result when changes exist");
     Ok(result)
 }

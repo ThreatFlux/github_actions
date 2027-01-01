@@ -129,7 +129,7 @@ impl Workspace {
         run_cargo("update", &args, &manifest, &self.root).map(drop)
     }
 
-    /// The manifests that Cargo reads for the lockfile. Stop if one of them is `outdated`,
+    /// The manifests that Cargo reads for the lockfile, by the path that it knows. Stop if one of them is `outdated`,
     /// which are those in the checkout that have an updated copy. An absolute path leads there,
     /// and so can a package outside of the checkout. `directories` are the packages that the
     /// configuration names.
@@ -149,25 +149,20 @@ impl Workspace {
             .iter()
             .map(|package| package.manifest_path.clone())
             .collect::<BTreeSet<_>>();
-        let mut files = seen
-            .iter()
-            .chain([&manifest])
-            .map(|file| file.canonicalize())
-            .collect::<std::io::Result<BTreeSet<_>>>()?;
+        let mut files = seen.clone();
+        files.insert(manifest);
         while let Some(directory) = directories.pop() {
             let manifest = directory.join("Cargo.toml");
             // Cargo reports a package that is not there
-            let Ok(file) = manifest.canonicalize() else {
-                continue;
-            };
-            files.insert(file);
-            if seen.insert(manifest.clone()) {
+            if manifest.exists() && seen.insert(manifest.clone()) {
+                files.insert(manifest.clone());
                 let (workspace, dependencies) = self.dependencies_of(&manifest)?;
                 files.extend(workspace);
                 directories.extend(dependencies);
             }
         }
-        if let Some(file) = files.intersection(outdated).next() {
+        let real = files.iter().filter_map(|file| file.canonicalize().ok());
+        if let Some(file) = real.into_iter().find(|file| outdated.contains(file)) {
             bail!(
                 "a dependency, patch or override leads to '{}' and not to its copy with the new versions; use a relative path in a manifest or `.cargo` of the checkout",
                 file.display()
@@ -187,7 +182,7 @@ impl Workspace {
                 };
                 let package = workspace.packages.iter().find(is_this);
                 let paths = package.into_iter().flat_map(|package| package.paths(false)).collect();
-                return Ok((Some(workspace.root.join("Cargo.toml").canonicalize()?), paths));
+                return Ok((Some(workspace.root.join("Cargo.toml")), paths));
             }
             Err(error) => error,
         };

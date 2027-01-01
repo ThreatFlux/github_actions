@@ -1,6 +1,8 @@
 //! Runs the built `update` command, with and without `cargo` on the `PATH`. The
 //! container action has no `cargo`.
 
+#[cfg(unix)]
+mod links;
 mod missing;
 mod packages;
 mod settings;
@@ -123,15 +125,21 @@ fn blob(server: &mut ServerGuard, content: &str, uploads: usize) -> Mock {
         .create()
 }
 
+/// Instead of the content of a file that the base branch does not have.
+const ABSENT: &str = "(absent)";
+
 /// The files on the base branch of the repository, at most one directory deep.
-/// Unless `files` has others, the settings of [`checkout`] are there too.
+/// A link has `-> ` before the path. Unless `files` has others, the settings of [`checkout`] are there too.
 fn base(server: &mut ServerGuard, files: &[(&str, &str)]) -> Vec<Mock> {
     let mut trees = BTreeMap::from([(String::from("basetree"), BTreeSet::new())]);
     let mut mocks = Vec::new();
     let settings = (".cargo/config.toml", SETTINGS);
     let has_others = files.iter().any(|(path, _)| *path == settings.0);
-    for (path, content) in files.iter().chain((!has_others).then_some(&settings)) {
+    let files = files.iter().chain((!has_others).then_some(&settings));
+    for (path, content) in files.filter(|(_, content)| *content != ABSENT) {
         let sha = format!("on-base-{}", path.replace('/', "-"));
+        let (mode, content) =
+            content.strip_prefix("-> ").map_or(("100644", *content), |target| ("120000", target));
         mocks.push(
             server
                 .mock("GET", format!("/repos/acme/demo/git/blobs/{sha}").as_str())
@@ -144,7 +152,7 @@ fn base(server: &mut ServerGuard, files: &[(&str, &str)]) -> Vec<Mock> {
             trees.entry(tree).or_default().insert(entry);
             (tree, file) = (format!("tree-{directory}"), name);
         }
-        trees.entry(tree).or_default().insert((file, "100644", "blob", sha));
+        trees.entry(tree).or_default().insert((file, mode, "blob", sha));
     }
     mocks.extend(trees.iter().map(|(tree, entries)| {
         let entries = entries

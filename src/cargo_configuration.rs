@@ -22,14 +22,13 @@ struct Configured {
     files: Settings,
 }
 
-/// The files of the checkout with settings of Cargo.
+/// The configurations of Cargo, by the path that it reads.
 #[derive(Debug, Default)]
 pub struct Settings {
+    /// Every place where it looks for one, also if there is none.
     pub all: BTreeSet<PathBuf>,
-    /// Those with patches or overrides, and those that include them.
+    /// Those with patches or overrides, those that include them, and those that hide another.
     pub deciding: BTreeSet<PathBuf>,
-    /// Places where Cargo looks for one and finds none.
-    pub absent: BTreeSet<PathBuf>,
 }
 
 /// A configuration to read, and those that led to it by an include.
@@ -46,8 +45,8 @@ fn configuration_in(directory: &Path) -> Option<PathBuf> {
         .find(|file| file.is_file())
 }
 
-/// The directories of overrides and patches that Cargo finds from the copy, and the files of
-/// the checkout that it reads for them. It reads the configuration in each directory above a manifest,
+/// The directories of overrides and patches that Cargo finds from the copy, and the files that
+/// it reads for them. It reads the configuration in each directory above a manifest,
 /// also outside of the checkout, and the one in its home directory.
 pub fn check_configurations(
     repo_root: &Path,
@@ -60,7 +59,10 @@ pub fn check_configurations(
     let places = directories
         .iter()
         .flat_map(|directory| names.map(|name| directory.join(".cargo").join(name)));
-    let absent = places.filter(|file| !file.exists()).collect::<Vec<_>>();
+    let places = places.collect::<Vec<_>>();
+    // With both names in a directory, the first one hides patches in the other
+    let selected = places.chunks(names.len()).filter(|both| both.iter().all(|file| file.is_file()));
+    let selected = selected.map(|both| both[0].clone()).collect::<Vec<_>>();
     let configurations = directories
         .into_iter()
         .filter_map(|directory| configuration_in(&directory.join(".cargo")))
@@ -80,7 +82,6 @@ pub fn check_configurations(
         packages.extend(configured.overrides);
         files.all.extend(configured.files.all);
         files.deciding.extend(configured.files.deciding);
-        files.absent.extend(configured.files.absent);
         // If the home directory is the `.cargo` above every manifest, the same patches in the
         // copy come first. Lists of overrides are joined.
         let above = home.parent().filter(|_| home.ends_with(".cargo"));
@@ -89,14 +90,9 @@ pub fn check_configurations(
             packages.extend(configured.patches);
         }
     }
-    let in_checkout = |files: BTreeSet<PathBuf>| {
-        let files = files.into_iter().filter_map(|file| file.canonicalize().ok());
-        files.filter(|file| file.starts_with(repo_root)).collect()
-    };
-    let (all, deciding) = (in_checkout(files.all), in_checkout(files.deciding));
-    let absent = files.absent.into_iter().chain(absent);
-    let absent = absent.filter(|file| file.starts_with(repo_root)).collect();
-    Ok((packages, Settings { all, deciding, absent }))
+    files.all.extend(places);
+    files.deciding.extend(selected);
+    Ok((packages, files))
 }
 
 /// The overrides and the patches of configurations, and of the files that they include. Each
@@ -144,8 +140,7 @@ fn configured_packages(copy: &Path, files: Vec<Paths>) -> Result<Configured> {
         let includes = pairs_of(1, named_paths(document.get("include")))?;
         configured.overrides.extend(pairs_of(2, named_paths(document.get("paths")))?);
         configured.patches.extend(pairs_of(2, patch_paths(&document))?);
-        let missing = includes.iter().filter(|(named, _)| !named.exists());
-        configured.files.absent.extend(missing.map(|(named, _)| named.clone()));
+        configured.files.all.extend(includes.iter().map(|(named, _)| named.clone()));
         by.push(file);
         if document.contains_key("paths") || document.contains_key("patch") {
             configured.files.deciding.extend(by.iter().cloned());

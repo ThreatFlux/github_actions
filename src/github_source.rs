@@ -41,16 +41,22 @@ impl<'a> TreeFiles<'a> {
         }
     }
 
-    /// The blob of a file. Links and executable files are refused, because an update would
-    /// turn them into plain files.
-    pub(crate) fn regular_file_sha(&mut self, path: &str) -> Result<String> {
+    /// The blob of a file. Links are refused, and executable files if the file `is_updated`,
+    /// because an update would turn them into plain files.
+    pub(crate) fn regular_file_sha(&mut self, path: &str, is_updated: bool) -> Result<String> {
         let file =
             self.entry(path)?.with_context(|| format!("'{path}' is not on the base branch"))?;
         ensure!(
-            file.kind == "blob" && file.mode == "100644",
+            file.mode == "100644" || file.mode == "100755" && !is_updated,
             "'{path}' is a link or an executable file on the base branch; update it by hand"
         );
         Ok(file.sha.clone())
+    }
+
+    /// The blob of a symbolic link, if there is one.
+    pub(crate) fn link_sha(&mut self, path: &str) -> Result<Option<String>> {
+        let entry = self.entry(path)?;
+        Ok(entry.filter(|entry| entry.mode == "120000").map(|link| link.sha.clone()))
     }
 
     pub(crate) fn has(&mut self, path: &str) -> Result<bool> {

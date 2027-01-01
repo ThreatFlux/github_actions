@@ -1,0 +1,66 @@
+//! Compares the files that an update was built from with the base branch.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
+
+use anyhow::{Result, ensure};
+
+use crate::{
+    github::{GitHubClient, source::TreeFiles},
+    model::FileUpdate,
+    remote::{PullRequestOptions, relative_repository_path},
+};
+
+/// What the base branch must have besides [`PullRequestOptions::sources`].
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
+pub struct BaseFiles {
+    /// Symbolic links, and where they lead.
+    pub links: BTreeMap<PathBuf, String>,
+    /// Files that it must not have.
+    pub absent: BTreeSet<PathBuf>,
+}
+
+impl BaseFiles {
+    /// Stop if the base branch is not as the update needs it.
+    pub(crate) fn ensure_unchanged(
+        &self,
+        github: &GitHubClient,
+        file_updates: &[FileUpdate],
+        options: &PullRequestOptions,
+        tree: &str,
+    ) -> Result<()> {
+        let (owner, repo) = (&options.owner, &options.repo);
+        let mut files = TreeFiles::new(github, owner, repo, tree);
+        for (file, source) in &options.sources {
+            let path = relative_repository_path(&options.repo_root, file)?;
+            let is_updated = file_updates.iter().any(|update| update.file == *file);
+            let sha = files.regular_file_sha(&path, is_updated)?;
+            let on_base = github.release_source_blob(owner, repo, &path, &sha)?;
+            ensure!(
+                on_base.as_ref() == source.as_bytes(),
+                "'{path}' on the base branch differs from the file this update was built from; bring the checkout up to date with it and run again"
+            );
+        }
+        for (link, target) in &self.links {
+            let path = relative_repository_path(&options.repo_root, link)?;
+            let on_base = files
+                .link_sha(&path)?
+                .map(|sha| github.release_source_blob(owner, repo, &path, &sha))
+                .transpose()?;
+            ensure!(
+                on_base.is_some_and(|on_base| on_base.as_ref() == target.as_bytes()),
+                "'{path}' is not the same link on the base branch as in the checkout; bring the checkout up to date with it and run again"
+            );
+        }
+        for file in &self.absent {
+            let path = relative_repository_path(&options.repo_root, file)?;
+            ensure!(
+                !files.has(&path)?,
+                "'{path}' is on the base branch and not in the checkout; bring the checkout up to date with it and run again"
+            );
+        }
+        Ok(())
+    }
+}

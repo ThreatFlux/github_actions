@@ -11,6 +11,7 @@
 //! - [`ReleasePublisher`] cuts releases from conventional commits.
 
 pub mod apt;
+mod base_files;
 pub mod cargo;
 mod cargo_configuration;
 pub mod conventional;
@@ -31,6 +32,7 @@ pub mod versioning;
 pub mod workflow;
 
 pub use apt::AptClient;
+pub use base_files::BaseFiles;
 pub use cargo::{CargoDependencyEntry, CargoUpdateOptions, CargoUpdateReport, CargoUpdater};
 pub use conventional::{BumpLevel, CommitKind, ConventionalCommit};
 pub use crates_io::CratesIoClient;

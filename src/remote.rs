@@ -1,14 +1,15 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt::Write as _,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Result, anyhow, bail};
 
 use crate::{
-    github::{GitHubClient, TreeEntry, source::TreeFiles},
+    base_files::BaseFiles,
+    github::{GitHubClient, TreeEntry},
     model::{FileUpdate, UpdateChange},
 };
 
@@ -52,17 +53,17 @@ impl RemoteUpdatePublisher {
         changes: &[UpdateChange],
         options: &PullRequestOptions,
     ) -> Result<Option<PullRequestResult>> {
-        self.publish_with_note(file_updates, changes, None, &BTreeSet::new(), options)
+        self.publish_with_note(file_updates, changes, None, &BaseFiles::default(), options)
     }
 
-    /// Like [`Self::publish`], with a note for the reviewer in the description. The base
-    /// branch must not have the `absent` files either.
+    /// Like [`Self::publish`], with a note for the reviewer in the description, and more
+    /// files to compare with the base branch.
     pub fn publish_with_note(
         &self,
         file_updates: &[FileUpdate],
         changes: &[UpdateChange],
         note: Option<&str>,
-        absent: &BTreeSet<PathBuf>,
+        base: &BaseFiles,
         options: &PullRequestOptions,
     ) -> Result<Option<PullRequestResult>> {
         if file_updates.is_empty() {
@@ -76,7 +77,7 @@ impl RemoteUpdatePublisher {
             self.github.branch_head_sha(&options.owner, &options.repo, &base_branch)?;
         let base_tree_sha =
             self.github.commit_tree_sha(&options.owner, &options.repo, &base_commit_sha)?;
-        self.ensure_unchanged_sources(options, absent, &base_tree_sha)?;
+        base.ensure_unchanged(&self.github, file_updates, options, &base_tree_sha)?;
         let branch_name = options
             .branch_name
             .clone()
@@ -181,33 +182,6 @@ impl RemoteUpdatePublisher {
             Some(branch) if !branch.trim().is_empty() => Ok(branch),
             _ => self.github.default_branch(&options.owner, &options.repo),
         }
-    }
-
-    fn ensure_unchanged_sources(
-        &self,
-        options: &PullRequestOptions,
-        absent: &BTreeSet<PathBuf>,
-        tree: &str,
-    ) -> Result<()> {
-        let (owner, repo) = (&options.owner, &options.repo);
-        let mut files = TreeFiles::new(&self.github, owner, repo, tree);
-        for (file, source) in &options.sources {
-            let path = relative_repository_path(&options.repo_root, file)?;
-            let sha = files.regular_file_sha(&path)?;
-            let on_base = self.github.release_source_blob(owner, repo, &path, &sha)?;
-            ensure!(
-                on_base.as_ref() == source.as_bytes(),
-                "'{path}' on the base branch differs from the file this update was built from; bring the checkout up to date with it and run again"
-            );
-        }
-        for file in absent {
-            let path = relative_repository_path(&options.repo_root, file)?;
-            ensure!(
-                !files.has(&path)?,
-                "'{path}' is on the base branch and not in the checkout; bring the checkout up to date with it and run again"
-            );
-        }
-        Ok(())
     }
 }
 

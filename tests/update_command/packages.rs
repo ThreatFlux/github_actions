@@ -6,7 +6,7 @@ use mockito::Matcher;
 use tempfile::TempDir;
 
 use super::{
-    BRANCH, LOCKFILE, MANIFEST, NEW_CHECKSUM, PROPOSE, SETTINGS, base, blob, checkout,
+    ABSENT, BRANCH, LOCKFILE, MANIFEST, NEW_CHECKSUM, PROPOSE, SETTINGS, base, blob, checkout,
     pull_request, read, server, text, track, update_command,
 };
 
@@ -311,9 +311,9 @@ fn a_pull_request_needs_the_settings_that_include_patches() {
         let settings_on_base = on_base.map(including);
         let on_base = files
             .iter()
-            .filter_map(|(file, content)| match *file {
-                ".cargo/config.toml" => Some((*file, settings_on_base.as_deref()?)),
-                file => Some((file, &**content)),
+            .map(|(file, content)| match *file {
+                ".cargo/config.toml" => (*file, settings_on_base.as_deref().unwrap_or(ABSENT)),
+                file => (file, &**content),
             })
             .collect::<Vec<_>>();
         assert_proposal(case, &propose(&dir, &on_base), message);
