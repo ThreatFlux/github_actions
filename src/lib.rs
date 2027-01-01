@@ -21,6 +21,7 @@ pub mod pinning;
 pub mod policy;
 pub mod release;
 pub mod remote;
+mod resolver;
 pub mod update;
 mod version_pin_config;
 pub mod version_pins;

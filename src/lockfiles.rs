@@ -3,17 +3,21 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt, fs,
-    io::ErrorKind,
+    fs,
     path::{Path, PathBuf},
     process::Command,
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use toml_edit::{DocumentMut, Item, TableLike, Value};
+use toml_edit::DocumentMut;
 use walkdir::WalkDir;
 
-use crate::{cargo::should_scan_entry, model::FileUpdate, remote::relative_repository_path};
+use crate::{
+    cargo::should_scan_entry,
+    model::FileUpdate,
+    remote::relative_repository_path,
+    resolver::{CargoProblem, Workspace, check_cargo, named_paths, patch_paths},
+};
 
 /// What a pull request with manifest updates does with the lockfiles. The
 /// lockfiles that it does not change are named relative to the repository.
@@ -162,8 +166,8 @@ fn refresh_in_copy(
         return Ok(Vec::new());
     }
     check_cargo(repo_root)?;
-    let first = match create_copy(parent, repo_root, manifest_updates, manifests) {
-        Ok(copy) => match refresh_copy(copy.path(), repo_root, manifests) {
+    let first = match create_copy(parent, repo_root, manifest_updates) {
+        Ok(copy) => match refresh_copy(copy.path(), repo_root, manifest_updates, manifests) {
             Err(error) if is_below_a_manifest(repo_root) => error,
             result => return result,
         },
@@ -176,8 +180,8 @@ fn refresh_in_copy(
             settings.display()
         );
     }
-    create_copy(None, repo_root, manifest_updates, manifests)
-        .and_then(|copy| refresh_copy(copy.path(), repo_root, manifests))
+    create_copy(None, repo_root, manifest_updates)
+        .and_then(|copy| refresh_copy(copy.path(), repo_root, manifest_updates, manifests))
         .map_err(|last| {
             let last = format!("{last:#}");
             if first == last {
@@ -216,11 +220,9 @@ fn create_copy(
     parent: Option<&Path>,
     repo_root: &Path,
     manifest_updates: &[FileUpdate],
-    manifests: &[PathBuf],
 ) -> Result<tempfile::TempDir> {
     let copy = temporary_resolver_directory(parent)?;
     copy_checkout(repo_root, copy.path())?;
-    check_configurations(repo_root, copy.path(), manifests)?;
     for update in manifest_updates {
         let file = copy.path().join(relative_repository_path(repo_root, &update.file)?);
         fs::write(file, &update.updated_content)
@@ -230,17 +232,31 @@ fn create_copy(
 }
 
 /// Refresh the lockfiles in the copy, and return those that differ from the checkout.
-fn refresh_copy(copy: &Path, repo_root: &Path, manifests: &[PathBuf]) -> Result<Vec<FileUpdate>> {
+fn refresh_copy(
+    copy: &Path,
+    repo_root: &Path,
+    manifest_updates: &[FileUpdate],
+    manifests: &[PathBuf],
+) -> Result<Vec<FileUpdate>> {
+    let overrides = check_configurations(repo_root, copy, manifests)?;
+    let outdated = manifest_updates
+        .iter()
+        .map(|update| update.file.canonicalize())
+        .collect::<std::io::Result<BTreeSet<_>>>()?;
     let mut updates = Vec::new();
     for manifest in manifests {
         let copied = copy.join(relative_repository_path(repo_root, manifest)?);
-        run_cargo_update(copy, &copied).map_err(|error| {
-            // The copy is gone when the message is read.
-            let [copy, root] = [copy, repo_root].map(|path| path.display().to_string());
-            let manifest = manifest.strip_prefix(repo_root).unwrap_or(manifest).display();
-            let error = format!("{error:#}").replace(as_printed(&copy), as_printed(&root));
-            anyhow!("cargo update failed for '{manifest}': {error}")
-        })?;
+        let is_refreshed =
+            refresh_workspace(copy, &copied, &outdated, &overrides).map_err(|error| {
+                // The copy is gone when the message is read.
+                let [copy, root] = [copy, repo_root].map(|path| path.display().to_string());
+                let manifest = manifest.strip_prefix(repo_root).unwrap_or(manifest).display();
+                let error = format!("{error:#}").replace(as_printed(&copy), as_printed(&root));
+                anyhow!("cargo update failed for '{manifest}': {error}")
+            })?;
+        if !is_refreshed {
+            continue;
+        }
         let file = manifest.with_file_name("Cargo.lock");
         let updated_content = read(&copied.with_file_name("Cargo.lock"))?;
         if updated_content != read(&file)? {
@@ -248,6 +264,28 @@ fn refresh_copy(copy: &Path, repo_root: &Path, manifests: &[PathBuf]) -> Result<
         }
     }
     Ok(updates)
+}
+
+/// Refresh the lockfile next to a manifest in the copy. Returns whether Cargo reads it: a
+/// workspace has one lockfile, and a member can still have an old one.
+fn refresh_workspace(
+    copy: &Path,
+    manifest: &Path,
+    outdated: &BTreeSet<PathBuf>,
+    overrides: &[PathBuf],
+) -> Result<bool> {
+    let workspace = Workspace::of(manifest)?;
+    let root = workspace.root.canonicalize()?;
+    ensure!(
+        root.starts_with(copy.canonicalize()?),
+        "the workspace in '{}' is outside of the checkout",
+        root.display()
+    );
+    if manifest.canonicalize()?.parent() != Some(&root) {
+        return Ok(false);
+    }
+    workspace.ensure_current(outdated, overrides)?;
+    workspace.update().map(|()| true)
 }
 
 /// Give Cargo the whole checkout in the copy. Manifests and lockfiles, which change there,
@@ -324,9 +362,14 @@ fn configurations_for(repo_root: &Path, manifests: &[PathBuf]) -> BTreeSet<PathB
 
 /// Stop if Cargo would not find a file or directory from the copy that a configuration of
 /// the checkout names. It says nothing if an optional include or the path of an override is
-/// missing, and could then use another source than in the checkout.
-fn check_configurations(repo_root: &Path, copy: &Path, manifests: &[PathBuf]) -> Result<()> {
-    let mut files = Vec::new();
+/// missing, and could then use another source than in the checkout. Returns the directories
+/// of overrides and patches.
+fn check_configurations(
+    repo_root: &Path,
+    copy: &Path,
+    manifests: &[PathBuf],
+) -> Result<Vec<PathBuf>> {
+    let (mut files, mut packages) = (Vec::new(), Vec::new());
     for configuration in configurations_for(repo_root, manifests) {
         let copied = copy.join(configuration.strip_prefix(repo_root)?);
         files.push((configuration, copied));
@@ -343,8 +386,12 @@ fn check_configurations(repo_root: &Path, copy: &Path, manifests: &[PathBuf]) ->
             continue;
         }
         // Paths of packages start from the directory above the one of the file
-        for (key, levels) in [("include", 1), ("paths", 2)] {
-            for name in named_paths(document.get(key)) {
+        for (is_file, levels, names) in [
+            (true, 1, named_paths(document.get("include"))),
+            (false, 2, named_paths(document.get("paths"))),
+            (false, 2, patch_paths(&document)),
+        ] {
+            for name in names {
                 let [named, copied] = [&file, &copied]
                     .map(|file| file.ancestors().nth(levels).unwrap_or(file).join(&name));
                 ensure!(
@@ -352,29 +399,15 @@ fn check_configurations(repo_root: &Path, copy: &Path, manifests: &[PathBuf]) ->
                     "the Cargo configuration '{}' names '{name}', which a copy of the checkout does not have",
                     file.display()
                 );
-                if key == "include" {
+                if is_file {
                     files.push((named, copied));
+                } else {
+                    packages.push(copied);
                 }
             }
         }
     }
-    Ok(())
-}
-
-/// The paths in a list of strings or of tables with a `path`.
-fn named_paths(list: Option<&Item>) -> Vec<String> {
-    let path_of = |table: &dyn TableLike| table.get("path")?.as_str().map(str::to_owned);
-    match list {
-        Some(Item::Value(Value::Array(list))) => list
-            .iter()
-            .filter_map(|value| match value {
-                Value::InlineTable(table) => path_of(table),
-                value => value.as_str().map(str::to_owned),
-            })
-            .collect(),
-        Some(Item::ArrayOfTables(tables)) => tables.iter().filter_map(|t| path_of(t)).collect(),
-        _ => Vec::new(),
-    }
+    Ok(packages)
 }
 
 /// Link to the copy of the same directory, which has the updated manifests, or to the
@@ -421,74 +454,6 @@ fn temporary_resolver_directory(parent: Option<&Path>) -> Result<tempfile::TempD
 /// Cargo leaves out.
 fn as_printed(path: &str) -> &str {
     path.strip_prefix("\\\\?\\").unwrap_or(path)
-}
-
-/// Why Cargo cannot refresh anything.
-#[derive(Debug)]
-enum CargoProblem {
-    Missing,
-    /// It is there and fails, for example because its toolchain is not installed.
-    Failed(String),
-}
-
-impl std::error::Error for CargoProblem {}
-
-impl fmt::Display for CargoProblem {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Missing => formatter.write_str("`cargo` could not be run"),
-            Self::Failed(reason) => formatter.write_str(reason),
-        }
-    }
-}
-
-fn check_cargo(directory: &Path) -> Result<(), CargoProblem> {
-    let output = Command::new("cargo").arg("--version").current_dir(directory).output().map_err(
-        |error| match error.kind() {
-            ErrorKind::NotFound => CargoProblem::Missing,
-            _ => CargoProblem::Failed(format!("`cargo` could not be started: {error}")),
-        },
-    )?;
-    if output.status.success() {
-        return Ok(());
-    }
-    // The first line says what is wrong, and the others can be long
-    let printed = String::from_utf8_lossy(&output.stderr);
-    let line = printed.lines().map(str::trim).find(|line| !line.is_empty());
-    let reason = line.map_or_else(|| output.status.to_string(), str::to_owned);
-    Err(CargoProblem::Failed(format!("`cargo --version` failed: {reason}")))
-}
-
-/// Refresh the lockfile of the workspace in the copy. `resolver.lockfile-path` can name a
-/// lockfile in another place, such as the checkout, so this sets it to the one in the copy.
-fn run_cargo_update(copy: &Path, manifest: &Path) -> Result<()> {
-    let format = ["--workspace", "--message-format", "plain"];
-    let root = run_cargo("locate-project", &format, manifest)?;
-    let lockfile = Path::new(root.trim()).with_file_name("Cargo.lock");
-    let directory = lockfile.parent().unwrap_or(copy);
-    ensure!(
-        directory.canonicalize()?.starts_with(copy.canonicalize()?),
-        "the workspace in '{}' is outside of the checkout",
-        directory.display()
-    );
-    let lockfile = Value::from(lockfile.to_str().context("the path is not UTF-8")?);
-    let setting = format!("resolver.lockfile-path = {lockfile}");
-    run_cargo("update", &["--workspace", "--config", &setting], manifest).map(drop)
-}
-
-fn run_cargo(command: &str, args: &[&str], manifest: &Path) -> Result<String> {
-    let directory = manifest.parent().context("manifest has no parent directory")?;
-    let output = Command::new("cargo")
-        .args([command, "--color", "never", "--manifest-path"])
-        .arg(manifest)
-        .args(args)
-        .current_dir(directory)
-        .output()
-        .context("failed to run it")?;
-    if !output.status.success() {
-        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
-    }
-    String::from_utf8(output.stdout).context("the output of cargo is not UTF-8")
 }
 
 fn discover_lockfile_manifests(repo_root: &Path) -> Vec<PathBuf> {
