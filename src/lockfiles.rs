@@ -3,7 +3,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -212,7 +211,7 @@ fn create_copy(
     manifests: &[PathBuf],
 ) -> Result<tempfile::TempDir> {
     let copy = temporary_resolver_directory(parent)?;
-    copy_resolver_inputs(repo_root, copy.path())?;
+    copy_checkout(repo_root, copy.path())?;
     check_configurations(repo_root, copy.path(), manifests)?;
     for update in manifest_updates {
         let file = copy.path().join(relative_repository_path(repo_root, &update.file)?);
@@ -243,12 +242,12 @@ fn refresh_copy(copy: &Path, repo_root: &Path, manifests: &[PathBuf]) -> Result<
     Ok(updates)
 }
 
-/// Copy what `cargo update` reads. It looks only at the names of Rust files, to
-/// find the targets of each package, so those are created empty. A linked file is
-/// copied like any other, because Cargo reads paths in it from where the link is.
-fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
+/// Give Cargo the whole checkout in the copy. Manifests and lockfiles, which change there,
+/// are new files. All others are links, because a configuration can name any of them, such as
+/// a package source or a certificate. Cargo reads paths in a file from where its link is.
+fn copy_checkout(repo_root: &Path, copy: &Path) -> Result<()> {
     let (mut links, mut skipped) = (Vec::new(), Vec::new());
-    let entries = WalkDir::new(repo_root).into_iter().filter_entry(|entry| {
+    let entries = WalkDir::new(repo_root).min_depth(1).into_iter().filter_entry(|entry| {
         let is_scanned = should_scan_entry(entry);
         if !is_scanned && !entry.file_name().to_string_lossy().starts_with('.') {
             skipped.push(entry.path().to_path_buf());
@@ -258,21 +257,40 @@ fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
     for entry in entries {
         let entry = entry.context("failed to list the repository")?;
         let path = entry.path();
-        if entry.file_type().is_symlink() && path.is_dir() {
+        let copied = copy.join(path.strip_prefix(repo_root)?);
+        let is_changed = matches!(entry.file_name().to_str(), Some("Cargo.toml" | "Cargo.lock"));
+        if entry.file_type().is_dir() {
+            fs::create_dir(&copied)
+        } else if path.is_dir() {
             links.push(path.to_path_buf());
+            continue;
+        } else if !path.is_file() {
+            continue;
+        } else if is_changed {
+            // Without the permissions of the original, which can be read-only
+            fs::read(path).and_then(|content| fs::write(&copied, content))
+        } else {
+            link_file(path, &copied)
         }
-        if path.is_file() {
-            copy_resolver_input(path, copy, path.strip_prefix(repo_root)?)
-                .with_context(|| format!("failed to copy '{}'", path.display()))?;
-        }
+        .with_context(|| format!("failed to copy '{}'", path.display()))?;
     }
-    links.iter().try_for_each(|link| copy_directory_link(repo_root, copy, link))?;
-    // The settings or a package source can be in a directory like `target`. Windows may not
-    // allow the link, which matters only if Cargo then misses something.
+    // Windows may not allow the link to a directory like `target`. That matters only if Cargo
+    // then misses something.
     for directory in &skipped {
         let _ = copy_directory_link(repo_root, copy, directory);
     }
-    Ok(())
+    links.iter().try_for_each(|link| copy_directory_link(repo_root, copy, link))
+}
+
+#[cfg(unix)]
+fn link_file(file: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(file, link)
+}
+
+/// Windows may not allow symbolic links, and hard links only on the same drive.
+#[cfg(windows)]
+fn link_file(file: &Path, link: &Path) -> std::io::Result<()> {
+    fs::hard_link(file, link).or_else(|_| fs::copy(file, link).map(drop))
 }
 
 /// The configurations in the checkout that Cargo reads for the manifests. It reads one in
@@ -289,22 +307,6 @@ fn configurations_for(repo_root: &Path, manifests: &[PathBuf]) -> BTreeSet<PathB
                 .find(|file| file.is_file())
         })
         .collect()
-}
-
-/// Copy a file with its contents, or only its name, if `cargo update` needs it.
-fn copy_resolver_input(file: &Path, copy: &Path, inside: &Path) -> std::io::Result<()> {
-    let extension = file.extension().and_then(OsStr::to_str);
-    let name = file.file_name().and_then(OsStr::to_str);
-    // The Cargo configuration can include any TOML file
-    let has_contents = extension == Some("toml")
-        || is_in_cargo_directory(inside)
-        || matches!(name, Some("Cargo.lock" | ".cargo-checksum.json" | "rust-toolchain"));
-    if !has_contents && extension != Some("rs") {
-        return Ok(());
-    }
-    let target = copy.join(inside);
-    fs::create_dir_all(target.parent().unwrap_or(copy))?;
-    if has_contents { fs::copy(file, &target).map(drop) } else { fs::write(&target, "") }
 }
 
 /// Stop if Cargo would not find a file or directory from the copy that a configuration of
@@ -362,26 +364,14 @@ fn named_paths(list: Option<&Item>) -> Vec<String> {
     }
 }
 
-fn is_in_cargo_directory(inside: &Path) -> bool {
-    inside.components().any(|part| part.as_os_str() == ".cargo")
-}
-
-/// Link to the same directory, or to the copy of a package, which can have an updated
-/// manifest. The copy of other directories is not complete, so a configuration always
-/// stays the one of the checkout. Without the link, Cargo could miss a package or use
-/// other settings than in the checkout.
+/// Link to the copy of the same directory, which has the updated manifests, or to the
+/// directory itself if it has no copy.
 fn copy_directory_link(repo_root: &Path, copy: &Path, link: &Path) -> Result<()> {
-    let inside = link.strip_prefix(repo_root)?;
-    let is_configuration = is_in_cargo_directory(inside);
-    let new_link = copy.join(inside);
-    fs::create_dir_all(new_link.parent().unwrap_or(copy))
-        .and_then(|()| {
-            let directory = link.canonicalize()?;
+    let new_link = copy.join(link.strip_prefix(repo_root)?);
+    link.canonicalize()
+        .and_then(|directory| {
             let copied = directory.strip_prefix(repo_root).map(|inside| copy.join(inside));
-            let target = copied
-                .ok()
-                .filter(|copied| !is_configuration && copied.is_dir())
-                .unwrap_or(directory);
+            let target = copied.ok().filter(|copied| copied.is_dir()).unwrap_or(directory);
             #[cfg(unix)]
             return std::os::unix::fs::symlink(target, new_link);
             #[cfg(windows)]

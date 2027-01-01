@@ -259,6 +259,61 @@ fn a_package_source_can_be_in_the_target_directory() {
     assert!(read(&dir, "Cargo.lock").contains(NEW_CHECKSUM));
 }
 
+/// A local registry has an index and packages that are not in directories of their own.
+#[test]
+fn a_local_registry_in_the_checkout_is_found() {
+    for is_included in [false, true] {
+        let dir = checkout();
+        track(dir.path(), "");
+        let index = dir.path().join("registry/index/le/af");
+        fs::create_dir_all(&index).expect("directory");
+        fs::write(dir.path().join("registry/leaf-1.1.0.crate"), "").expect("package");
+        let entry = format!(
+            "{{\"name\":\"leaf\",\"vers\":\"1.1.0\",\"deps\":[],\"cksum\":\"{NEW_CHECKSUM}\",\"features\":{{}},\"yanked\":false}}\n"
+        );
+        fs::write(index.join("leaf"), entry).expect("index");
+        let mut settings = read(&dir, ".cargo/config.toml")
+            .replace("directory = \"vendor\"", "local-registry = \"registry\"");
+        if is_included {
+            fs::write(dir.path().join(".cargo/source.toml"), settings).expect("configuration");
+            settings = String::from("include = [\"source.toml\"]\n");
+        }
+        fs::write(dir.path().join(".cargo/config.toml"), settings).expect("configuration");
+        let (server, _mocks) = server();
+        for args in [&["--cargo", "--create-pr", "--dry-run"][..], &["--cargo"]] {
+            assert_eq!(read(&dir, "Cargo.lock"), LOCKFILE);
+            let output = update_command(dir.path(), &server, None, args).output().expect("run");
+            assert!(output.status.success(), "{}", text(&output));
+            assert!(text(&output).contains("across 2 files"), "{}", text(&output));
+        }
+        assert!(read(&dir, "Cargo.lock").contains(NEW_CHECKSUM));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_preview_works_with_read_only_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = checkout();
+    track(dir.path(), "");
+    let files = [("Cargo.toml", MANIFEST), ("Cargo.lock", LOCKFILE)];
+    for (file, _) in files {
+        let permissions = fs::Permissions::from_mode(0o444);
+        fs::set_permissions(dir.path().join(file), permissions).expect("read-only");
+    }
+    let (server, _mocks) = server();
+    let args = ["--cargo", "--create-pr", "--dry-run"];
+    let output = update_command(dir.path(), &server, None, &args).output().expect("run");
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains("across 2 files"), "{}", text(&output));
+    for (file, content) in files {
+        assert_eq!(read(&dir, file), content);
+        let mode = dir.path().join(file).metadata().expect("metadata").permissions().mode();
+        assert_eq!(mode & 0o777, 0o444, "{file}");
+    }
+}
+
 /// A workspace whose member is a link to a directory, inside the checkout or outside.
 #[cfg(unix)]
 #[test]
