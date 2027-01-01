@@ -47,6 +47,34 @@ fn a_pull_request_needs_the_links_to_settings() {
     }
 }
 
+/// `..` goes up from where `jump` leads, and not from where it is.
+#[test]
+fn a_pull_request_needs_the_settings_behind_several_links() {
+    let content = SETTINGS.to_owned() + &patch_to("'member'");
+    for (on_base, is_same) in [(&*content, true), (SETTINGS, false)] {
+        let dir = checkout();
+        package(&dir, "member", MEMBER);
+        fs::create_dir_all(dir.path().join("settings/deep")).expect("directory");
+        fs::write(dir.path().join("settings/deep/file"), "").expect("file");
+        fs::write(dir.path().join("settings/real.toml"), &content).expect("settings");
+        fs::remove_file(dir.path().join(".cargo/config.toml")).expect("remove settings");
+        symlink("settings/deep", dir.path().join("jump")).expect("link");
+        symlink("../jump/../real.toml", dir.path().join(".cargo/config.toml")).expect("link");
+        track(dir.path(), "");
+        let files = [
+            ("Cargo.toml", MANIFEST),
+            ("Cargo.lock", LOCKFILE),
+            ("member/Cargo.toml", MEMBER),
+            (".cargo/config.toml", "-> ../jump/../real.toml"),
+            ("jump", "-> settings/deep"),
+            ("settings/real.toml", on_base),
+        ];
+        let Proposal { printed, succeeded, has_lockfile, .. } = propose(&dir, &files);
+        assert_eq!([succeeded, has_lockfile], [is_same; 2], "{printed}");
+        assert_eq!(printed.contains("'settings/real.toml' on the base"), !is_same, "{printed}");
+    }
+}
+
 #[test]
 fn a_pull_request_needs_the_link_to_a_package() {
     for (on_base, is_same) in [("-> real", true), ("-> other", false)] {

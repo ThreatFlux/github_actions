@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 
-use crate::{remote::relative_repository_path, resolver::joined};
+use crate::remote::relative_repository_path;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Tracking {
@@ -34,31 +34,42 @@ pub fn tracking(repo_root: &Path, lockfile: &Path) -> Tracking {
 
 /// The links in the checkout on the way to these files, and the files that they lead to. A file
 /// that does not exist is part of it, and one outside of the checkout is not.
-pub fn resolved(repo_root: &Path, files: BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
-    let mut all = BTreeSet::new();
-    for mut file in files {
-        if !file.starts_with(repo_root) {
-            file = file.canonicalize().unwrap_or(file);
+pub fn resolved(repo_root: &Path, files: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
+    files.iter().flat_map(|file| places_of(repo_root, file)).collect()
+}
+
+/// Follow a path like the system: after a link, `..` goes up from the place that it leads to.
+fn places_of(repo_root: &Path, file: &Path) -> Vec<PathBuf> {
+    /// As on Linux. Nothing exists behind a circle of links.
+    const MOST_LINKS: usize = 40;
+    let parts_of = |path: &Path| {
+        let parts = path.components().rev().map(|part| PathBuf::from(part.as_os_str()));
+        parts.collect::<Vec<_>>()
+    };
+    let (mut places, mut links) = (Vec::new(), 0);
+    let (mut place, mut rest) = (PathBuf::new(), parts_of(file));
+    while let Some(part) = rest.pop() {
+        if part == Path::new(".") {
+            continue;
         }
-        // A path through a link goes on from there. Nothing exists behind a circle of links
-        while file.starts_with(repo_root) && all.insert(file.clone()) {
-            let inside = file.ancestors().take_while(|path| *path != repo_root);
-            let Some(link) = inside.filter(|path| path.is_symlink()).last().map(Path::to_path_buf)
-            else {
-                break;
-            };
-            let (Ok(target), Ok(rest)) = (link.read_link(), file.strip_prefix(&link)) else {
-                break;
-            };
-            let next = joined(&joined(link.parent().unwrap_or(&link), &target), rest);
-            if link != file {
-                all.remove(&file);
-                all.insert(link);
+        if part == Path::new("..") {
+            place.pop();
+            continue;
+        }
+        // An absolute path replaces the place
+        let next = place.join(part);
+        match next.read_link() {
+            Ok(target) if links < MOST_LINKS => {
+                links += 1;
+                rest.extend(parts_of(&target));
+                places.push(next);
             }
-            file = next;
+            _ => place = next,
         }
     }
-    all
+    places.push(place);
+    places.retain(|place| place.starts_with(repo_root) && place != repo_root);
+    places
 }
 
 /// The files that Git tracks and the checkout does not have, relative to the repository.

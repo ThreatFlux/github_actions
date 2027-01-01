@@ -14,6 +14,7 @@ pub mod apt;
 mod base_files;
 pub mod cargo;
 mod cargo_configuration;
+mod checkout_copy;
 pub mod conventional;
 pub mod crates_io;
 pub mod github;

@@ -14,6 +14,7 @@ use crate::{
     base_files::BaseFiles,
     cargo::should_scan_entry,
     cargo_configuration::{Paths, check_configurations},
+    checkout_copy::create_copy,
     model::FileUpdate,
     remote::relative_repository_path,
     resolver::{CargoProblem, Workspace, cargo_home, check_cargo, local_packages},
@@ -290,22 +291,6 @@ fn settings_above(directory: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Copy the checkout with the updated manifests to a new directory.
-fn create_copy(
-    parent: Option<&Path>,
-    repo_root: &Path,
-    manifest_updates: &[FileUpdate],
-) -> Result<tempfile::TempDir> {
-    let copy = temporary_resolver_directory(parent)?;
-    copy_checkout(repo_root, copy.path())?;
-    for update in manifest_updates {
-        let file = copy.path().join(relative_repository_path(repo_root, &update.file)?);
-        fs::write(file, &update.updated_content)
-            .context("failed to write an updated Cargo manifest")?;
-    }
-    Ok(copy)
-}
-
 /// Refresh the lockfiles in the copy.
 fn refresh_copy(
     copy: &Path,
@@ -351,7 +336,7 @@ fn refresh_copy(
             updates.push(FileUpdate { file, updated_content });
         }
     }
-    let [sources, settings] = [sources, settings.all].map(|files| resolved(repo_root, files));
+    let [sources, settings] = [sources, settings.all].map(|files| resolved(repo_root, &files));
     Ok(Refresh { updates, sources, settings, lost })
 }
 
@@ -398,104 +383,6 @@ fn refresh_workspace(
         inside.map(|inside| repo_root.join(inside)).unwrap_or(file)
     };
     Ok(Some(used.into_iter().map(in_checkout).collect()))
-}
-
-/// Give Cargo the whole checkout in the copy. Manifests and lockfiles, which change there,
-/// are new files, and a link to a manifest leads to the new one. All others are links, because a
-/// configuration can name any of them, such as a package source or a certificate. Cargo reads
-/// paths in a file from where its link is.
-fn copy_checkout(repo_root: &Path, copy: &Path) -> Result<()> {
-    let (mut links, mut skipped) = (Vec::new(), Vec::new());
-    // The temporary directory can be in the checkout, and then the copy is as well
-    let own_directory = copy.canonicalize()?;
-    let entries = WalkDir::new(repo_root).min_depth(1).into_iter().filter_entry(|entry| {
-        if entry.path() == own_directory {
-            return false;
-        }
-        let is_scanned = should_scan_entry(entry);
-        if !is_scanned && !entry.file_name().to_string_lossy().starts_with('.') {
-            skipped.push(entry.path().to_path_buf());
-        }
-        is_scanned
-    });
-    for entry in entries {
-        let entry = entry.context("failed to list the repository")?;
-        let path = entry.path();
-        let copied = copy.join(path.strip_prefix(repo_root)?);
-        let is_manifest = entry.file_name() == "Cargo.toml";
-        if entry.file_type().is_dir() {
-            fs::create_dir(&copied)
-        } else if path.is_dir() || is_manifest && path.is_symlink() && path.is_file() {
-            links.push(path.to_path_buf());
-            continue;
-        } else if !path.is_file() {
-            continue;
-        } else if is_manifest || entry.file_name() == "Cargo.lock" {
-            // Without the permissions of the original, which can be read-only
-            fs::read(path).and_then(|content| fs::write(&copied, content))
-        } else {
-            link_file(path, &copied)
-        }
-        .with_context(|| format!("failed to copy '{}'", path.display()))?;
-    }
-    // Windows may not allow the link to a directory like `target`. That matters only if Cargo
-    // then misses something.
-    for directory in &skipped {
-        let _ = copy_link(repo_root, copy, directory);
-    }
-    links.iter().try_for_each(|link| copy_link(repo_root, copy, link))
-}
-
-#[cfg(unix)]
-fn link_file(file: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(file, link)
-}
-
-/// Windows may not allow symbolic links, and hard links only on the same drive.
-#[cfg(windows)]
-fn link_file(file: &Path, link: &Path) -> std::io::Result<()> {
-    fs::hard_link(file, link).or_else(|_| fs::copy(file, link).map(drop))
-}
-
-/// Link to the copy of the same directory or manifest, which has the updated versions, or to
-/// the original if it has no copy.
-fn copy_link(repo_root: &Path, copy: &Path, link: &Path) -> Result<()> {
-    let new_link = copy.join(link.strip_prefix(repo_root)?);
-    link.canonicalize()
-        .and_then(|original| {
-            let copied = original.strip_prefix(repo_root).map(|inside| copy.join(inside));
-            let target = copied.ok().filter(|copied| copied.exists()).unwrap_or(original);
-            #[cfg(windows)]
-            if target.is_dir() {
-                return std::os::windows::fs::symlink_dir(target, new_link);
-            }
-            link_file(&target, &new_link)
-        })
-        .with_context(|| format!("failed to copy the link '{}'", link.display()))
-}
-
-/// A private scratch directory for resolver inputs, including Cargo configuration.
-/// Without a `parent` it is in the system's temporary directory.
-fn temporary_resolver_directory(parent: Option<&Path>) -> Result<tempfile::TempDir> {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".github-actions-maintainer-");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // Create atomically with owner-only permissions: a copied manifest or Cargo
-        // config can be readable even when its original parent directory is private.
-        builder.permissions(fs::Permissions::from_mode(0o700));
-    }
-    parent
-        .map_or_else(|| builder.tempdir(), |parent| builder.tempdir_in(parent))
-        // The error itself names the directory that does not exist.
-        .map_err(|error| {
-            let parent = parent.map_or_else(
-                || String::from("the system's temporary directory"),
-                |parent| format!("'{}'", parent.display()),
-            );
-            anyhow!("failed to create a temporary directory in {parent}: {}", error.kind())
-        })
 }
 
 /// A path as Cargo prints it. On Windows, a canonical path starts with `\\?\`, which
@@ -577,18 +464,5 @@ mod tests {
     fn canonical_windows_paths_are_named_as_cargo_prints_them() {
         assert_eq!(super::as_printed(r"\\?\C:\work\demo"), r"C:\work\demo");
         assert_eq!(super::as_printed("/work/demo"), "/work/demo");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resolver_directory_is_private_and_removed_on_drop() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let directory = super::temporary_resolver_directory(None).expect("resolver directory");
-        let path = directory.path().to_path_buf();
-        let mode = directory.path().metadata().expect("metadata").permissions().mode();
-        assert_eq!(mode & 0o077, 0, "resolver inputs must not be visible to other users");
-        drop(directory);
-        assert!(!path.exists());
     }
 }
