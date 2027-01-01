@@ -24,8 +24,8 @@ pub struct PullRequestOptions {
     pub title: String,
     pub commit_message: String,
     /// The contents that updates were built from, by file. A listed file must
-    /// still have them on the base branch: an update replaces the whole file, so
-    /// it would drop any change made there in between.
+    /// still have them on the base branch, apart from the line ends: an update
+    /// replaces the whole file, so it would drop any change made there in between.
     pub sources: BTreeMap<PathBuf, String>,
 }
 
@@ -77,7 +77,8 @@ impl RemoteUpdatePublisher {
             self.github.branch_head_sha(&options.owner, &options.repo, &base_branch)?;
         let base_tree_sha =
             self.github.commit_tree_sha(&options.owner, &options.repo, &base_commit_sha)?;
-        base.ensure_unchanged(&self.github, file_updates, options, &base_tree_sha)?;
+        let file_updates =
+            base.ensure_unchanged(&self.github, file_updates, options, &base_tree_sha)?;
         let branch_name = options
             .branch_name
             .clone()
@@ -87,7 +88,7 @@ impl RemoteUpdatePublisher {
         self.github.create_branch(&options.owner, &options.repo, &branch_name, &base_commit_sha)?;
 
         let commit_sha =
-            self.commit_updates(file_updates, &base_commit_sha, &base_tree_sha, options)?;
+            self.commit_updates(&file_updates, &base_commit_sha, &base_tree_sha, options)?;
         self.github.update_branch(&options.owner, &options.repo, &branch_name, &commit_sha)?;
 
         let pull_request = self.github.create_pull_request(

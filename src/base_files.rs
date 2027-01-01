@@ -32,25 +32,32 @@ pub struct BaseFiles {
 }
 
 impl BaseFiles {
-    /// Stop if the base branch is not as the update needs it.
+    /// Stop if the base branch is not as the update needs it. Returns the updates with the line
+    /// ends that their files have there, which Git can change in a checkout.
     pub(crate) fn ensure_unchanged(
         &self,
         github: &GitHubClient,
         file_updates: &[FileUpdate],
         options: &PullRequestOptions,
         tree: &str,
-    ) -> Result<()> {
+    ) -> Result<Vec<FileUpdate>> {
         let (owner, repo) = (&options.owner, &options.repo);
         let mut files = TreeFiles::new(github, owner, repo, tree);
+        let mut file_updates = file_updates.to_vec();
         for (file, source) in &options.sources {
             let path = relative_repository_path(&options.repo_root, file)?;
-            let is_updated = file_updates.iter().any(|update| update.file == *file);
-            let sha = files.regular_file_sha(&path, is_updated)?;
+            let updates = file_updates.iter_mut().filter(|update| update.file == *file);
+            let mut updates = updates.peekable();
+            let sha = files.regular_file_sha(&path, updates.peek().is_some())?;
             let on_base = github.release_source_blob(owner, repo, &path, &sha)?;
+            let on_base = String::from_utf8_lossy(on_base.as_ref());
             ensure!(
-                on_base.as_ref() == source.as_bytes(),
+                with_short_line_ends(&on_base) == with_short_line_ends(source),
                 "'{path}' on the base branch differs from the file this update was built from; bring the checkout up to date with it and run again"
             );
+            for update in updates {
+                update.updated_content = with_line_ends_of(&on_base, &update.updated_content);
+            }
         }
         self.ensure_same_links(&mut files, github, options)?;
         self.ensure_absent(&mut files, options)?;
@@ -59,7 +66,7 @@ impl BaseFiles {
             ensure_known(known, &files)?;
             self.packages.ensure_same(&files)?;
         }
-        Ok(())
+        Ok(file_updates)
     }
 
     fn ensure_same_links(
@@ -96,6 +103,20 @@ impl BaseFiles {
             );
         }
         Ok(())
+    }
+}
+
+fn with_short_line_ends(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+/// A new text for a file with the line ends of the old one, unless that has both kinds.
+fn with_line_ends_of(old: &str, new: &str) -> String {
+    let (long, all) = (old.matches("\r\n").count(), old.matches('\n').count());
+    match long {
+        0 => with_short_line_ends(new),
+        long if long == all => with_short_line_ends(new).replace('\n', "\r\n"),
+        _ => new.to_owned(),
     }
 }
 

@@ -1,6 +1,7 @@
 //! Runs the built `update` command, with and without `cargo` on the `PATH`. The
 //! container action has no `cargo`.
 
+mod line_ends;
 #[cfg(unix)]
 mod links;
 mod missing;

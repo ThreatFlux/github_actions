@@ -8,7 +8,7 @@ use super::{
     ABSENT, LOCKFILE, MANIFEST, NEW_CHECKSUM, SETTINGS, checkout,
     packages::{MEMBER, Proposal, package, patch_to, propose, propose_with_home, toml_path},
     read, server,
-    sources::packaged_files,
+    sources::{PACKAGED, packaged_files},
     text, track, update,
 };
 
@@ -134,6 +134,36 @@ fn private_settings_do_not_hide_those_of_the_base_branch() {
         let Proposal { printed, has_lockfile, .. } = propose(&dir, &files);
         assert!(printed.contains(message), "{private}: {printed}");
         assert!(!has_lockfile, "{private}: {printed}");
+    }
+}
+
+/// A package in the source can be a link, which has to be on the base branch as well.
+#[test]
+fn a_pull_request_needs_the_link_to_a_packaged_version() {
+    let version = PACKAGED.replace("1.1.0", "1.1.1");
+    for (ignored, on_base, message) in [
+        ("", "-> ../packages/new", ""),
+        ("", "-> ../packages/other", "'vendor/new' is not the same link"),
+        ("/vendor/new", ABSENT, "the lockfile depends on 'vendor/new', which Git does not track"),
+    ] {
+        let dir = checkout();
+        package(&dir, "packages/new", &version);
+        let checksum = read(&dir, "vendor/leaf/.cargo-checksum.json");
+        fs::write(dir.path().join("packages/new/.cargo-checksum.json"), &checksum)
+            .expect("checksum");
+        symlink("../packages/new", dir.path().join("vendor/new")).expect("link");
+        track(dir.path(), ignored);
+        let files = [
+            ("Cargo.toml", MANIFEST),
+            ("Cargo.lock", LOCKFILE),
+            ("packages/new/Cargo.toml", &version),
+            ("packages/new/.cargo-checksum.json", &checksum),
+            ("vendor/new", on_base),
+        ];
+        let Proposal { printed, has_branch, has_lockfile, .. } = propose(&dir, &files);
+        assert!(printed.contains(message), "{on_base}: {printed}");
+        assert_eq!(has_branch, !message.contains("same link"), "{on_base}: {printed}");
+        assert_eq!(has_lockfile, message.is_empty(), "{on_base}: {printed}");
     }
 }
 

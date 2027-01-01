@@ -31,7 +31,7 @@ pub struct PackageSources {
 impl PackageSources {
     /// Read the sources in these `directories`, without those outside of the checkout. Also
     /// returns the symbolic links on the way to their files. Stop if Git does not track one of
-    /// the files, because the base branch then does not have it.
+    /// them, because the base branch then does not have it.
     pub fn read(
         repo_root: &Path,
         directories: &BTreeMap<PathBuf, bool>,
@@ -63,7 +63,9 @@ impl PackageSources {
         let files: BTreeSet<String> = relative(&files)?;
         sources.links = relative(&links)?;
         let tracked = listed_files(repo_root, &[]).into_iter().collect::<BTreeSet<_>>();
-        if let Some(file) = files.iter().find(|file| !tracked.contains(Path::new(file))) {
+        if let Some(file) =
+            sources.links.iter().chain(&files).find(|file| !tracked.contains(Path::new(file)))
+        {
             bail!("the lockfile depends on '{file}', which Git does not track");
         }
         let hashes = hashes_of(repo_root, &files)?;
