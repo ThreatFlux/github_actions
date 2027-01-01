@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    fmt, fs,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -103,10 +103,16 @@ pub fn refresh_lockfiles(
         return Ok(Vec::new());
     }
     let manifests = discover_lockfile_manifests(&repo_root);
-    ensure!(
-        manifests.is_empty() || cargo_runs(&repo_root),
-        "cargo updates also refresh Cargo.lock, and `cargo` could not be run; no file was changed. Install cargo, or open a pull request (`create-pr`) instead. The container action has no cargo"
-    );
+    if manifests.is_empty() {
+        return Ok(Vec::new());
+    }
+    check_cargo(&repo_root).map_err(|problem| {
+        let step = match problem {
+            CargoProblem::Missing => "Install cargo, which the container action does not have",
+            CargoProblem::Failed(_) => "Correct that",
+        };
+        anyhow!("cargo updates also refresh Cargo.lock, and {problem}; no file was changed. {step}, or open a pull request instead (`--create-pr`, or `create-pr` in the action)")
+    })?;
     refresh_in_copy(repo_root.parent(), &repo_root, manifest_updates, &manifests)
         .context("Cargo.lock could not be refreshed; no file was changed")
 }
@@ -154,7 +160,7 @@ fn refresh_in_copy(
     if manifests.is_empty() {
         return Ok(Vec::new());
     }
-    ensure!(cargo_runs(repo_root), "`cargo` could not be run");
+    check_cargo(repo_root)?;
     let first = match create_copy(parent, repo_root, manifest_updates, manifests) {
         Ok(copy) => match refresh_copy(copy.path(), repo_root, manifests) {
             Err(error) if is_below_a_manifest(repo_root) => error,
@@ -247,7 +253,12 @@ fn refresh_copy(copy: &Path, repo_root: &Path, manifests: &[PathBuf]) -> Result<
 /// a package source or a certificate. Cargo reads paths in a file from where its link is.
 fn copy_checkout(repo_root: &Path, copy: &Path) -> Result<()> {
     let (mut links, mut skipped) = (Vec::new(), Vec::new());
+    // The temporary directory can be in the checkout, and then the copy is as well
+    let own_directory = copy.canonicalize()?;
     let entries = WalkDir::new(repo_root).min_depth(1).into_iter().filter_entry(|entry| {
+        if entry.path() == own_directory {
+            return false;
+        }
         let is_scanned = should_scan_entry(entry);
         if !is_scanned && !entry.file_name().to_string_lossy().starts_with('.') {
             skipped.push(entry.path().to_path_buf());
@@ -410,12 +421,38 @@ fn as_printed(path: &str) -> &str {
     path.strip_prefix("\\\\?\\").unwrap_or(path)
 }
 
-fn cargo_runs(directory: &Path) -> bool {
-    Command::new("cargo")
+/// Why Cargo cannot refresh anything.
+#[derive(Debug)]
+enum CargoProblem {
+    Missing,
+    /// It is there and fails, for example because of a toolchain that is not installed.
+    Failed(String),
+}
+
+impl std::error::Error for CargoProblem {}
+
+impl fmt::Display for CargoProblem {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing => formatter.write_str("`cargo` could not be run"),
+            Self::Failed(reason) => write!(formatter, "`cargo --version` failed: {reason}"),
+        }
+    }
+}
+
+fn check_cargo(directory: &Path) -> Result<(), CargoProblem> {
+    let output = Command::new("cargo")
         .arg("--version")
         .current_dir(directory)
         .output()
-        .is_ok_and(|output| output.status.success())
+        .map_err(|_| CargoProblem::Missing)?;
+    if output.status.success() {
+        return Ok(());
+    }
+    // The first line says what is wrong, and the others can be long
+    let printed = String::from_utf8_lossy(&output.stderr);
+    let line = printed.lines().map(str::trim).find(|line| !line.is_empty());
+    Err(CargoProblem::Failed(line.map_or_else(|| output.status.to_string(), str::to_owned)))
 }
 
 /// Refresh the lockfile of the workspace in the copy. `resolver.lockfile-path` can name a

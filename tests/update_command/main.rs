@@ -227,6 +227,33 @@ fn applying_without_cargo_changes_no_file() {
     }
 }
 
+/// As with a toolchain file that names a toolchain which is not installed.
+#[cfg(unix)]
+#[test]
+fn a_cargo_that_fails_is_not_reported_as_missing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, path) = (checkout(), path_with_git());
+    track(dir.path(), "");
+    let cargo = path.path().join("cargo");
+    let script = "#!/bin/sh\necho >&2\necho 'error: toolchain 1.0 is not installed' >&2\necho 'help: more' >&2\nexit 1\n";
+    fs::write(&cargo, script).expect("script");
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("executable");
+    let (server, _mocks) = server();
+    let output = update(dir.path(), &server, Some(path.path()), &["--cargo"]);
+    let printed = text(&output);
+    assert!(!output.status.success(), "{printed}");
+    assert!(printed.contains("`cargo --version` failed: error: toolchain 1.0 is not installed"));
+    assert!(printed.contains("no file was changed") && printed.contains("`--create-pr`"));
+    assert!(!printed.contains("Install cargo") && !printed.contains("help: more"), "{printed}");
+    assert_eq!(read(&dir, "Cargo.toml"), MANIFEST);
+    assert_eq!(read(&dir, "Cargo.lock"), LOCKFILE);
+
+    let args = ["--cargo", "--create-pr", "--dry-run"];
+    let printed = text(&update(dir.path(), &server, Some(path.path()), &args));
+    assert!(printed.contains("Reason: `cargo --version` failed: error: toolchain"), "{printed}");
+}
+
 #[test]
 fn applying_without_a_lockfile_needs_no_cargo() {
     let (dir, empty) = (checkout(), tempfile::tempdir().expect("tempdir"));

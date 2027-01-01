@@ -290,6 +290,34 @@ fn a_local_registry_in_the_checkout_is_found() {
     }
 }
 
+/// The workspace above claims a copy next to the checkout, so this one is in the temporary
+/// directory, which is a part of the checkout.
+#[test]
+fn the_temporary_directory_can_be_in_the_checkout() {
+    let dir = checkout_below_settings();
+    fs::remove_dir_all(dir.path().join(".cargo")).expect("remove configuration");
+    let workspace = "[workspace]\nmembers = []\nexclude = [\"app\"]\nresolver = \"3\"\n";
+    fs::write(dir.path().join("Cargo.toml"), workspace).expect("workspace");
+    let (app, temporary) = (dir.path().join("app"), dir.path().join("app/tmp"));
+    track(&app, "tmp");
+    fs::create_dir(&temporary).expect("directory");
+    fs::write(temporary.join("other"), "").expect("file");
+    let (server, _mocks) = server();
+    for args in [&["--cargo", "--create-pr", "--dry-run"][..], &["--cargo"]] {
+        assert_eq!(read(&dir, "app/Cargo.toml"), MANIFEST);
+        assert_eq!(read(&dir, "app/Cargo.lock"), LOCKFILE);
+        let output = update_command(&app, &server, None, args)
+            .env("CARGO_HOME", dir.path().join("home"))
+            .envs(["TMPDIR", "TMP", "TEMP"].map(|name| (name, &temporary)))
+            .output()
+            .expect("run the command");
+        assert!(output.status.success(), "{}", text(&output));
+        assert!(text(&output).contains("across 2 files"), "{}", text(&output));
+        assert_eq!(fs::read_dir(&temporary).expect("directory").count(), 1);
+    }
+    assert!(read(&dir, "app/Cargo.lock").contains(NEW_CHECKSUM));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_preview_works_with_read_only_files() {
