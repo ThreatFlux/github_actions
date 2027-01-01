@@ -263,7 +263,7 @@ pub fn source_paths(document: &DocumentMut) -> Vec<String> {
 
 /// The paths of the dependencies in a manifest, without those for tests. Nothing if one is
 /// inherited from a workspace.
-pub fn path_dependencies(manifest: &DocumentMut) -> Option<Vec<String>> {
+fn path_dependencies(manifest: &DocumentMut) -> Option<Vec<String>> {
     let targets = manifest.get("target").and_then(Item::as_table_like);
     let targets =
         targets.into_iter().flat_map(|all| all.iter().filter_map(|(_, one)| one.as_table_like()));

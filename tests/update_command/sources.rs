@@ -115,7 +115,8 @@ fn an_updated_package_source_must_be_in_the_copy() {
 /// The files that decide on a lockfile in `vendor/`, with their contents.
 pub fn packaged_files(dir: &TempDir) -> Vec<(String, String)> {
     let packages = fs::read_dir(dir.path().join("vendor")).expect("source");
-    let names = packages.map(|package| package.expect("package").file_name());
+    let packages = packages.map(|package| package.expect("package"));
+    let names = packages.filter(|package| package.path().is_dir()).map(|dir| dir.file_name());
     let names = names.map(|name| name.into_string().expect("name")).collect::<Vec<_>>();
     let files = names.iter().flat_map(|name| {
         ["Cargo.toml", ".cargo-checksum.json"].map(|file| format!("vendor/{name}/{file}"))
@@ -194,6 +195,30 @@ fn a_pull_request_needs_the_same_package_source() {
             "{case}: {printed}"
         );
         assert!(message.is_none_or(|message| printed.contains(message)), "{case}: {printed}");
+    }
+}
+
+/// A package can take only its version from a workspace, here the one in the package source.
+#[test]
+fn a_pull_request_needs_the_same_inherited_version() {
+    let workspace = |version: &str| {
+        format!("[workspace]\nmembers = [\"leaf\"]\n[workspace.package]\nversion = \"{version}\"\n")
+    };
+    for (home, version, is_same) in [
+        (".cargo", "1.1.0", true),
+        (".cargo", "1.1.1", false),
+        ("cargo-home", "1.1.0", true),
+        ("cargo-home", "1.1.1", false),
+    ] {
+        let dir = checkout();
+        let inheriting = PACKAGED.replace("version = \"1.1.0\"", "version.workspace = true");
+        package(&dir, "vendor/leaf", &inheriting);
+        fs::write(dir.path().join("vendor/Cargo.toml"), workspace("1.1.0")).expect("workspace");
+        let on_base = workspace(version);
+        let Proposal { printed, has_branch, has_lockfile, .. } =
+            propose_with_change(&dir, home, ("vendor/Cargo.toml", &on_base));
+        assert_eq!([has_branch, has_lockfile], [is_same; 2], "{home}, {version}: {printed}");
+        assert_eq!(printed.contains("'vendor/Cargo.toml' on the base"), !is_same, "{printed}");
     }
 }
 
