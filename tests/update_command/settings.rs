@@ -81,31 +81,39 @@ fn a_checkout_can_be_excluded_from_a_workspace_above() {
     assert!(read(&dir, "app/Cargo.lock").contains(NEW_CHECKSUM));
 }
 
-/// The configuration is a link in `app/.cargo`, or that directory is one.
+/// The configuration is a link in `app/.cargo`, or that directory is one. It leads to a
+/// directory outside the checkout or inside, which also has a Rust file.
 #[cfg(unix)]
 #[test]
 fn linked_settings_of_the_checkout_apply() {
     use std::os::unix::fs::symlink;
 
-    for is_directory in [false, true] {
+    for (is_directory, place) in
+        [(false, "shared"), (false, "app/shared"), (true, "shared"), (true, "app/shared")]
+    {
         let dir = checkout_below_settings();
-        let (shared, link) = (dir.path().join("shared"), dir.path().join("app/.cargo"));
+        let (shared, link) = (dir.path().join(place), dir.path().join("app/.cargo"));
         fs::rename(dir.path().join(".cargo"), &shared).expect("move configuration");
-        let settings = read(&dir, "shared/config.toml");
+        fs::write(shared.join("helper.rs"), "").expect("Rust file");
+        let settings = fs::read_to_string(shared.join("config.toml")).expect("configuration");
         let vendor = dir.path().join("vendor").display().to_string();
-        fs::write(shared.join("config.toml"), settings.replace("vendor", &vendor)).expect("path");
+        // Cargo says nothing if an optional file is missing
+        let include = "include = [{ path = \"source.toml\", optional = true }]\n";
+        fs::write(shared.join("config.toml"), include).expect("configuration");
+        let source = if is_directory { &shared } else { &link };
         let link = if is_directory {
             symlink(&shared, &link).expect("link");
-            link
+            link.clone()
         } else {
             fs::create_dir(&link).expect("directory");
             symlink(shared.join("config.toml"), link.join("config.toml")).expect("link");
             link.join("config.toml")
         };
+        fs::write(source.join("source.toml"), settings.replace("vendor", &vendor)).expect("source");
 
         let (server, _mocks) = server();
         let (succeeded, printed) = update_app(&dir, &server);
-        assert!(!succeeded, "{printed}");
+        assert!(!succeeded, "{place}: {printed}");
         assert!(printed.contains("no matching package named `leaf` found"), "{printed}");
         assert_eq!(read(&dir, "app/Cargo.toml"), MANIFEST);
         assert_eq!(read(&dir, "app/Cargo.lock"), LOCKFILE);
@@ -119,17 +127,23 @@ fn linked_settings_of_the_checkout_apply() {
 
 #[test]
 fn included_settings_of_the_checkout_apply() {
-    let dir = checkout_below_settings();
-    let app = dir.path().join("app/.cargo");
-    fs::rename(dir.path().join(".cargo"), &app).expect("move configuration");
-    let source = read(&dir, "app/.cargo/config.toml").replace("vendor", "../vendor");
-    fs::write(app.join("source.toml"), source).expect("source");
-    fs::write(app.join("config.toml"), "include = [\"source.toml\"]\n").expect("configuration");
-    let (server, _mocks) = server();
-    let (succeeded, printed) = update_app(&dir, &server);
-    assert!(!succeeded, "{printed}");
-    assert!(printed.contains("no matching package named `leaf` found"), "{printed}");
-    assert_eq!(read(&dir, "app/Cargo.lock"), LOCKFILE);
+    for included in ["source.toml", "../settings/source.toml"] {
+        let dir = checkout_below_settings();
+        let app = dir.path().join("app/.cargo");
+        fs::rename(dir.path().join(".cargo"), &app).expect("move configuration");
+        fs::create_dir(dir.path().join("app/settings")).expect("directory");
+        let vendor = dir.path().join("vendor").display().to_string().replace('\\', "/");
+        let source = read(&dir, "app/.cargo/config.toml").replace("vendor", &vendor);
+        fs::write(app.join(included), source).expect("source");
+        let include = format!("include = [{{ path = \"{included}\", optional = true }}]\n");
+        fs::write(app.join("config.toml"), include).expect("configuration");
+        let (server, _mocks) = server();
+        let (succeeded, printed) = update_app(&dir, &server);
+        assert!(!succeeded, "{included}: {printed}");
+        assert!(printed.contains("no matching package named `leaf` found"), "{printed}");
+        assert_eq!(read(&dir, "app/Cargo.toml"), MANIFEST);
+        assert_eq!(read(&dir, "app/Cargo.lock"), LOCKFILE);
+    }
 }
 
 /// A workspace whose member is a link to a directory, inside the checkout or outside.
@@ -167,7 +181,11 @@ fn a_pull_request_with_a_missing_version_names_the_reason() {
     let _base = base(&mut server, &[("Cargo.toml", MANIFEST), ("Cargo.lock", LOCKFILE)]);
     let manifest = blob(&mut server, r#"leaf = \\"1\.1\.0"#, 1);
     let lockfile = blob(&mut server, "name = .{1,2}leaf", 0);
-    let note = Matcher::Regex(String::from("does not update `Cargo.lock`"));
+    let note = Matcher::AllOf(
+        ["does not update `Cargo.lock`", "The warning in the log .*correct the version or the"]
+            .map(|text| Matcher::Regex(text.to_owned()))
+            .into(),
+    );
     let pull = pull_request(&mut server, note);
     let (succeeded, printed) =
         update_app_with(&dir, &server, &[&PROPOSE[..], &["--cargo"]].concat());

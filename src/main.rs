@@ -588,7 +588,10 @@ fn lockfile_note(plan: &LockfilePlan) -> Option<String> {
     // A workflow command ends at the end of the line.
     let reason = plan.reason.split_whitespace().collect::<Vec<_>>().join(" ");
     println!("::warning::{note} Reason: {reason}");
-    Some(note)
+    // The output of Cargo can name local paths and package sources, so it stays in the log.
+    Some(format!(
+        "{note} The warning in the log of the run that opened it has the reason. If Cargo could not find a version, correct the version or the package source first."
+    ))
 }
 
 fn parse_labels(raw: &str) -> Vec<String> {

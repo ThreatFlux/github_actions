@@ -137,7 +137,7 @@ Cargo update support currently manages registry-backed dependencies that declare
 
 The updater preserves the existing requirement operator where possible and skips unsupported forms such as multi-range requirements, `path` dependencies, `git` dependencies, and `workspace = true` references.
 
-Applying cargo updates to a checkout also refreshes each `Cargo.lock` with `cargo update --workspace`. `cargo` must be on the `PATH` only when a manifest changes and there is such a lockfile. All updates are planned before the first file is written, so a run without `cargo`, or one that fails to resolve a version, changes nothing. If a write fails later, the files written so far are put back where possible; inspect every file that the error names as possibly incomplete before you run the update again. `--dry-run` names the lockfiles but does not check whether they resolve. The container action has no `cargo`: use `create-pr` or `dry-run` for cargo updates there.
+Applying cargo updates to a checkout also refreshes each `Cargo.lock` with `cargo update --workspace`. `cargo` must be on the `PATH` only when a manifest changes and there is such a lockfile. All updates are planned before the first file is written, so a run without `cargo`, or one that fails to resolve a version, changes nothing. If a write fails later, the files written so far are put back where possible; inspect every file that the error names as possibly incomplete before you run the update again. With `--dry-run` alone, the run names the lockfiles but does not check whether they resolve. With `--create-pr --dry-run` it does: it refreshes them in a temporary copy if there is `cargo`, counts those that Git tracks and that change, and warns if they do not resolve. It opens no pull request and does not compare anything with the base branch. The container action has no `cargo`: use `create-pr` or `dry-run` for cargo updates there.
 
 A pull request opened with `--create-pr` contains the refreshed `Cargo.lock` files that Git tracks, and a warning names each one that it does not. Every changed manifest, and every refreshed lockfile, even one that the refresh leaves as it is, must be the same in the checkout as on the base branch, with or without `cargo`; otherwise the run fails before it creates a branch.
 
@@ -146,7 +146,7 @@ The lockfiles are refreshed in a temporary copy next to the checkout, which stay
 When the refresh fails, for example because a version cannot be found, the outcome depends on the run:
 
 - Applying updates to a checkout fails and writes nothing.
-- `--create-pr` still opens a pull request, which changes the manifests only. The run prints a warning with the reason, and the pull request names each lockfile that needs `cargo update --workspace` before builds with `--locked` pass. Correct the version or the package source first if Cargo could not find a version. The same happens when `cargo` or `git` is missing, so always in the container action.
+- `--create-pr` still opens a pull request, which changes the manifests only. The run prints a warning with the reason, and the pull request names each lockfile that needs `cargo update --workspace` before builds with `--locked` pass. The pull request points to that warning. If Cargo could not find a version, correct the version or the package source first. The same happens when `cargo` or `git` is missing, so always in the container action.
 
 Policy scanning reports:
 

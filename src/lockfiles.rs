@@ -251,18 +251,13 @@ fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
             links.push(path.to_path_buf());
         }
         let inside = path.strip_prefix(repo_root)?;
-        // The Cargo configuration can include other files of its directory
-        let is_configuration = inside.components().any(|part| part.as_os_str() == ".cargo");
-        let has_contents = is_configuration
+        // The Cargo configuration can include any TOML file
+        let is_toml = path.extension().is_some_and(|extension| extension == "toml");
+        let has_contents = is_toml
+            || is_in_cargo_directory(inside)
             || matches!(
                 entry.file_name().to_str(),
-                Some(
-                    "Cargo.toml"
-                        | "Cargo.lock"
-                        | ".cargo-checksum.json"
-                        | "rust-toolchain"
-                        | "rust-toolchain.toml"
-                )
+                Some("Cargo.lock" | ".cargo-checksum.json" | "rust-toolchain")
             );
         let is_rust = path.extension().is_some_and(|extension| extension == "rs");
         if !path.is_file() || !(has_contents || is_rust) {
@@ -282,15 +277,26 @@ fn copy_resolver_inputs(repo_root: &Path, copy: &Path) -> Result<()> {
     links.iter().try_for_each(|link| copy_directory_link(repo_root, copy, link))
 }
 
-/// Link to the same directory, or to its copy if it has one. Without the link, Cargo
-/// could miss a package or use other settings than in the checkout.
+fn is_in_cargo_directory(inside: &Path) -> bool {
+    inside.components().any(|part| part.as_os_str() == ".cargo")
+}
+
+/// Link to the same directory, or to the copy of a package, which can have an updated
+/// manifest. The copy of other directories is not complete, so a configuration always
+/// stays the one of the checkout. Without the link, Cargo could miss a package or use
+/// other settings than in the checkout.
 fn copy_directory_link(repo_root: &Path, copy: &Path, link: &Path) -> Result<()> {
-    let new_link = copy.join(link.strip_prefix(repo_root)?);
+    let inside = link.strip_prefix(repo_root)?;
+    let is_configuration = is_in_cargo_directory(inside);
+    let new_link = copy.join(inside);
     fs::create_dir_all(new_link.parent().unwrap_or(copy))
         .and_then(|()| {
             let directory = link.canonicalize()?;
             let copied = directory.strip_prefix(repo_root).map(|inside| copy.join(inside));
-            let target = copied.ok().filter(|copied| copied.is_dir()).unwrap_or(directory);
+            let target = copied
+                .ok()
+                .filter(|copied| !is_configuration && copied.is_dir())
+                .unwrap_or(directory);
             #[cfg(unix)]
             return std::os::unix::fs::symlink(target, new_link);
             #[cfg(windows)]
