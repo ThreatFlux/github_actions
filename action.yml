@@ -218,11 +218,11 @@ runs:
   # container actions.
   #
   # Older binaries ignore variables they do not know. They would run an ordinary
-  # update instead of the version pins, so that update uses a command name they
-  # reject. An input that needs version-pins is refused without it on every image,
+  # update instead of the version pins, or release without dating the changelog,
+  # so both use a command name they reject. An input that needs version-pins is refused without it on every image,
   # by a command name that no binary knows. An empty version-pins is unset.
   args:
-    - ${{ (inputs.version-pins == '' || inputs.version-pins == 'false') && (inputs.version-pins-file != '' || inputs.expected-update-digest != '') && 'version-pins-file-and-expected-update-digest-need-version-pins' || inputs.command == 'update' && inputs.version-pins != '' && inputs.version-pins != 'false' && 'guarded-update' || inputs.command }}
+    - ${{ (inputs.version-pins == '' || inputs.version-pins == 'false') && (inputs.version-pins-file != '' || inputs.expected-update-digest != '') && 'version-pins-file-and-expected-update-digest-need-version-pins' || inputs.command == 'update' && inputs.version-pins != '' && inputs.version-pins != 'false' && 'guarded-update' || inputs.command == 'release' && inputs.changelog-file != '' && 'guarded-release' || inputs.command }}
     - --repo
     - ${{ inputs.repo }}
     - --token

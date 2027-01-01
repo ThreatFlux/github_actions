@@ -104,6 +104,11 @@ def done_marker(target: Target) -> str:
     return f"{MARKER} {target.head} -->"
 
 
+def has_pictures(target: Target, comment: dict | None) -> bool:
+    """Say whether this comment holds the pictures of the commit."""
+    return comment is not None and comment["body"].startswith(done_marker(target))
+
+
 def parent_of(repository: str, head: str, api: Api) -> str:
     """Return the commit a release proposal was built on, which is its first parent."""
     parents = api("GET", f"repos/{repository}/git/commits/{head}")["parents"]
@@ -245,8 +250,7 @@ def plan(args: argparse.Namespace, api: Api = github) -> int:
     parse_commands(args.commands)
     base = parent_of(args.repository, args.head, api)
     target = Target(args.repository, args.pull, base, args.head)
-    previous = own_comment(target, api)
-    needed = previous is None or not previous["body"].startswith(done_marker(target))
+    needed = not has_pictures(target, own_comment(target, api))
     print(f"Pictures for {target.head} on #{target.pull}: {'needed' if needed else 'already there'}")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"needed={str(needed).lower()}\nbase={base}\n")
@@ -258,6 +262,11 @@ def publish(args: argparse.Namespace, api: Api = github) -> int:
     target = Target(args.repository, args.pull, args.base, args.head)
     if not is_current(target, api):
         print(f"#{target.pull} no longer proposes {target.head}; its next run makes the pictures")
+        return 0
+    # Another run for this commit can finish while this one builds. Publishers of
+    # one pull request take turns, so its pictures are already there by now.
+    if has_pictures(target, own_comment(target, api)):
+        print(f"#{target.pull} already has the pictures of {target.head}")
         return 0
     try:
         if not args.captured:

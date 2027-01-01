@@ -30,6 +30,41 @@ fn proposal_options(temp_dir: &TempDir) -> ReleaseOptions {
     release_options
 }
 
+/// The changelog of the released commit, which the checkout need not match.
+fn mock_changelog_at_base(server: &mut ServerGuard, changelog: &str) -> Vec<Mock> {
+    let tree = r#"{"tree":[{"path":"CHANGELOG.md","mode":"100644","type":"blob","sha":"basechangelog"}],"truncated":false}"#;
+    [("git/trees/basecommitsha?recursive=1", tree), ("git/blobs/basechangelog", changelog)]
+        .into_iter()
+        .map(|(path, body)| {
+            server
+                .mock("GET", format!("/repos/acme/demo/{path}").as_str())
+                .with_status(200)
+                .with_body(body)
+                .create()
+        })
+        .collect()
+}
+
+/// The released commit holds these files, but no changelog.
+fn mock_cargo_files_at_base(server: &mut ServerGuard) -> Vec<Mock> {
+    let entries = ["Cargo.toml", "Cargo.lock", "pin.txt"].map(|path| {
+        serde_json::json!({"path": path, "mode": "100644", "type": "blob", "sha": "anyblob"})
+    });
+    let tree = serde_json::json!({"tree": entries, "truncated": false}).to_string();
+    vec![
+        server
+            .mock("GET", "/repos/acme/demo/git/trees/basecommitsha?recursive=1")
+            .with_status(200)
+            .with_body(tree)
+            .create(),
+        server
+            .mock("GET", "/repos/acme/demo/git/blobs/anyblob")
+            .with_status(200)
+            .with_body("text\n")
+            .create(),
+    ]
+}
+
 /// Accepts the version bump and a changelog whose new section is dated `date`.
 fn mock_proposed_files(server: &mut ServerGuard, date: &str) -> Vec<Mock> {
     vec![
@@ -77,6 +112,7 @@ fn a_proposal_dates_the_changelog_section_it_releases() {
     let mut server = Server::new();
     let _analysis = mock_analysis(&mut server, 2, FEAT_AND_FIX);
     let _branch = mock_missing_release_branch(&mut server);
+    let _source = mock_changelog_at_base(&mut server, CHANGELOG);
     let files = mock_proposed_files(&mut server, &changelog::today());
     let commit = server
         .mock("POST", "/repos/acme/demo/git/commits")
@@ -145,6 +181,7 @@ fn a_later_run_on_the_same_base_keeps_the_proposed_date() {
     let temp_dir = fixture_repo_with_changelog();
     let mut server = Server::new();
     let _analysis = mock_analysis(&mut server, 2, FEAT_AND_FIX);
+    let _source = mock_changelog_at_base(&mut server, CHANGELOG);
     let files = mock_proposed_files(&mut server, "2026-12-30");
     mock_open_dated_proposal(&mut server);
     let commit = server.mock("POST", "/repos/acme/demo/git/commits").expect(0).create();
@@ -157,6 +194,50 @@ fn a_later_run_on_the_same_base_keeps_the_proposed_date() {
         mock.assert();
     }
     commit.assert();
+}
+
+/// The checkout is a commit behind. The entry that only the released commit has
+/// must be in the proposal.
+#[test]
+fn a_stale_checkout_does_not_undo_newer_entries() {
+    let temp_dir = fixture_repo_with_changelog();
+    let mut server = Server::new();
+    let _analysis = mock_analysis(&mut server, 2, FEAT_AND_FIX);
+    let _source = mock_changelog_at_base(
+        &mut server,
+        &CHANGELOG.replace("- A bug.\n", "- A bug.\n- A newer one.\n"),
+    );
+    let _files = mock_proposed_files(&mut server, "2026-12-30");
+    mock_open_dated_proposal(&mut server);
+    let newer = server
+        .mock("POST", "/repos/acme/demo/git/blobs")
+        .match_body(Matcher::Regex(
+            r"## \[0\.3\.0\] - 2026-12-30\\n\\n### Fixed\\n\\n- A bug\.\\n- A newer one\.\\n"
+                .into(),
+        ))
+        .with_status(201)
+        .with_body(r#"{"sha":"changelogblobsha"}"#)
+        .create();
+
+    propose(&server, &temp_dir);
+
+    newer.assert();
+}
+
+#[test]
+fn a_changelog_that_the_released_commit_lacks_stops_the_release() {
+    let temp_dir = fixture_repo_with_changelog();
+    let mut server = Server::new();
+    let _analysis = mock_analysis(&mut server, 1, FEAT_AND_FIX);
+    let _branch = mock_missing_release_branch(&mut server);
+    let _source = mock_cargo_files_at_base(&mut server);
+    let blobs = server.mock("POST", "/repos/acme/demo/git/blobs").expect(0).create();
+
+    let error =
+        publisher(&server).release(&proposal_options(&temp_dir)).expect_err("untracked changelog");
+
+    assert!(format!("{error:#}").contains("not a regular file at basecommitsha"), "{error:#}");
+    blobs.assert();
 }
 
 #[test]
@@ -186,6 +267,7 @@ fn a_changelog_that_the_release_rewrites_is_refused_before_any_write() {
         let mut server = Server::new();
         let _analysis = mock_analysis(&mut server, 1, FEAT_AND_FIX);
         let _branch = mock_missing_release_branch(&mut server);
+        let _source = mock_cargo_files_at_base(&mut server);
         let blobs = server.mock("POST", "/repos/acme/demo/git/blobs").expect(0).create();
         let mut release_options = proposal_options(&temp_dir);
         release_options.changelog_file = Some(PathBuf::from(path));

@@ -679,6 +679,11 @@ impl ReleasePublisher {
     /// The changelog with its section for `version`, listing `notes` when
     /// nothing is under `Unreleased`.
     ///
+    /// The text comes from `base`, the commit that is released, because it
+    /// replaces the whole file there. A checkout of an older commit, or one with
+    /// local changes, would undo what others wrote. The checkout only says which
+    /// file it is.
+    ///
     /// A proposal that already stands on `base` keeps its date. Without that
     /// its contents would change every day, and each change needs new checks
     /// and a new review.
@@ -698,10 +703,12 @@ impl ReleasePublisher {
             None => None,
         };
         let date = proposed.unwrap_or_else(changelog::today);
+        let source = self.file_at_commit(options, &update.file, base)?.with_context(|| {
+            format!("'{}' is not a regular file at {base}", changelog.display())
+        })?;
         // The notes open with a heading that names the release.
         let entries = notes.split_once('\n').map_or("", |(_, entries)| entries);
-        update.updated_content =
-            changelog::date_release(&update.updated_content, version, &date, entries);
+        update.updated_content = changelog::date_release(&source, version, &date, entries);
         Ok(update)
     }
 
@@ -718,15 +725,28 @@ impl ReleasePublisher {
         if parent.as_deref() != Some(base) {
             return Ok(None);
         }
+        let source = self.file_at_commit(options, changelog, proposal)?;
+        Ok(source.and_then(|source| changelog::release_date(&source, version)))
+    }
+
+    /// The text of a file of the checkout as it is at `commit`.
+    fn file_at_commit(
+        &self,
+        options: &ReleaseOptions,
+        file: &Path,
+        commit: &str,
+    ) -> Result<Option<String>> {
+        let (owner, repo) = (&options.owner, &options.repo);
         let root = options.repo_root.canonicalize()?;
-        let path = remote::relative_repository_path(&root, changelog)?;
-        let tracked = self.github.regular_files_at_commit(owner, repo, proposal)?;
+        let path = remote::relative_repository_path(&root, file)?;
+        let tracked = self.github.regular_files_at_commit(owner, repo, commit)?;
         let Some(blob) = tracked.get(&path) else {
             return Ok(None);
         };
         let raw = self.github.release_source_blob(owner, repo, &path, blob)?;
-        let source = String::from_utf8_lossy(raw.as_ref());
-        Ok(changelog::release_date(&source, version))
+        let text = std::str::from_utf8(raw.as_ref())
+            .with_context(|| format!("'{path}' at {commit} is not UTF-8 text"))?;
+        Ok(Some(text.to_owned()))
     }
 
     fn pending_release_version(

@@ -41,9 +41,10 @@ pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> Str
         if date_in(heading).is_some() {
             return source.to_owned();
         }
-        let heading = format!("## [{version}] - {date}{newline}");
-        let dated = replace(source, &section.heading, &heading);
-        return update_compare_links(&dated, version, newline);
+        let link = inline_link(heading);
+        let dated_heading = format!("## [{version}]{link} - {date}{newline}");
+        let dated = replace(source, &section.heading, &dated_heading);
+        return update_compare_links(&dated, version, link.is_empty(), newline);
     }
 
     let heading = format!("## [{version}] - {date}{newline}");
@@ -68,7 +69,7 @@ pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> Str
             format!("{before}{gap}{heading}{newline}{entries}{newline}{rest}")
         }
     };
-    update_compare_links(&dated, version, newline)
+    update_compare_links(&dated, version, true, newline)
 }
 
 /// The date in the heading of the section for `version`.
@@ -167,15 +168,23 @@ fn section_name(heading: &str) -> String {
     }
 }
 
+/// `(url)` of a heading like `## [1.2.3](url)`.
+fn inline_link(heading: &str) -> &str {
+    Regex::new(r"^#+\s*\[[^\]]*\](?P<link>\(\S+\))")
+        .ok()
+        .and_then(|pattern| pattern.captures(heading)?.name("link"))
+        .map_or("", |link| link.as_str())
+}
+
 fn date_in(heading: &str) -> Option<String> {
     let date = Regex::new(r"\b\d{4}-\d{2}-\d{2}\b").ok()?;
     date.find(heading).map(|found| found.as_str().to_owned())
 }
 
-/// Point `[Unreleased]: …/compare/v1.2.2...HEAD` at the new version, and add the
-/// comparison for that version below it. Any other link is left alone, and so is
+/// Point `[Unreleased]: …/compare/v1.2.2...HEAD` at the new version, and with `own`
+/// add the comparison for that version below it. Any other link is left alone, and so is
 /// an example in a code block.
-fn update_compare_links(source: &str, version: &str, newline: &str) -> String {
+fn update_compare_links(source: &str, version: &str, own: bool, newline: &str) -> String {
     let Ok(pattern) = Regex::new(
         r"^\[(?P<name>[Uu]nreleased)\]:[ \t]*(?P<url>\S+/compare/)(?P<from>\S+?)\.\.\.HEAD[ \t]*$",
     ) else {
@@ -193,10 +202,10 @@ fn update_compare_links(source: &str, version: &str, newline: &str) -> String {
     let (name, url, from) = (&link["name"], &link["url"], &link["from"]);
     let prefix = from.find(|first: char| first.is_ascii_digit()).map_or("", |at| &from[..at]);
     let to = format!("{prefix}{version}");
-    let own = if definitions.get(version).is_some() {
-        String::new()
-    } else {
+    let own = if own && definitions.get(version).is_none() {
         format!("{newline}[{version}]: {url}{from}...{to}")
+    } else {
+        String::new()
     };
     let links = format!("[{name}]: {url}{to}...HEAD{own}");
     replace(source, &whole, &links)

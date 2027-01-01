@@ -904,6 +904,20 @@ fn version_pin_inputs_are_refused_where_they_do_nothing() {
     });
 }
 
+/// An older runtime image knows neither this name nor the input, so it stops
+/// instead of releasing without the changelog.
+#[test]
+fn a_release_that_dates_the_changelog_uses_a_name_older_images_reject() {
+    with_env(&[("INPUT_CHANGELOG-FILE", "CHANGELOG.md")], || {
+        let Commands::Release(args) = parse(&["bin", "guarded-release"]).command else {
+            panic!("expected the release command");
+        };
+        assert_eq!(args.changelog_file, Some(PathBuf::from("CHANGELOG.md")));
+    });
+    let guard = "inputs.command == 'release' && inputs.changelog-file != '' && 'guarded-release'";
+    assert!(include_str!("../action.yml").contains(guard));
+}
+
 #[test]
 fn guarded_update_is_another_name_for_update() {
     with_env(&[], || {

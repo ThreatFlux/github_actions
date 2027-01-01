@@ -152,6 +152,12 @@ class PicturesTests(unittest.TestCase):
                 self.assertIn("No before and after pictures", payload["body"])
                 self.assertIn(HEAD, payload["body"])
 
+    def test_pictures_of_the_same_commit_stay_when_another_run_ends_later(self):
+        for options in ({"captured": False}, {}):
+            api = FakeGitHub([comment(42, f"{pictures.done_marker(TARGET)}\npictures")])
+            self.assertIn("already has the pictures", self.publish(api, **options))
+            self.assertEqual(api.writes, [])
+
     def test_a_failed_store_says_so_too(self):
         api = FakeGitHub(fail="/git/refs")
         self.assertIn("::warning::", self.publish(api))

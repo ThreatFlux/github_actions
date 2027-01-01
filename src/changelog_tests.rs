@@ -96,6 +96,15 @@ fn compare_links_follow_a_section_that_only_gets_its_date() {
 }
 
 #[test]
+fn a_section_that_only_gets_its_date_keeps_the_link_in_its_heading() {
+    let source = "## [1.1.0](https://example.com/tag/v1.1.0)\n\n- Entry.\n\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n";
+    assert_eq!(
+        date_release(source, "1.1.0", DATE, NOTES),
+        "## [1.1.0](https://example.com/tag/v1.1.0) - 2027-01-02\n\n- Entry.\n\n[Unreleased]: https://example.com/compare/v1.1.0...HEAD\n"
+    );
+}
+
+#[test]
 fn compare_links_in_a_code_block_are_an_example() {
     let example = "```text\n[Unreleased]: https://example.com/compare/v0.1.0...HEAD\n[1.1.0]: https://example.com/x\n```\n";
     let source = format!(
