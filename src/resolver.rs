@@ -286,18 +286,16 @@ fn path_dependencies(manifest: &DocumentMut) -> Option<Vec<String>> {
 }
 
 /// Where Cargo looks for the manifest of the workspace that a package inherits from: where the
-/// package says, or in each directory above up to the first workspace. Nowhere if it inherits
-/// nothing, or only its lints, which do not matter for a lockfile.
+/// package says, or in each directory above up to the first workspace or the first package that
+/// names one. Nowhere if it inherits nothing, or only its lints, which do not matter for a
+/// lockfile.
 pub fn workspace_places(package: &Path, document: &DocumentMut) -> Vec<PathBuf> {
     let mut tables = document.iter().filter(|(name, _)| *name != "lints");
     if !tables.any(|(_, item)| item.as_table_like().is_some_and(inherits)) {
         return Vec::new();
     }
-    // Older manifests can have the other name
-    let details = document.get("package").or_else(|| document.get("project"));
-    let named = details.and_then(|package| package.get("workspace"));
-    if let Some(named) = named.and_then(Item::as_str) {
-        return vec![joined(package, Path::new(named)).join("Cargo.toml")];
+    if let Some(root) = named_workspace(package, document) {
+        return vec![root];
     }
     let mut places = Vec::new();
     for directory in package.ancestors().skip(1) {
@@ -305,6 +303,11 @@ pub fn workspace_places(package: &Path, document: &DocumentMut) -> Vec<PathBuf> 
         let text = std::fs::read_to_string(&manifest).unwrap_or_default();
         places.push(manifest);
         let document = text.parse::<DocumentMut>().unwrap_or_default();
+        // Cargo goes to the workspace that a package above names, also for this package
+        if let Some(root) = named_workspace(directory, &document) {
+            places.push(root);
+            break;
+        }
         let workspace = document.get("workspace").and_then(Item::as_table_like);
         // One with exclusions can leave this package out, and then Cargo looks further
         if workspace.is_some_and(|workspace| !workspace.contains_key("exclude")) {
@@ -312,6 +315,14 @@ pub fn workspace_places(package: &Path, document: &DocumentMut) -> Vec<PathBuf> 
         }
     }
     places
+}
+
+/// The manifest of the workspace that the package in a directory names.
+fn named_workspace(package: &Path, document: &DocumentMut) -> Option<PathBuf> {
+    // Older manifests can have the other name
+    let details = document.get("package").or_else(|| document.get("project"))?;
+    let named = details.get("workspace")?.as_str()?;
+    Some(joined(package, Path::new(named)).join("Cargo.toml"))
 }
 
 /// Whether something in a table of a manifest comes from a workspace.

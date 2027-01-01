@@ -361,3 +361,37 @@ fn a_pull_request_needs_the_workspace_that_a_package_names() {
         }
     }
 }
+
+/// A package above can name that workspace instead, and Cargo follows that.
+#[test]
+fn a_pull_request_needs_the_workspace_that_a_package_above_names() {
+    let workspace =
+        |version: &str| format!("[workspace]\n[workspace.package]\nversion = \"{version}\"\n");
+    let manifest = format!("{MANIFEST}member = {{ path = \"lib/member\" }}\n");
+    let above = |workspace: &str| {
+        format!(
+            "[package]\nname = \"above\"\nversion = \"0.1.0\"\nworkspace = \"../{workspace}\"\n"
+        )
+    };
+    let member = "[package]\nname = \"member\"\nversion.workspace = true\n";
+    let differs = "on the base branch differs";
+    for (version, above_on_base, message) in
+        [("0.1.0", "policy", ""), ("0.2.0", "policy", differs), ("0.1.0", "other", differs)]
+    {
+        let dir = checkout();
+        package(&dir, "lib", &above("policy"));
+        package(&dir, "lib/member", member);
+        fs::create_dir(dir.path().join("policy")).expect("directory");
+        fs::write(dir.path().join("policy/Cargo.toml"), workspace("0.1.0")).expect("workspace");
+        fs::write(dir.path().join("Cargo.toml"), &manifest).expect("manifest");
+        track(dir.path(), "");
+        let files = [
+            ("Cargo.toml", &*manifest),
+            ("Cargo.lock", LOCKFILE),
+            ("lib/Cargo.toml", &above(above_on_base)),
+            ("lib/member/Cargo.toml", member),
+            ("policy/Cargo.toml", &workspace(version)),
+        ];
+        assert_proposal(version, &propose(&dir, &files), message);
+    }
+}

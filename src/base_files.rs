@@ -29,11 +29,14 @@ pub struct BaseFiles {
     pub lockfiles: Option<BTreeSet<PathBuf>>,
     /// The packages in the checkout that Cargo read for a refreshed lockfile.
     pub packages: PackageSources,
+    /// Whether the files of the update can get other line ends, which Git can change in a
+    /// checkout. Not if something names their exact contents, such as a digest.
+    pub converts_line_ends: bool,
 }
 
 impl BaseFiles {
-    /// Stop if the base branch is not as the update needs it. Returns the updates with the line
-    /// ends that their files have there, which Git can change in a checkout.
+    /// Stop if the base branch is not as the update needs it. Returns the updates, with the line
+    /// ends that their files have there if those can change.
     pub(crate) fn ensure_unchanged(
         &self,
         github: &GitHubClient,
@@ -55,6 +58,13 @@ impl BaseFiles {
                 with_short_line_ends(&on_base) == with_short_line_ends(source),
                 "'{path}' on the base branch differs from the file this update was built from; bring the checkout up to date with it and run again"
             );
+            if !self.converts_line_ends {
+                ensure!(
+                    on_base == *source,
+                    "'{path}' has other line ends on the base branch than in the checkout, and the update has to be published as it is; check it out without the conversion, for example with `git config core.autocrlf false` or without `eol=crlf` in .gitattributes, and run again"
+                );
+                continue;
+            }
             for update in updates {
                 update.updated_content = with_line_ends_of(&on_base, &update.updated_content);
             }

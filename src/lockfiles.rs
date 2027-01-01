@@ -114,6 +114,7 @@ pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Resu
     let covered = manifests.iter().map(|manifest| relative_lockfile(&repo_root, manifest));
     let covered = covered.chain(plan.stale.iter().cloned().map(Ok)).collect::<Result<_>>()?;
     plan.base.lockfiles = Some(covered);
+    plan.base.converts_line_ends = true;
     let refresh = refresh_in_copy(repo_root.parent(), &repo_root, manifest_updates, &manifests)
         .and_then(|refresh| {
             let packages = refresh.check(&repo_root, &deleted)?;

@@ -9,12 +9,12 @@ use super::{
     refreshed_lockfile, server, sources::PACKAGED, text, track, update,
 };
 
-fn with_long_line_ends(text: &str) -> String {
+pub fn with_long_line_ends(text: &str) -> String {
     text.replace('\n', "\r\n")
 }
 
 /// An upload of a file with exactly this content.
-fn upload(server: &mut ServerGuard, content: &str) -> Mock {
+pub fn upload(server: &mut ServerGuard, content: &str) -> Mock {
     server
         .mock("POST", "/repos/acme/demo/git/blobs")
         .match_body(Matcher::Json(serde_json::json!({ "content": content, "encoding": "utf-8" })))

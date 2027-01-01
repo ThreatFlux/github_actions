@@ -8,6 +8,7 @@ mod missing;
 mod packages;
 mod settings;
 mod sources;
+mod version_pins;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
