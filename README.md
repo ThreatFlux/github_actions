@@ -505,6 +505,7 @@ jobs:
         with:
           command: update
           all: "true"
+          repo: /github/workspace
           create-pr: "true"
           token: ${{ secrets.DEPENDENCY_UPDATE_TOKEN }}
           owner: ${{ github.repository_owner }}
@@ -525,9 +526,9 @@ Both need an action whose `runtime/Dockerfile` names an image after 0.9.0. With
 0.9.0, also if you pin a later commit of this repository that still uses that image,
 a run without `create-pr` can fail and leave changed manifests behind, so inspect
 the checkout. Its pull request does not mention `Cargo.lock`: check whether the
-lockfile needs an update even when there is no warning. It also fails after
-creating the branch when `repo` is a relative path, as the default is, so set
-`repo: /github/workspace` with `create-pr` there.
+lockfile needs an update even when there is no warning. It also needs the
+`repo` of the example with `create-pr`: with a relative path, like the default, it
+fails after it created the branch.
 
 ### `command: release`
 
