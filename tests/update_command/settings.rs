@@ -132,6 +132,39 @@ fn the_temporary_directory_does_not_replace_a_package() {
     }
 }
 
+/// The same with the source of all packages. The one next to the checkout has no new version.
+#[test]
+fn the_temporary_directory_does_not_replace_a_source() {
+    for kind in ["directory", "local-registry"] {
+        let dir = checkout_below_settings();
+        let workspace = "[workspace]\nmembers = []\nexclude = [\"app\"]\n";
+        fs::write(dir.path().join("Cargo.toml"), workspace).expect("workspace");
+        fs::remove_file(dir.path().join(".cargo/config.toml")).expect("remove configuration");
+        let settings = format!(
+            "[source.crates-io]\nreplace-with = \"other\"\n[source.other]\n{kind} = \"../vendor\"\n"
+        );
+        fs::create_dir_all(dir.path().join("app/.cargo")).expect("directory");
+        fs::write(dir.path().join("app/.cargo/config.toml"), settings).expect("configuration");
+        let temporary = tempfile::tempdir().expect("tempdir");
+        fs::rename(dir.path().join("home/vendor"), temporary.path().join("vendor"))
+            .expect("source");
+        fs::write(dir.path().join("home/config.toml"), "").expect("configuration");
+        let (server, _mocks) = server();
+        let output = update_command(&dir.path().join("app"), &server, None, &["--cargo"])
+            .env("CARGO_HOME", dir.path().join("home"))
+            .env("TMPDIR", temporary.path())
+            .env("TMP", temporary.path())
+            .output()
+            .expect("run");
+        let printed = text(&output);
+        assert!(!output.status.success(), "{kind}: {printed}");
+        let reason = "names '../vendor', which a copy of the checkout does not have";
+        assert!(printed.contains(reason), "{kind}: {printed}");
+        assert_eq!(read(&dir, "app/Cargo.toml"), MANIFEST, "{kind}");
+        assert_eq!(read(&dir, "app/Cargo.lock"), LOCKFILE, "{kind}");
+    }
+}
+
 /// Next to the checkout and in it, the new version is missing. Settings above the temporary
 /// directory name a source that has it.
 #[test]

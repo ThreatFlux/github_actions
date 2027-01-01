@@ -250,6 +250,17 @@ pub fn patch_paths(document: &DocumentMut) -> Vec<String> {
         .collect()
 }
 
+/// The directories of the package sources in a configuration.
+pub fn source_paths(document: &DocumentMut) -> Vec<String> {
+    let sources = document.get("source").and_then(Item::as_table_like);
+    let sources = sources.into_iter().flat_map(|sources| sources.iter().map(|(_, source)| source));
+    sources
+        .filter_map(Item::as_table_like)
+        .flat_map(|source| ["directory", "local-registry"].map(|kind| source.get(kind)))
+        .filter_map(|path| path?.as_str().map(str::to_owned))
+        .collect()
+}
+
 /// The paths of the dependencies in a manifest, without those for tests. Nothing if one is
 /// inherited from a workspace.
 fn path_dependencies(manifest: &DocumentMut) -> Option<Vec<String>> {

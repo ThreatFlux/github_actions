@@ -5,8 +5,8 @@ use std::{fs, process::Command};
 use tempfile::TempDir;
 
 use super::{
-    LOCKFILE, MANIFEST, SETTINGS, checkout,
-    packages::{MEMBER, Proposal, package, patch_to, propose},
+    ABSENT, LOCKFILE, MANIFEST, SETTINGS, checkout,
+    packages::{MEMBER, Proposal, package, patch_to, propose, propose_with_home},
     track,
 };
 
@@ -94,41 +94,35 @@ fn a_pull_request_needs_settings_that_are_missing() {
     assert!(proposal.succeeded && proposal.has_lockfile, "{}", proposal.printed);
 }
 
-/// The lockfile of `app` depends on the manifest of `mylib`, which is next to it.
+/// A project in `app/` that uses the package in `mylib/` next to it. The files are its own
+/// manifest and lockfile, and the manifest that an update changes.
+fn checkout_with_neighbor() -> (TempDir, [(&'static str, String); 3]) {
+    let dir = checkout();
+    for file in ["Cargo.toml", "Cargo.lock"] {
+        fs::remove_file(dir.path().join(file)).expect("remove file");
+    }
+    let app = MANIFEST.replace("leaf = \"1.0.0\"", "mylib = { path = \"../mylib\" }");
+    package(&dir, "app", &app);
+    let mylib = MANIFEST.replace("demo", "mylib");
+    package(&dir, "mylib", &mylib);
+    fs::write(dir.path().join("app/Cargo.lock"), LOCKFILE).expect("lockfile");
+    let lockfile = LOCKFILE.to_owned();
+    (dir, [("app/Cargo.toml", app), ("app/Cargo.lock", lockfile), ("mylib/Cargo.toml", mylib)])
+}
+
+/// The lockfile of `app` depends on the manifest of `mylib`.
 #[test]
 fn a_pull_request_needs_the_lockfile_of_a_package_that_uses_the_updated_one() {
-    let app = MANIFEST.replace("leaf = \"1.0.0\"", "mylib = { path = \"../mylib\" }");
-    let mylib = MANIFEST.replace("demo", "mylib");
-    let files = [
-        ("app/Cargo.toml", &*app),
-        ("app/Cargo.lock", LOCKFILE),
-        ("app/src/lib.rs", ""),
-        ("mylib/Cargo.toml", &mylib),
-        ("mylib/src/lib.rs", ""),
-    ];
-    let prepare = || {
-        let dir = checkout();
-        for file in ["Cargo.toml", "Cargo.lock"] {
-            fs::remove_file(dir.path().join(file)).expect("remove file");
-        }
-        for (file, content) in files {
-            let file = dir.path().join(file);
-            fs::create_dir_all(file.parent().expect("parent")).expect("directory");
-            fs::write(file, content).expect("file");
-        }
-        track(dir.path(), "");
-        dir
-    };
-    let on_base = [files[0], files[1], files[3]];
+    let both = ["app/Cargo.lock", "app/Cargo.toml"];
     for lost in [Lost::Deleted, Lost::Sparse, Lost::Untracked] {
-        for missing in
-            [&["app/Cargo.lock"][..], &["app/Cargo.toml"], &["app/Cargo.lock", "app/Cargo.toml"]]
-        {
-            let dir = prepare();
+        for missing in [&both[..1], &both[1..], &both] {
+            let (dir, files) = checkout_with_neighbor();
+            track(dir.path(), "");
             for file in missing {
                 lose(&dir, file, lost);
             }
-            let Proposal { printed, succeeded, has_branch, has_lockfile } = propose(&dir, &on_base);
+            let Proposal { printed, succeeded, has_branch, has_lockfile } =
+                propose(&dir, &files.each_ref().map(|(file, content)| (*file, &**content)));
             let is_deleted = lost != Lost::Untracked;
             assert_eq!([succeeded, has_branch], [is_deleted; 2], "{missing:?}: {printed}");
             assert!(!has_lockfile, "{missing:?}: {printed}");
@@ -140,6 +134,68 @@ fn a_pull_request_needs_the_lockfile_of_a_package_that_uses_the_updated_one() {
             assert!(printed.contains(message), "{missing:?}: {printed}");
         }
     }
-    let proposal = propose(&prepare(), &on_base);
+    let (dir, files) = checkout_with_neighbor();
+    track(dir.path(), "");
+    let proposal = propose(&dir, &files.each_ref().map(|(file, content)| (*file, &**content)));
     assert!(proposal.succeeded && proposal.has_lockfile, "{}", proposal.printed);
+}
+
+/// With a workspace above it, Cargo does not read the lockfile of `app`.
+#[test]
+fn a_workspace_on_one_side_decides_about_a_lockfile() {
+    let workspace = "[workspace]\nmembers = [\"app\", \"mylib\"]\n";
+    for (here, ignored, on_base, message) in [
+        (workspace, "/Cargo.toml", ABSENT, "on 'Cargo.toml', which Git does not track"),
+        (workspace, "", "[workspace]\n", "'Cargo.toml' on the base branch differs"),
+        ("", "", workspace, "'Cargo.toml' is on the base branch"),
+        (workspace, "", workspace, ""),
+        ("", "", ABSENT, ""),
+    ] {
+        let (dir, files) = checkout_with_neighbor();
+        if !here.is_empty() {
+            fs::write(dir.path().join("Cargo.toml"), here).expect("workspace");
+        }
+        track(dir.path(), ignored);
+        let mut on_base = vec![("Cargo.toml", on_base)];
+        on_base.extend(files.iter().map(|(file, content)| (*file, &**content)));
+        let Proposal { printed, succeeded, has_lockfile, .. } = propose(&dir, &on_base);
+        assert!(printed.contains(message), "{message}: {printed}");
+        assert_eq!(succeeded, !message.contains("base branch"), "{message}: {printed}");
+        assert_eq!(has_lockfile, here.is_empty() && message.is_empty(), "{message}: {printed}");
+        let is_stale = printed.contains("does not update `app/Cargo.lock`");
+        assert_eq!(is_stale, message.contains("track"), "{message}: {printed}");
+    }
+}
+
+/// Of the two names, Cargo reads the first one that exists.
+#[test]
+fn a_pull_request_needs_both_settings_of_a_cargo_home_in_the_checkout() {
+    let patches = SETTINGS.to_owned() + &patch_to("'member'");
+    let files = [
+        ("Cargo.toml", MANIFEST),
+        ("Cargo.lock", LOCKFILE),
+        ("member/Cargo.toml", MEMBER),
+        (".cargo/config.toml", ABSENT),
+        ("cargo-home/config", &patches),
+        ("cargo-home/config.toml", SETTINGS),
+    ];
+    for lost in [None, Some(Lost::Deleted), Some(Lost::Untracked)] {
+        let dir = checkout();
+        package(&dir, "member", MEMBER);
+        fs::remove_dir_all(dir.path().join(".cargo")).expect("remove settings");
+        let home = dir.path().join("cargo-home");
+        fs::create_dir(&home).expect("directory");
+        for (file, content) in &files[4..] {
+            fs::write(dir.path().join(file), content).expect("settings");
+        }
+        track(dir.path(), "");
+        if let Some(lost) = lost {
+            lose(&dir, "cargo-home/config", lost);
+        }
+        let proposal = propose_with_home(&dir, &files, Some(&home));
+        match lost {
+            Some(lost) => assert_lost("cargo-home/config", lost, &proposal),
+            None => assert!(proposal.has_lockfile, "{}", proposal.printed),
+        }
+    }
 }

@@ -69,7 +69,8 @@ impl LockfilePlan {
 struct Refresh {
     updates: Vec<FileUpdate>,
     sources: BTreeSet<PathBuf>,
-    /// Every place in the checkout where Cargo looks for its configuration.
+    /// Every place in the checkout where Cargo looks for its configuration, and those above a
+    /// manifest where it finds no workspace.
     settings: BTreeSet<PathBuf>,
     /// Packages of the repository that are only in the lockfiles of the checkout.
     lost: BTreeSet<String>,
@@ -146,8 +147,10 @@ fn sort_lockfiles(
         deleted.iter().filter(|file| file.ends_with("Cargo.lock") || file.ends_with("Cargo.toml"))
     {
         // Without one of the two, the other is still on the base branch
-        let [lockfile, manifest] =
-            ["Cargo.lock", "Cargo.toml"].map(|name| file.with_file_name(name));
+        let [lockfile, manifest] = ["Cargo.lock", "Cargo.toml"].map(|name| {
+            // As the others: Windows would print another separator
+            PathBuf::from(file.with_file_name(name).to_string_lossy().replace('\\', "/"))
+        });
         let is_tracked = |file: &PathBuf| tracking(repo_root, file) == Tracking::Tracked;
         if !plan.stale.contains(&lockfile) && is_tracked(&lockfile) && is_tracked(&manifest) {
             reasons.push(format!("the checkout does not have '{}'", file.display()));
@@ -284,7 +287,7 @@ fn refresh_copy(
     manifest_updates: &[FileUpdate],
     manifests: &[PathBuf],
 ) -> Result<Refresh> {
-    let (named, settings) = check_configurations(repo_root, copy, manifests)?;
+    let (named, mut settings) = check_configurations(repo_root, copy, manifests)?;
     ensure!(
         named.is_empty() || !copy.canonicalize()?.starts_with(repo_root),
         "the temporary directory is in the checkout, where Cargo finds the same patches and overrides twice"
@@ -297,18 +300,20 @@ fn refresh_copy(
     let mut lost = BTreeSet::new();
     for manifest in manifests {
         let copied = copy.join(relative_repository_path(repo_root, manifest)?);
-        let used = refresh_workspace((repo_root, manifest), (copy, &copied), &outdated, &named)
-            .map_err(|error| {
-                // The copy is gone when the message is read.
-                let [copy, root] = [copy, repo_root].map(|path| path.display().to_string());
-                let manifest = manifest.strip_prefix(repo_root).unwrap_or(manifest).display();
-                let error = format!("{error:#}").replace(as_printed(&copy), as_printed(&root));
-                anyhow!("cargo update failed for '{manifest}': {error}")
-            })?;
-        let Some(used) = used else {
-            continue;
-        };
+        let (is_read, used) =
+            refresh_workspace((repo_root, manifest), (copy, &copied), &outdated, &named).map_err(
+                |error| {
+                    // The copy is gone when the message is read.
+                    let [copy, root] = [copy, repo_root].map(|path| path.display().to_string());
+                    let manifest = manifest.strip_prefix(repo_root).unwrap_or(manifest).display();
+                    let error = format!("{error:#}").replace(as_printed(&copy), as_printed(&root));
+                    anyhow!("cargo update failed for '{manifest}': {error}")
+                },
+            )?;
         sources.extend(used);
+        if !is_read {
+            continue;
+        }
         let file = manifest.with_file_name("Cargo.lock");
         ensure!(
             !file.is_symlink(),
@@ -322,20 +327,39 @@ fn refresh_copy(
             updates.push(FileUpdate { file, updated_content });
         }
     }
+    add_workspaces_above(repo_root, &mut sources, &mut settings.all);
     let [sources, settings] = [sources, settings.all].map(|files| resolved(repo_root, &files));
     Ok(Refresh { updates, sources, settings, lost })
 }
 
-/// Refresh the lockfile next to a manifest in the copy, and return the manifests of the
-/// checkout that decide on it. Nothing if Cargo does not read it: a workspace has one
-/// lockfile, and a member can still have an old one. Each pair is a directory with its
+/// Add the manifests in the directories above these, and the places without one. Cargo looks for
+/// a workspace there, which decides on the lockfile that it reads.
+fn add_workspaces_above(
+    repo_root: &Path,
+    manifests: &mut BTreeSet<PathBuf>,
+    absent: &mut BTreeSet<PathBuf>,
+) {
+    let (above, none) = manifests
+        .iter()
+        .filter(|file| file.ends_with("Cargo.toml"))
+        .flat_map(|manifest| manifest.ancestors().skip(2))
+        .filter(|directory| directory.starts_with(repo_root))
+        .map(|directory| directory.join("Cargo.toml"))
+        .partition::<Vec<_>, _>(|manifest| manifest.is_file());
+    manifests.extend(above);
+    absent.extend(none);
+}
+
+/// Refresh the lockfile next to a manifest in the copy, if Cargo reads it: a workspace has one
+/// lockfile, and a member can still have an old one. Return whether it does, and the manifests
+/// of the checkout that decide on that and on the lockfile. Each pair is a directory with its
 /// manifest, and the paths in `named` start from those.
 fn refresh_workspace(
     (repo_root, original): (&Path, &Path),
     (copy, manifest): (&Path, &Path),
     outdated: &BTreeSet<PathBuf>,
     named: &[Paths],
-) -> Result<Option<Vec<PathBuf>>> {
+) -> Result<(bool, Vec<PathBuf>)> {
     let workspace = Workspace::of(manifest)?;
     let (real_copy, root) = (copy.canonicalize()?, workspace.root.canonicalize()?);
     ensure!(
@@ -343,9 +367,14 @@ fn refresh_workspace(
         "the workspace in '{}' is outside of the checkout",
         root.display()
     );
+    let in_checkout = |file: PathBuf| {
+        let inside = file.strip_prefix(copy).or_else(|_| file.strip_prefix(&real_copy));
+        inside.map(|inside| repo_root.join(inside)).unwrap_or(file)
+    };
+    let manifest_of_root = workspace.root.join("Cargo.toml");
     // The manifest itself can be a link to one in another directory
     if manifest.parent().and_then(|directory| directory.canonicalize().ok()) != Some(root) {
-        return Ok(None);
+        return Ok((false, vec![original.to_path_buf(), in_checkout(manifest_of_root)]));
     }
     let copied = named.iter().map(|(_, copied)| copied.clone()).collect();
     let used = workspace.manifests(outdated, copied)?;
@@ -364,11 +393,7 @@ fn refresh_workspace(
         }
     }
     workspace.update()?;
-    let in_checkout = |file: PathBuf| {
-        let inside = file.strip_prefix(copy).or_else(|_| file.strip_prefix(&real_copy));
-        inside.map(|inside| repo_root.join(inside)).unwrap_or(file)
-    };
-    Ok(Some(used.into_iter().map(in_checkout).collect()))
+    Ok((true, used.into_iter().map(in_checkout).collect()))
 }
 
 /// A path as Cargo prints it. On Windows, a canonical path starts with `\\?\`, which

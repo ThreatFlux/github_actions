@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Result, ensure};
 use toml_edit::DocumentMut;
 
-use crate::resolver::{cargo_home, joined, named_paths, patch_paths};
+use crate::resolver::{cargo_home, joined, named_paths, patch_paths, source_paths};
 
 /// A path that a file of the checkout names, and the same one as its copy names it.
 pub type Paths = (PathBuf, PathBuf);
@@ -58,7 +58,9 @@ pub fn check_configurations(
     let names = ["config", "config.toml"];
     let places = directories
         .iter()
-        .flat_map(|directory| names.map(|name| directory.join(".cargo").join(name)));
+        .map(|directory| directory.join(".cargo"))
+        .chain(cargo_home())
+        .flat_map(|directory| names.map(|name| directory.join(name)));
     let places = places.collect::<Vec<_>>();
     // With both names in a directory, the first one hides patches in the other
     let selected = places.chunks(names.len()).filter(|both| both.iter().all(|file| file.is_file()));
@@ -140,6 +142,8 @@ fn configured_packages(copy: &Path, files: Vec<Paths>) -> Result<Configured> {
         let includes = pairs_of(1, named_paths(document.get("include")))?;
         configured.overrides.extend(pairs_of(2, named_paths(document.get("paths")))?);
         configured.patches.extend(pairs_of(2, patch_paths(&document))?);
+        // Only the check: a source has no manifest that an update changes
+        pairs_of(2, source_paths(&document))?;
         configured.files.all.extend(includes.iter().map(|(named, _)| named.clone()));
         by.push(file);
         if document.contains_key("paths") || document.contains_key("patch") {

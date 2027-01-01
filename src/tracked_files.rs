@@ -47,7 +47,12 @@ fn places_of(repo_root: &Path, file: &Path) -> Vec<PathBuf> {
         parts.collect::<Vec<_>>()
     };
     let (mut places, mut links) = (Vec::new(), 0);
-    let (mut place, mut rest) = (PathBuf::new(), parts_of(file));
+    // The checkout can have another name here, such as a short one on Windows
+    let is_root = |path: &&Path| path.canonicalize().is_ok_and(|path| path == repo_root);
+    let root = file.ancestors().find(is_root);
+    let inside = root.and_then(|root| file.strip_prefix(root).ok());
+    let file = inside.map_or_else(|| file.to_path_buf(), |inside| repo_root.join(inside));
+    let (mut place, mut rest) = (PathBuf::new(), parts_of(&file));
     while let Some(part) = rest.pop() {
         if part == Path::new(".") {
             continue;
