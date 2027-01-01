@@ -213,6 +213,9 @@ jobs:
       actions: write
       packages: write
       pull-requests: read
+    outputs:
+      bump-pr-number: ${{ needs.check.outputs.phase == 'bump' && steps.propose.outputs.release-pr-number || '' }}
+      bump-commit: ${{ steps.propose.outputs.commit }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -384,3 +387,17 @@ jobs:
           TAG: ${{ steps.release.outputs.tag }}
         run: |
           gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f version="$VERSION"
+
+  # The pull request that pins the runtime images changes no program.
+  pictures:
+    name: Release pictures
+    needs: release
+    if: needs.release.outputs.bump-pr-number != ''
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/reusable-release-pictures.yml
+    with:
+      pull-request: ${{ needs.release.outputs.bump-pr-number }}
+      head: ${{ needs.release.outputs.bump-commit }}
+      commands: github-actions-maintainer --version

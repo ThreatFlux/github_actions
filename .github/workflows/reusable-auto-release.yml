@@ -99,6 +99,32 @@ on:
         required: false
         default: false
         type: boolean
+      changelog-file:
+        description: >-
+          Repository-relative changelog that gets a dated section for the new version in the release commit or pull request. The entries under
+          "## [Unreleased]" move into "## [X.Y.Z] - YYYY-MM-DD"; without any, the section lists the commits of the release. Previews do not show this
+          change.
+        required: false
+        default: ""
+        type: string
+      release-pictures:
+        description: >-
+          Commands to show before and after on the release pull request, one per line, for example `my-cli --version`. Each starts with the name of a
+          program this repository builds. They run in a job without secrets, on the commit before the release and on the release commit. The
+          pictures go in a comment. Needs create-pr. Leave empty for a library.
+        required: false
+        default: ""
+        type: string
+      release-pictures-build:
+        description: Extra `cargo build --locked` arguments for those programs, for example `--package my-cli` or `--features cli`.
+        required: false
+        default: ""
+        type: string
+      release-pictures-packages:
+        description: Space-separated Ubuntu packages that this build needs on top of the runner image.
+        required: false
+        default: ""
+        type: string
       github-app-id:
         description: >-
           Optional GitHub App ID (or client ID). Pair with github-app-private-key to cut releases, push the release branch, and open release
@@ -508,6 +534,7 @@ jobs:
       release-pr-number: ${{ steps.release.outputs.release-pr-number }}
       release-pr-url: ${{ steps.release.outputs.release-pr-url }}
       release-branch: ${{ steps.release.outputs.release-branch }}
+      commit: ${{ steps.release.outputs.commit }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -535,6 +562,7 @@ jobs:
           RELEASE_ON_DEPENDENCY_CHANGE: ${{ inputs.release-on-dependency-change }}
           DRAFT_RELEASE: ${{ inputs.draft-release }}
           BASE_ADVANCED: ${{ needs.check.outputs.base-advanced }}
+          CHANGELOG_FILE: ${{ inputs.changelog-file }}
         run: |
           set -euo pipefail
           image="$(awk '$1 == "FROM" { print $2; exit }' "${ACTION_ROOT}/runtime/Dockerfile")"
@@ -561,6 +589,10 @@ jobs:
           fi
           if [[ "$DRAFT_RELEASE" == true ]] && ! grep -Fq -- '--draft-release' <<< "${help}"; then
             echo "the pinned runtime cannot enforce draft-release; use a released workflow with a draft-capable runtime" >&2
+            exit 1
+          fi
+          if [[ -n "${CHANGELOG_FILE:-}" ]] && ! grep -Fq -- '--changelog-file' <<< "${help}"; then
+            echo "the pinned runtime cannot date the changelog; use a released workflow with a capable runtime" >&2
             exit 1
           fi
 
@@ -612,6 +644,7 @@ jobs:
           create-pr: ${{ inputs.create-pr }}
           draft-release: ${{ inputs.draft-release }}
           release-branch: ${{ inputs.release-branch }}
+          changelog-file: ${{ inputs.changelog-file }}
       # scripts/dispatch_release_workflows.py (tested in this repository)
       # decides from --released-by: an App-pushed tag already started the
       # caller's tag workflows, so it skips and says why unless
@@ -637,3 +670,20 @@ jobs:
           --repository "${GITHUB_REPOSITORY}" --released-by "${RELEASED_BY}"
           --dispatch-for-app-release "${DISPATCH_FOR_APP_RELEASE}" --tag="${TAG}" --version="${VERSION}"
           --workflows="${DISPATCH_WORKFLOWS}" --version-workflow="${VERSION_WORKFLOW}"
+
+  # Separate jobs, so that no code of the repository runs near the tokens above.
+  # A failed capture leaves a note on the pull request and does not fail the run.
+  pictures:
+    name: Release pictures
+    needs: release
+    if: ${{ inputs.release-pictures != '' && needs.release.outputs.release-pr-number != '' }}
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/reusable-release-pictures.yml
+    with:
+      pull-request: ${{ needs.release.outputs.release-pr-number }}
+      head: ${{ needs.release.outputs.commit }}
+      commands: ${{ inputs.release-pictures }}
+      build: ${{ inputs.release-pictures-build }}
+      packages: ${{ inputs.release-pictures-packages }}

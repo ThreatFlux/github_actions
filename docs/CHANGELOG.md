@@ -50,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `reusable-auto-release.yml` can show on a release pull request what the release changes in the programs. With `release-pictures` it builds the commit before the release and the release commit, runs the same commands on both in a job without secrets, and puts the output as two pictures in one comment, again for every new commit. A capture that fails leaves a note there instead and does not stop the release. `reusable-release-pictures.yml` does the same for release pull requests opened another way
+- `release --changelog-file`, also an input of the action and of `reusable-auto-release.yml`, puts a dated section for the new version in the changelog as part of the release commit or pull request. The entries under `[Unreleased]` move into it. Without any, it lists the commits of the release
 - `--version-pins` target for `status` and `update`: checks versions declared in `.github/version-pins.toml` against GitHub releases, GitHub tags or crates.io, and optionally requires the apt package to exist for every architecture. `status` exits nonzero for an outdated pin, a vanished package or a failed lookup. `update` exits zero when it changed or proposed every update, and nonzero when a problem remains after that. With `--create-pr`, a failed lookup publishes nothing, and a `--branch-name` branch that exists is never written to. The target runs alone and does not edit a `Cargo.toml`. The `version-pins-checked` output shows that the runtime supports it. The `update-digest` output and the `expected-update-digest` input let a workflow publish exactly the updates it verified
 - The root action runs an update that sets `version-pins` as `guarded-update`, a name that runtime images without this input reject. `version-pins-file` or `expected-update-digest` without `version-pins` is refused on every image. Both stop before anything is written
 - `--tag-style` option for the `release` command; annotated tag objects are now the default so downstream provenance checks (`git cat-file -t`) pass, with `lightweight` as the opt-out
@@ -58,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `release --create-pr` keeps the commit of an open proposal when nothing changed since. A second run on the same base, for example after CI and then Security finish, made a new commit, which dismissed approvals and started the checks again
 - `auto-release.yml` and `reusable-auto-release.yml` call the root action with `command: release` instead of the `release/` sub-action
 
 ### Deprecated

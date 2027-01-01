@@ -1,0 +1,214 @@
+"""Exercise planning and publishing against a fake GitHub API."""
+
+import argparse
+import base64
+import io
+import json
+import os
+import re
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+import release_pictures as pictures
+from release_pictures import PicturesError, Target
+
+WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
+BASE, HEAD, OLDER = "b" * 40, "a" * 40, "c" * 40
+TARGET = Target("ThreatFlux/example", 7, BASE, HEAD)
+COMMANDS = "demo --version\ndemo serve 'a b'\n"
+
+
+class FakeGitHub:
+    """Serve one pull request and record every write."""
+
+    def __init__(self, comments=(), state="open", heads=(HEAD,), parents=(BASE, OLDER), fail=""):
+        self.comments, self.state, self.heads = list(comments), state, list(heads)
+        self.parents, self.fail, self.writes = parents, fail, []
+
+    def __call__(self, method, route, payload=None):
+        route = route.removeprefix("repos/ThreatFlux/example")
+        if method != "GET":
+            if self.fail and self.fail in route:
+                raise PicturesError(f"{method} {route} failed")
+            self.writes.append((method, route, payload))
+            return {"sha": f"{len(self.writes):040x}"}
+        if route == "/pulls/7":
+            head = self.heads.pop(0) if len(self.heads) > 1 else self.heads[0]
+            return {"state": self.state, "head": {"sha": head}}
+        if route.startswith("/git/commits/"):
+            return {"parents": [{"sha": parent} for parent in self.parents]}
+        page = int(route.rpartition("page=")[2])
+        return self.comments[(page - 1) * 100 : page * 100]
+
+
+def comment(number, body, login=pictures.AUTHOR):
+    """Return a comment as the API lists it."""
+    return {"id": number, "user": login and {"login": login}, "body": body}
+
+
+def recorded(**changes):
+    """Return the output of both commands on both commits."""
+    def side(version):
+        return [
+            {"command": "demo --version", "output": f"demo {version}", "ended": "exit code 0"},
+            {"command": "demo serve 'a b'", "output": "", "ended": "exit code 1"},
+        ]
+    return {"before": side("1.0.0"), "after": side("1.1.0"), **changes}
+
+
+class PicturesTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def plan(self, api):
+        """Run the plan step and return its outputs."""
+        output = self.folder / "output"
+        output.write_text("")
+        args = argparse.Namespace(repository=TARGET.repository, pull=7, head=HEAD, commands=COMMANDS)
+        with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), redirect_stdout(io.StringIO()):
+            self.assertEqual(pictures.plan(args, api), 0)
+        return output.read_text()
+
+    def publish(self, api, runs=None, *, captured=True):
+        """Run the publish step and return its log."""
+        capture, log = self.folder / "capture.json", io.StringIO()
+        capture.write_text(json.dumps(recorded() if runs is None else runs))
+        args = argparse.Namespace(
+            repository=TARGET.repository, pull=7, base=BASE, head=HEAD, commands=COMMANDS, build="--features cli",
+            captured=captured, capture=capture, run_id="12-1", run_url="https://github.com/ThreatFlux/example/actions/runs/12",
+        )
+        with redirect_stdout(log):
+            self.assertEqual(pictures.publish(args, api), 0)
+        return log.getvalue()
+
+    def test_plan_compares_with_the_commit_the_proposal_was_built_on(self):
+        self.assertEqual(self.plan(FakeGitHub()), f"needed=true\nbase={BASE}\n")
+        with self.assertRaisesRegex(PicturesError, "no parent"):
+            self.plan(FakeGitHub(parents=()))
+
+    def test_plan_skips_only_pictures_of_this_commit_by_this_workflow(self):
+        done = f"{pictures.MARKER} {HEAD} -->\n"
+        others = [comment(number, "Nice") for number in range(150)]
+        for listed, needed in (
+            ([*others, comment(900, done)], "false"),
+            ([comment(1, done, login="someone")], "true"),
+            ([comment(1, done, login=None)], "true"),
+            ([comment(1, f"{pictures.MARKER} {OLDER} -->\n")], "true"),
+            ([comment(1, f"{pictures.MARKER} missing -->\n")], "true"),
+        ):
+            with self.subTest(needed=needed, last=listed[-1]):
+                self.assertIn(f"needed={needed}\n", self.plan(FakeGitHub(listed)))
+
+    def test_both_pictures_are_stored_on_their_own_ref_and_shown(self):
+        api = FakeGitHub()
+        self.assertEqual(self.publish(api), "")
+        routes = [(method, route) for method, route, _ in api.writes]
+        self.assertEqual(routes, [
+            ("POST", "/git/blobs"), ("POST", "/git/blobs"), ("POST", "/git/trees"), ("POST", "/git/commits"),
+            ("POST", "/git/refs"), ("POST", "/issues/7/comments"),
+        ])
+        for _, _, blob in api.writes[:2]:
+            self.assertTrue(base64.b64decode(blob["content"]).startswith(b"\x89PNG"))
+        # A commit of its own: neither on the release branch nor based on it.
+        self.assertEqual(api.writes[3][2]["parents"], [])
+        commit = f"{4:040x}"
+        self.assertEqual(api.writes[4][2], {"ref": f"refs/release-pictures/7/{HEAD}/12-1", "sha": commit})
+        body = api.writes[5][2]["body"]
+        self.assertTrue(body.startswith(f"<!-- release-pictures {HEAD} -->\n"))
+        address = f"https://raw.githubusercontent.com/ThreatFlux/example/{commit}"
+        before, after = body.index(f"**Before** (base {BASE})"), body.index(f"**After** (head {HEAD})")
+        self.assertLess(before, body.index(f"]({address}/before.png)"))
+        self.assertLess(body.index(f"]({address}/before.png)"), after)
+        self.assertLess(after, body.index(f"]({address}/after.png)"))
+        self.assertIn("```text\n$ demo --version\ndemo 1.1.0\n[exit code 0]\n\n$ demo serve 'a b'\n[exit code 1]\n```", body)
+        self.assertIn("`cargo build --locked --features cli`", body)
+
+    def test_a_new_commit_replaces_the_comment(self):
+        api = FakeGitHub([comment(1, "Nice"), comment(42, f"{pictures.MARKER} {OLDER} -->\nold")])
+        self.publish(api)
+        self.assertEqual(api.writes[-1][:2], ("PATCH", "/issues/comments/42"))
+
+    def test_a_failed_capture_says_so_instead_of_old_pictures(self):
+        for name, options in {
+            "build": {"captured": False},
+            "one side": {"runs": {"before": []}},
+            "other command": {"runs": recorded(after=recorded()["before"][:1])},
+            "not text": {"runs": recorded(after=[{"command": "demo --version", "output": 1, "ended": ""}])},
+            "extra field": {"runs": recorded(after=[{**recorded()["after"][0], "html": "<b>"}])},
+            "too long": {"runs": recorded(after=[{**recorded()["after"][0], "output": "x" * 100_000}])},
+        }.items():
+            with self.subTest(name):
+                api = FakeGitHub([comment(42, f"{pictures.MARKER} {OLDER} -->\nold")])
+                log = self.publish(api, **options)
+                self.assertIn("::warning::Release pull request #7 has no pictures: ", log)
+                [(method, route, payload)] = api.writes
+                self.assertEqual((method, route), ("PATCH", "/issues/comments/42"))
+                self.assertTrue(payload["body"].startswith(f"{pictures.MARKER} missing -->\n"))
+                self.assertIn("No before and after pictures", payload["body"])
+                self.assertIn(HEAD, payload["body"])
+
+    def test_a_failed_store_says_so_too(self):
+        api = FakeGitHub(fail="/git/refs")
+        self.assertIn("::warning::", self.publish(api))
+        self.assertIn("missing -->", api.writes[-1][2]["body"])
+
+    def test_an_older_run_leaves_a_newer_commit_or_a_closed_pull_request_alone(self):
+        for api in (FakeGitHub(heads=[OLDER]), FakeGitHub(state="closed")):
+            self.assertIn("no longer proposes", self.publish(api))
+            self.assertEqual(api.writes, [])
+        api = FakeGitHub(heads=[HEAD, OLDER])
+        self.assertIn("moved on while", self.publish(api))
+        self.assertNotIn("comments", " ".join(route for _, route, _ in api.writes))
+
+    def test_output_cannot_leave_its_code_block(self):
+        runs = recorded()["before"]
+        runs[0]["output"] = "```\n@everyone <!-- x -->\n````"
+        text = pictures.transcript("before", runs)
+        self.assertTrue(text.startswith("Before:\n\n`````text\n"))
+        self.assertTrue(text.endswith("\n`````"))
+        runs[0]["output"] = "x" * 60_000
+        self.assertLess(len(pictures.transcript("before", runs)), 25_000)
+
+
+class WorkflowTests(unittest.TestCase):
+    """Keep repository code and the write token apart."""
+
+    def setUp(self):
+        text = (WORKFLOWS / "reusable-release-pictures.yml").read_text(encoding="utf-8")
+        self.capture, self.publish = re.split(r"(?m)^  (?:capture|publish):\n", text)[1:]
+
+    def test_the_job_that_runs_repository_code_has_no_secret_and_cannot_write(self):
+        self.assertNotIn("secrets.", self.capture)
+        self.assertNotIn(": write", self.capture)
+        self.assertEqual(self.capture.count("persist-credentials: false"), 2)
+        steps = re.split(r"(?m)^      - name: ", self.capture)[1:]
+        self.assertEqual([step.splitlines()[0] for step in steps if "github.token" in step], ["Look for pictures of this commit"])
+        plan, source = (next(at for at, step in enumerate(steps) if text in step) for text in (" plan ", "path: source"))
+        self.assertLess(plan, source)
+
+    def test_the_job_with_the_write_token_never_gets_repository_code(self):
+        self.assertEqual(self.publish.count("actions/checkout@"), 1)
+        self.assertIn("ref: ${{ job.workflow_sha }}", self.publish)
+        self.assertNotIn("cargo", self.publish)
+        self.assertNotIn("source", self.publish)
+
+    def test_inputs_reach_the_shell_through_the_environment(self):
+        for job in (self.capture, self.publish):
+            for block in re.findall(r"(?ms)^        run: .*?(?=^      - |\Z)", job):
+                self.assertNotIn("${{", block)
+
+    def test_the_release_workflow_asks_for_pictures_only_on_a_pull_request(self):
+        text = (WORKFLOWS / "reusable-auto-release.yml").read_text(encoding="utf-8")
+        job = text.split("\n  pictures:\n")[1]
+        self.assertIn("inputs.release-pictures != '' && needs.release.outputs.release-pr-number != ''", job)
+        self.assertIn("head: ${{ needs.release.outputs.commit }}", job)
+        self.assertNotIn("secrets", job)
+
+
+if __name__ == "__main__":
+    unittest.main()

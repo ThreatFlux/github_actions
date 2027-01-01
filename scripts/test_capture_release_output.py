@@ -1,0 +1,141 @@
+"""Run small programs the way the capture job runs a release's programs."""
+
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+import capture_release_output as capture
+from capture_release_output import CaptureError, clean, parse_commands, run
+
+SHA = "a" * 40
+
+
+class ParseTests(unittest.TestCase):
+    def test_one_command_per_line(self):
+        text = "\n# shows the version\nmy-cli --version\n  my-cli run 'two words'  \n"
+        self.assertEqual(parse_commands(text), [["my-cli", "--version"], ["my-cli", "run", "two words"]])
+
+    def test_only_programs_of_the_repository(self):
+        for text in ("", "# nothing\n", "/bin/sh -c id", "../evil", "-x", "'' a", "a 'b", "a\n" * 11):
+            with self.subTest(text=text), self.assertRaises(CaptureError):
+                parse_commands(text)
+
+
+class CleanTests(unittest.TestCase):
+    def test_terminal_codes_go_and_text_stays(self):
+        raw = b"\x1b[1;32mok\x1b[0m\tdone\r\n\x1b]0;title\x07next\n10%\r100%\n\x00bell\x07 \xe2\x80\xae\xff\n\n"
+        self.assertEqual(clean(raw, {}), "ok      done\nnext\n100%\nbell �")
+
+    def test_folders_are_not_shown_and_long_output_is_cut(self):
+        self.assertEqual(clean(b"at /tmp/x/work/a.toml", {"/tmp/x/work": "."}), "at ./a.toml")
+        self.assertTrue(clean(b"x" * 100_000, {}).endswith("[the rest of the output is left out]"))
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.programs = self.root / "target"
+        self.programs.mkdir()
+
+    def program(self, body):
+        """Write a program named demo."""
+        path = self.programs / "demo"
+        path.write_text(f"#!{sys.executable}\nimport os, signal, sys, time\n{body}\n", encoding="utf-8")
+        path.chmod(0o755)
+
+    def test_output_keeps_its_order_and_the_exit_code(self):
+        self.program('print(sys.argv[1:], flush=True); print("no", file=sys.stderr, flush=True); sys.exit(3)')
+        self.assertEqual(run(["demo", "a b"], self.programs, self.root, 30), {
+            "command": "demo 'a b'", "output": "['a b']\nno", "ended": "exit code 3",
+        })
+
+    def test_a_program_sees_nothing_of_the_job(self):
+        self.program("print(sorted(os.environ), os.getcwd(), os.environ['HOME'], repr(sys.stdin.read()), os.listdir())")
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "secret", "GITHUB_ENV": "/x"}):
+            output = run(["demo"], self.programs, self.root, 30)["output"]
+        names = ["COLUMNS", "HOME", "LANG", "NO_COLOR", "PATH", "TERM"]
+        self.assertEqual(output.replace("'LC_CTYPE', ", ""), f"{names} . ~ '' []")
+
+    def test_a_server_is_stopped_with_an_interrupt(self):
+        self.program(
+            'print("listening", flush=True)\ntry:\n    time.sleep(60)\n'
+            'except KeyboardInterrupt:\n    print("bye", flush=True); sys.exit(0)'
+        )
+        result = run(["demo"], self.programs, self.root, 1)
+        self.assertEqual(result["output"], "listening\nbye")
+        self.assertEqual(result["ended"], "still running after 1 seconds, stopped with Ctrl+C, exit code 0")
+
+    def test_a_program_that_ignores_the_interrupt_is_killed(self):
+        self.program('signal.signal(signal.SIGINT, signal.SIG_IGN); print("stuck", flush=True); time.sleep(60)')
+        result = run(["demo"], self.programs, self.root, 1)
+        self.assertEqual(result["output"], "stuck")
+        self.assertTrue(result["ended"].endswith("ignored Ctrl+C, ended by SIGKILL"), result["ended"])
+
+    def test_a_program_that_was_not_built_is_an_error(self):
+        with self.assertRaisesRegex(CaptureError, "no program named demo"):
+            run(["demo"], self.programs, self.root, 1)
+
+
+@unittest.skipUnless(shutil.which("cargo"), "needs cargo")
+class CaptureTests(unittest.TestCase):
+    """Build and run two commits of a small crate."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.source = self.root / "source"
+        (self.source / "src").mkdir(parents=True)
+        self.git("init", "-q")
+        (self.source / "src/main.rs").write_text(
+            'fn main() { println!("demo {}", env!("CARGO_PKG_VERSION")); }\n', encoding="utf-8")
+        self.commits = [self.release(version) for version in ("1.0.0", "1.1.0")]
+
+    def git(self, *arguments):
+        """Run git in the checkout."""
+        command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *arguments]
+        return subprocess.run(command, cwd=self.source, check=True, capture_output=True, text=True).stdout.strip()
+
+    def release(self, version):
+        """Commit a version and return the commit."""
+        (self.source / "Cargo.toml").write_text(
+            f'[package]\nname = "demo"\nversion = "{version}"\nedition = "2021"\n\n[workspace]\n', encoding="utf-8")
+        (self.source / "Cargo.lock").write_text(
+            f'version = 4\n\n[[package]]\nname = "demo"\nversion = "{version}"\n', encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-qm", version)
+        return self.git("rev-parse", "HEAD")
+
+    def capture(self, *extra):
+        """Run the script and return its status, log and recorded output."""
+        output, log = self.root / "out.json", io.StringIO()
+        arguments = ["--source", str(self.source), "--base", self.commits[0], "--head", self.commits[1],
+                     "--output", str(output), *extra]
+        with mock.patch.object(sys, "argv", ["capture", *arguments]), redirect_stdout(log):
+            status = capture.main()
+        return status, log.getvalue(), json.loads(output.read_text()) if output.exists() else None
+
+    def test_both_commits_are_built_and_run(self):
+        status, log, runs = self.capture("--commands", "demo --version", "--build=--bin demo")
+        self.assertEqual(status, 0, log)
+        self.assertEqual({side: [entry["output"] for entry in entries] for side, entries in runs.items()},
+                         {"before": ["demo 1.0.0"], "after": ["demo 1.1.0"]})
+
+    def test_a_failed_build_records_nothing(self):
+        status, log, runs = self.capture("--commands", "demo", "--build=--bin other")
+        self.assertEqual((status, runs), (1, None))
+        self.assertIn(f"::error::Could not capture the release output: cargo failed for {self.commits[0][:12]}", log)
+
+
+if __name__ == "__main__":
+    unittest.main()

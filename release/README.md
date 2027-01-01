@@ -123,6 +123,67 @@ opens a replacement. A run that proposes a version tags and publishes nothing:
 the base branch tags the version and publishes its GitHub Release, or proposes a
 higher version if later commits need one.
 
+### A dated changelog section
+
+Set `changelog-file` (for example `CHANGELOG.md`) to release the changelog with
+the version. The release commit or pull request then holds a
+`## [X.Y.Z] - YYYY-MM-DD` section, so reviewers see it and a tag workflow can
+take the release notes from it.
+
+- The entries under `## [Unreleased]` move into the section. Empty it of entries
+  that older versions already released before you set this input.
+- Without any entry, the section lists the commits of the release, as the
+  release notes do.
+- A section for the version that already has a date stays as it is. One without
+  a date gets it.
+- A `[Unreleased]: …/compare/vA.B.C...HEAD` link moves to the new version, and
+  the version gets its own comparison link.
+
+The date is the day, in UTC, on which the version was first proposed on the
+current base branch. The run fails when the file is missing. The reusable
+workflow's dry run does not show this change.
+
+### Before and after pictures
+
+A version change shows in `--version` and in banners, which a diff of
+`Cargo.toml` does not. Let the release pull request show them:
+
+```yaml
+    uses: ThreatFlux/github_actions/.github/workflows/reusable-auto-release.yml@<sha>
+    with:
+      create-pr: true
+      changelog-file: CHANGELOG.md
+      release-pictures: |
+        my-cli --version
+        my-cli serve --port 0
+      release-pictures-build: --package my-cli --features cli
+```
+
+After the run opens or refreshes the pull request, it builds the commit before
+the release and the release commit, runs each command on both, and puts a
+**Before** and an **After** picture in one comment, with the same output as text
+and the exact commits. A new commit on the pull request gets new pictures.
+
+- Each command starts with the name of a program that the build makes. It runs
+  without a shell in an empty folder, with no settings, keys or input. One that
+  keeps running, such as a server, is stopped like with Ctrl+C after ten seconds.
+- The programs are built and run in a job of their own. That job has no secret,
+  and no step that runs repository code sees its read-only token. A second job
+  with a write token draws the recorded text and never runs repository code.
+- The pictures are stored in the repository under `refs/release-pictures/`, not
+  on a branch. They add nothing to the release commit, start no workflow, and a
+  normal clone does not fetch them.
+- The pictures show a command's exit code, also when it is not 0. When the build
+  fails or makes no such program, the comment says that the pictures are missing
+  and links the run. The pull request stays as it is and the run stays
+  green with a warning.
+
+The calling job needs the `contents: write` and `pull-requests: write`
+permissions that `create-pr` already asks for. To add pictures to a release pull
+request that another tool opens, call
+[`reusable-release-pictures.yml`](../.github/workflows/reusable-release-pictures.yml)
+with its number and commit.
+
 ## Reusable workflow inputs
 
 The reusable workflow keeps consumer files small while retaining the common
@@ -152,6 +213,10 @@ not successful; it does not report an unperformed requested bump as a green skip
 | `draft-release` | `false` | Create a draft release that the caller completes and publishes. |
 | `dry-run` | `false` | Report the would-be release without writing anything to the repository. The notes still go to `notes-file`. See [Dry runs](../README.md#dry-runs). |
 | `required-workflows` | empty | Comma-separated workflow names that must pass for the target commit. |
+| `changelog-file` | empty | Changelog that gets a [dated section](#a-dated-changelog-section) for the new version. |
+| `release-pictures` | empty | Commands to [show before and after](#before-and-after-pictures) on the release pull request, one per line. Needs `create-pr`. |
+| `release-pictures-build` | empty | Extra `cargo build --locked` arguments for those programs. |
+| `release-pictures-packages` | empty | Space-separated Ubuntu packages that this build needs on top of the runner image. |
 | `dispatch-workflows` | empty | Comma-separated workflow files to dispatch on the new tag. |
 | `dispatch-version-workflow` | empty | The one of those workflow files that takes the released version as a `version` input. |
 | `dispatch-on-app-token` | `false` | Also dispatch when the GitHub App token cut the release. Leave `false` when those workflows trigger on `push: tags`, or they run twice. |

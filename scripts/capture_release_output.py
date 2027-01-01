@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Run a release's commands on the commit before it and on the release itself.
+
+This builds and runs the code of the repository, so it belongs in a job without
+secrets and without a write token. ``release_pictures.py`` draws the result in
+another job.
+
+Each commit is built in the same checkout, one after the other, so the second
+build only redoes what the release changed. The commands run without a shell in
+an empty folder, with an environment that holds nothing of the job. A command
+that keeps running, such as a server, is stopped like with Ctrl+C.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import signal
+
+# B404: git, cargo and the built programs run as argv lists, never via a shell.
+import subprocess  # nosec B404
+import sys
+import tempfile
+from pathlib import Path
+
+MAX_COMMANDS = 10
+MAX_OUTPUT = 32 * 1024
+# A release build of a large workspace on a small runner.
+BUILD_TIMEOUT = 40 * 60
+RUN_SECONDS = 10.0
+COMMIT = re.compile(r"[0-9a-f]{40}")
+PROGRAM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+# Colors, cursor movement and window titles, and then any other control character.
+ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+# The last ones are invisible: joiners, emoji variants and changes of the text direction.
+CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufe00-\ufe0f\ufeff]")
+
+
+class CaptureError(RuntimeError):
+    """The output of the release could not be captured."""
+
+
+def parse_commands(text: str) -> list[list[str]]:
+    """Split the commands, one per line, into arguments. Blank lines and # lines are left out."""
+    commands = []
+    for line in map(str.strip, text.splitlines()):
+        if not line or line.startswith("#"):
+            continue
+        try:
+            arguments = shlex.split(line)
+        except ValueError as error:
+            raise CaptureError(f"cannot read the command {line!r}: {error}") from None
+        if not PROGRAM.fullmatch(arguments[0]):
+            raise CaptureError(f"{arguments[0]!r} is not the name of a program of this repository")
+        commands.append(arguments)
+    if not 0 < len(commands) <= MAX_COMMANDS:
+        raise CaptureError(f"expected 1 to {MAX_COMMANDS} commands, found {len(commands)}")
+    return commands
+
+
+def clean(raw: bytes, folders: dict[str, str]) -> str:
+    """Return the output as plain text, without the folders it ran in."""
+    text = raw[:MAX_OUTPUT].decode("utf-8", "replace").replace("\r\n", "\n")
+    text = ESCAPES.sub("", text).expandtabs(8)
+    # A carriage return starts the line again, as progress bars do.
+    text = "\n".join(line.rstrip("\r").rpartition("\r")[2] for line in text.split("\n"))
+    text = CONTROLS.sub("", text)
+    for folder, shown in folders.items():
+        text = text.replace(folder, shown)
+    if len(raw) > MAX_OUTPUT:
+        text += "\n[the rest of the output is left out]"
+    return text.rstrip()
+
+
+def stop(process: subprocess.Popen, seconds: float) -> str:
+    """Interrupt a program that is still running, and say how it ended."""
+    os.killpg(process.pid, signal.SIGINT)
+    try:
+        process.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        return f"still running after {seconds:g} seconds, killed because it ignored Ctrl+C"
+    return f"still running after {seconds:g} seconds, stopped with Ctrl+C"
+
+
+def run(arguments: list[str], programs: Path, root: Path, seconds: float) -> dict:
+    """Run one command in an empty folder and return what it printed."""
+    program = programs / arguments[0]
+    if not program.is_file():
+        raise CaptureError(f"the build made no program named {arguments[0]}")
+    home, work = root / "home", root / "work"
+    home.mkdir(exist_ok=True)
+    work.mkdir(exist_ok=True)
+    environment = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8", "TERM": "dumb",
+        "NO_COLOR": "1", "COLUMNS": "110",
+    }
+    with tempfile.TemporaryFile() as output:
+        # B603: the program is one this repository just built; its own job holds no secret.
+        process = subprocess.Popen(  # nosec B603
+            [str(program), *arguments[1:]], cwd=work, env=environment, stdin=subprocess.DEVNULL, stdout=output,
+            stderr=subprocess.STDOUT, start_new_session=True,
+        )
+        note = ""
+        try:
+            process.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            note = stop(process, seconds)
+        output.seek(0)
+        raw = output.read(MAX_OUTPUT + 1)
+    code = process.returncode
+    ended = f"exit code {code}" if code >= 0 else f"ended by {signal.Signals(-code).name}"
+    shown = {str(work): ".", str(home): "~", str(programs): "."}
+    return {
+        "command": shlex.join(arguments), "output": clean(raw, shown), "ended": f"{note}, {ended}" if note else ended,
+    }
+
+
+def build(source: Path, commit: str, target: Path, arguments: list[str]) -> Path:
+    """Build one commit and return the folder with its programs."""
+    environment = {**os.environ, "CARGO_TARGET_DIR": str(target), "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_INCREMENTAL": "0"}
+    for argv in (
+        ["git", "-C", str(source), "checkout", "--quiet", "--force", "--detach", commit],
+        ["cargo", "build", "--locked", *arguments],
+    ):
+        print(f"$ {shlex.join(argv)}", flush=True)
+        # B603: fixed programs; the arguments come from the calling workflow.
+        result = subprocess.run(argv, cwd=source, env=environment, check=False, timeout=BUILD_TIMEOUT)  # nosec B603
+        if result.returncode != 0:
+            raise CaptureError(f"{argv[0]} failed for {commit[:12]}")
+    return target / "debug"
+
+
+def capture(source: Path, commits: dict[str, str], commands: list[list[str]], arguments: list[str],
+            seconds: float = RUN_SECONDS) -> dict:
+    """Return the output of every command before and after the release."""
+    runs = {}
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder).resolve()
+        for side, commit in commits.items():
+            programs = build(source, commit, root / "target", arguments)
+            sandbox = root / side
+            sandbox.mkdir()
+            runs[side] = [run(command, programs, sandbox, seconds) for command in commands]
+    return runs
+
+
+def main() -> int:
+    """Capture both sides into one JSON file."""
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--source", type=Path, required=True, help="checkout that holds both commits")
+    parser.add_argument("--base", required=True, help="commit that the release is based on")
+    parser.add_argument("--head", required=True, help="commit of the release pull request")
+    parser.add_argument("--commands", required=True, help="commands to run, one per line")
+    parser.add_argument("--build", default="", help="extra arguments for cargo build")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        if not COMMIT.fullmatch(args.base) or not COMMIT.fullmatch(args.head):
+            raise CaptureError("expected two full commit SHAs")
+        commits = {"before": args.base, "after": args.head}
+        runs = capture(args.source.resolve(), commits, parse_commands(args.commands), shlex.split(args.build))
+    except (CaptureError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+        print(f"::error::Could not capture the release output: {error}")
+        return 1
+    args.output.write_text(json.dumps(runs, indent=2), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

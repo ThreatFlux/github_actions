@@ -486,7 +486,7 @@ class ReleaseGateTests(unittest.TestCase):
 
     def runtime_capability(
         self, help_text, immutable=True, draft_release=False, pre_v1_breaking_minor=False,
-        release_on_dependency_change=False, base_advanced=False,
+        release_on_dependency_change=False, base_advanced=False, changelog_file="",
     ):
         source = WORKFLOW.read_text(encoding="utf-8")
         step = source.split(
@@ -517,6 +517,7 @@ class ReleaseGateTests(unittest.TestCase):
                 PRE_V1_BREAKING_MINOR=str(pre_v1_breaking_minor).lower(),
                 RELEASE_ON_DEPENDENCY_CHANGE=str(release_on_dependency_change).lower(),
                 BASE_ADVANCED="true" if base_advanced else "",
+                CHANGELOG_FILE=changelog_file,
                 PATH=str(root) + os.pathsep + os.environ["PATH"],
             )
             return run_gate_script(script, env)
@@ -575,6 +576,13 @@ class ReleaseGateTests(unittest.TestCase):
         supported = self.runtime_capability("--expected-head --allow-advanced-base", base_advanced=True)
         self.assertEqual(supported.returncode, 0, supported.stderr)
 
+    def test_dating_the_changelog_requires_a_runtime_that_supports_it(self):
+        result = self.runtime_capability("--expected-head", changelog_file="CHANGELOG.md")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot date the changelog", result.stderr)
+        supported = self.runtime_capability("--expected-head --changelog-file", changelog_file="CHANGELOG.md")
+        self.assertEqual(supported.returncode, 0, supported.stderr)
+
     def test_runtime_capability_check_refuses_a_mutable_image(self):
         result = self.runtime_capability("--expected-head", immutable=False)
         self.assertNotEqual(result.returncode, 0)
@@ -597,6 +605,9 @@ class ReleaseGateTests(unittest.TestCase):
             "allow-advanced-base: ${{ inputs.create-pr && github.event_name != 'workflow_dispatch' }}", release
         )
         self.assertNotIn("allow-advanced-base", preview)
+        # Previews hold only manifests and lockfiles, so there is no changelog to date.
+        self.assertIn("changelog-file: ${{ inputs.changelog-file }}", release)
+        self.assertNotIn("changelog-file", preview)
         self.assertIn("dry-run: false", release)
         self.assertIn("draft-release: ${{ inputs.draft-release }}", release)
         self.assertIn(
