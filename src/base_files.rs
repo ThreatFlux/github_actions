@@ -20,8 +20,8 @@ use crate::{
 /// What the base branch must have besides [`PullRequestOptions::sources`].
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub struct BaseFiles {
-    /// Symbolic links, and where they lead.
-    pub links: BTreeMap<PathBuf, String>,
+    /// Symbolic links, and the bytes of the path that they lead to.
+    pub links: BTreeMap<PathBuf, Vec<u8>>,
     /// Files that it must not have.
     pub absent: BTreeSet<PathBuf>,
     /// The lockfiles that the update covers, relative to the repository. It must not have
@@ -94,7 +94,7 @@ impl BaseFiles {
                 .map(|sha| github.release_source_blob(&options.owner, &options.repo, &path, &sha))
                 .transpose()?;
             ensure!(
-                on_base.is_some_and(|on_base| on_base.as_ref() == target.as_bytes()),
+                on_base.is_some_and(|on_base| on_base.as_ref() == target.as_slice()),
                 "'{path}' is not the same link on the base branch as in the checkout; bring the checkout up to date with it and run again"
             );
         }

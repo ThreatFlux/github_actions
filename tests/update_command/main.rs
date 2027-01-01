@@ -5,6 +5,8 @@ mod line_ends;
 #[cfg(unix)]
 mod links;
 mod missing;
+#[cfg(unix)]
+mod names;
 mod packages;
 mod settings;
 mod sources;
@@ -96,6 +98,8 @@ fn read(dir: &TempDir, file: &str) -> String {
 
 /// The place of the request that creates a branch among the mocks of [`server`].
 const BRANCH: usize = 7;
+#[cfg(unix)]
+const TREE: usize = 8;
 
 /// Upstream versions, and a repository that accepts a pull request.
 fn server() -> (ServerGuard, Vec<Mock>) {
@@ -159,7 +163,7 @@ fn base(server: &mut ServerGuard, files: &[(&str, &str)]) -> Vec<Mock> {
         );
         let (mut tree, mut file) = (String::from("basetree"), *path);
         while let Some((directory, name)) = file.split_once('/') {
-            let below = format!("{tree}-{directory}");
+            let below = format!("{tree}-{}", directory.replace('\\', "~"));
             let entry = (directory, "040000", "tree", below.clone());
             trees.entry(tree).or_default().insert(entry);
             (tree, file) = (below, name);
@@ -168,7 +172,7 @@ fn base(server: &mut ServerGuard, files: &[(&str, &str)]) -> Vec<Mock> {
     }
     let mut add_tree = |place: &str, entries: BTreeSet<(&str, &str, &str, String)>| {
         let entries = entries.iter().map(|(path, mode, kind, sha)| {
-            format!(r#"{{"path":"{path}","mode":"{mode}","type":"{kind}","sha":"{sha}"}}"#)
+            format!(r#"{{"path":{path:?},"mode":"{mode}","type":"{kind}","sha":"{sha}"}}"#)
         });
         let entries = entries.collect::<Vec<_>>().join(",");
         let place = format!("/repos/acme/demo/git/trees/{place}");

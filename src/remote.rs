@@ -5,7 +5,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::{
     base_files::BaseFiles,
@@ -198,11 +198,22 @@ pub(crate) fn relative_repository_path(repo_root: &Path, file: &Path) -> Result<
     let relative = file
         .strip_prefix(repo_root)
         .map_err(|error| anyhow!("failed to derive repository-relative path: {error}"))?;
-    let path = relative.to_string_lossy().replace('\\', "/");
+    let path = with_slashes(relative)?;
     if path.is_empty() {
         bail!("repository-relative path is empty");
     }
     Ok(path)
+}
+
+/// A path as Git names it. Only Windows has backslashes between names, and elsewhere a name can
+/// have one.
+pub(crate) fn with_slashes(path: &Path) -> Result<String> {
+    let parts = path.iter().map(|part| {
+        part.to_str().with_context(|| {
+            format!("'{}' has a name that is not UTF-8, which GitHub cannot list", path.display())
+        })
+    });
+    Ok(parts.collect::<Result<Vec<_>>>()?.join("/"))
 }
 
 fn generate_pr_body(changes: &[UpdateChange], note: Option<&str>) -> String {

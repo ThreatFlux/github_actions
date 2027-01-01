@@ -17,7 +17,7 @@ use crate::{
     checkout_copy::create_copy,
     model::FileUpdate,
     package_sources::PackageSources,
-    remote::relative_repository_path,
+    remote::{relative_repository_path, with_slashes},
     resolver::{CargoProblem, Workspace, cargo_home, check_cargo, local_packages},
     tracked_files::{Tracking, deleted_files, ensure_tracked, resolved, tracking},
 };
@@ -55,13 +55,18 @@ impl LockfilePlan {
         if tracking(repo_root, Path::new(&path)) != Tracking::Tracked {
             self.base.absent.insert(file);
         } else if let Ok(target) = file.read_link() {
-            let target = target
-                .to_str()
-                .with_context(|| format!("the link '{path}' leads to a name that is not UTF-8"))?;
-            self.base.links.insert(file, target.to_owned());
+            self.base.links.insert(file, target.into_os_string().into_encoded_bytes());
         } else {
             let content = read(&file)?;
             self.sources.insert(file, content);
+        }
+        Ok(())
+    }
+
+    /// The lockfiles next to these manifests need a refresh by hand.
+    fn add_stale(&mut self, repo_root: &Path, manifests: &[PathBuf]) -> Result<()> {
+        for manifest in manifests {
+            self.stale.push(relative_lockfile(repo_root, manifest)?);
         }
         Ok(())
     }
@@ -78,7 +83,8 @@ struct Refresh {
     settings: BTreeSet<PathBuf>,
     /// The package sources, as the checkout names them, and whether each is a local registry.
     packages: BTreeMap<PathBuf, bool>,
-    /// Packages of the repository that are only in the lockfiles of the checkout.
+    /// Packages of the repository, with their versions, that are only in the lockfiles of the
+    /// checkout.
     lost: BTreeSet<String>,
 }
 
@@ -93,11 +99,6 @@ impl Refresh {
         // Cargo read nothing without a lockfile
         if !self.sources.is_empty() {
             ensure_tracked(repo_root, &self.sources, &self.settings, deleted)?;
-        }
-        if let Some(package) = self.lost.first() {
-            bail!(
-                "the lockfile has the package '{package}' of this repository, which Cargo does not use in the checkout"
-            );
         }
         PackageSources::read(repo_root, &self.packages)
     }
@@ -126,17 +127,22 @@ pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Resu
     match refresh {
         Ok((refresh, (packages, links))) => {
             plan.base.packages = packages;
-            plan.updates = refresh.updates;
             let lockfiles = manifests.iter().map(|manifest| manifest.with_file_name("Cargo.lock"));
             for file in lockfiles.chain(refresh.sources).chain(refresh.settings).chain(links) {
                 plan.compare(&repo_root, file)?;
             }
+            if let Some(package) = refresh.lost.first() {
+                // If nothing that Cargo read differs on the base branch, the checkout can still
+                // miss a package there
+                reasons.push(format!("the lockfile has the package '{package}' of this repository, which Cargo does not use in the checkout"));
+                plan.add_stale(&repo_root, &manifests)?;
+            } else {
+                plan.updates = refresh.updates;
+            }
         }
         Err(error) => {
             reasons.push(format!("{error:#}"));
-            for manifest in &manifests {
-                plan.stale.push(relative_lockfile(&repo_root, manifest)?);
-            }
+            plan.add_stale(&repo_root, &manifests)?;
         }
     }
     for update in manifest_updates {
@@ -171,10 +177,10 @@ fn sort_lockfiles(
         deleted.iter().filter(|file| file.ends_with("Cargo.lock") || file.ends_with("Cargo.toml"))
     {
         // Without one of the two, the other is still on the base branch
-        let [lockfile, manifest] = ["Cargo.lock", "Cargo.toml"].map(|name| {
-            // As the others: Windows would print another separator
-            PathBuf::from(file.with_file_name(name).to_string_lossy().replace('\\', "/"))
-        });
+        // As the others: Windows would print another separator
+        let [lockfile, manifest] =
+            ["Cargo.lock", "Cargo.toml"].map(|name| with_slashes(&file.with_file_name(name)));
+        let [lockfile, manifest] = [lockfile?, manifest?].map(PathBuf::from);
         let is_tracked = |file: &PathBuf| tracking(repo_root, file) == Tracking::Tracked;
         if !plan.stale.contains(&lockfile) && is_tracked(&lockfile) && is_tracked(&manifest) {
             reasons.push(format!("the checkout does not have '{}'", file.display()));
@@ -324,7 +330,7 @@ fn refresh_copy(
     let (mut updates, mut sources) = (Vec::new(), settings.deciding);
     let mut lost = BTreeSet::new();
     for manifest in manifests {
-        let copied = copy.join(relative_repository_path(repo_root, manifest)?);
+        let copied = copy.join(manifest.strip_prefix(repo_root)?);
         let (is_read, used) =
             refresh_workspace((repo_root, manifest), (copy, &copied), &outdated, &named).map_err(
                 |error| {

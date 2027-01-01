@@ -212,7 +212,8 @@ impl Package {
     }
 }
 
-/// The names of the packages in a lockfile that have no source, which are those in directories.
+/// The names and versions of the packages in a lockfile that have no source, which are those in
+/// directories.
 pub fn local_packages(lockfile: &str) -> BTreeSet<String> {
     let document = lockfile.parse::<DocumentMut>().unwrap_or_default();
     let packages = document.get("package").and_then(Item::as_array_of_tables);
@@ -220,7 +221,10 @@ pub fn local_packages(lockfile: &str) -> BTreeSet<String> {
         .into_iter()
         .flatten()
         .filter(|package| !package.contains_key("source"))
-        .filter_map(|package| package.get("name")?.as_str().map(str::to_owned))
+        .filter_map(|package| {
+            let [name, version] = ["name", "version"].map(|key| package.get(key)?.as_str());
+            Some(format!("{} {}", name?, version?))
+        })
         .collect()
 }
 

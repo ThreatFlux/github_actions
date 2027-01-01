@@ -84,8 +84,20 @@ pub fn listed_files(repo_root: &Path, args: &[&str]) -> Vec<PathBuf> {
         Command::new("git").args(["ls-files", "-z"]).args(args).current_dir(repo_root).output();
     // Without Git there are no tracked lockfiles
     let names = output.map(|output| output.stdout).unwrap_or_default();
-    let names = String::from_utf8_lossy(&names);
-    names.split('\0').filter(|file| !file.is_empty()).map(PathBuf::from).collect()
+    names.split(|byte| *byte == 0).filter(|file| !file.is_empty()).map(path_of).collect()
+}
+
+#[cfg(unix)]
+fn path_of(name: &[u8]) -> PathBuf {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    PathBuf::from(OsStr::from_bytes(name))
+}
+
+/// Git for Windows names files in UTF-8.
+#[cfg(not(unix))]
+fn path_of(name: &[u8]) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(name).into_owned())
 }
 
 /// The files that Git tracks and the checkout does not have, relative to the repository.

@@ -257,7 +257,13 @@ fn a_pull_request_needs_the_other_files_that_cargo_read() {
         ("new package", "member2", &member, &settings, "'member2/Cargo.toml', which Git does not"),
         ("own patches", ".cargo", &member, &settings, "'.cargo/config.toml', which Git does not"),
         ("deleted", "", &member, &settings, "'member3/Cargo.toml', which Git tracks"),
-        ("package on base", "", &member, &settings, "the package 'member4' of this repository"),
+        (
+            "package on base",
+            "",
+            &member,
+            &settings,
+            "the package 'member4 0.1.0' of this repository",
+        ),
     ] {
         let dir = checkout();
         fs::write(dir.path().join("Cargo.toml"), &workspace).expect("workspace");

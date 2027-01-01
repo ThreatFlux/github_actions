@@ -199,3 +199,39 @@ fn a_pull_request_needs_both_settings_of_a_cargo_home_in_the_checkout() {
         }
     }
 }
+
+/// Two packages of a workspace can have the same name and other versions.
+#[test]
+fn a_pull_request_needs_each_version_of_a_package_in_the_lockfile() {
+    let workspace = "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"shared\"]\n";
+    let manifest = format!("{MANIFEST}shared = {{ path = \"shared\" }}\n{workspace}");
+    let [member, other] = ["0.1.0", "0.2.0"]
+        .map(|version| MEMBER.replace("member", "shared").replace("0.1.0", version));
+    let entry = |version| format!("\n[[package]]\nname = \"shared\"\nversion = \"{version}\"\n");
+    let lockfile = LOCKFILE.replace(" \"leaf\",\n", " \"leaf\",\n \"shared 0.1.0\",\n")
+        + "\n[[package]]\nname = \"member\"\nversion = \"0.1.0\"\n"
+        + &entry("0.1.0")
+        + &entry("0.2.0");
+    for has_other in [true, false] {
+        let dir = checkout();
+        package(&dir, "shared", &member);
+        package(&dir, "crates/member", MEMBER);
+        if has_other {
+            package(&dir, "crates/shared", &other);
+        }
+        fs::write(dir.path().join("Cargo.toml"), &manifest).expect("manifest");
+        fs::write(dir.path().join("Cargo.lock"), &lockfile).expect("lockfile");
+        track(dir.path(), "");
+        let files = [
+            ("Cargo.toml", &*manifest),
+            ("Cargo.lock", &lockfile),
+            ("shared/Cargo.toml", &member),
+            ("crates/member/Cargo.toml", MEMBER),
+            ("crates/shared/Cargo.toml", &other),
+        ];
+        let Proposal { printed, succeeded, has_lockfile, .. } = propose(&dir, &files);
+        assert_eq!([succeeded, has_lockfile], [true, has_other], "{printed}");
+        let lost = "the package 'shared 0.2.0' of this repository";
+        assert_eq!(printed.contains(lost), !has_other, "{printed}");
+    }
+}
