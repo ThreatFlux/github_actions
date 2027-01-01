@@ -24,8 +24,12 @@ pub struct PullRequestOptions {
     pub title: String,
     pub commit_message: String,
     /// The contents that updates were built from, by file. A listed file must
-    /// still have them on the base branch, apart from the line ends: an update
-    /// replaces the whole file, so it would drop any change made there in between.
+    /// still have them on the base branch: an update replaces the whole file, so
+    /// it would drop any change made there in between.
+    /// [`RemoteUpdatePublisher::publish`] needs the same bytes, and only
+    /// [`RemoteUpdatePublisher::publish_with_note`] with
+    /// [`BaseFiles::converts_line_ends`] accepts LF in place of CRLF or the other
+    /// way round.
     pub sources: BTreeMap<PathBuf, String>,
 }
 
@@ -47,6 +51,9 @@ impl RemoteUpdatePublisher {
         Self { github }
     }
 
+    /// Open a pull request with the updates exactly as they are. Stop before the
+    /// first write if a file in [`PullRequestOptions::sources`] has other bytes
+    /// on the base branch.
     pub fn publish(
         &self,
         file_updates: &[FileUpdate],
@@ -57,7 +64,8 @@ impl RemoteUpdatePublisher {
     }
 
     /// Like [`Self::publish`], with a note for the reviewer in the description, and more
-    /// files to compare with the base branch.
+    /// files to compare with the base branch. With [`BaseFiles::converts_line_ends`], other
+    /// line ends there do not matter, and the updates get them.
     pub fn publish_with_note(
         &self,
         file_updates: &[FileUpdate],
