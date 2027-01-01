@@ -12,6 +12,7 @@
 
 pub mod apt;
 pub mod cargo;
+mod cargo_configuration;
 pub mod conventional;
 pub mod crates_io;
 pub mod github;

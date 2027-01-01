@@ -5,6 +5,7 @@ mod packages;
 mod settings;
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
     path::Path,
@@ -122,25 +123,37 @@ fn blob(server: &mut ServerGuard, content: &str, uploads: usize) -> Mock {
         .create()
 }
 
-/// The files on the base branch of the repository.
+/// The files on the base branch of the repository, at most one directory deep.
 fn base(server: &mut ServerGuard, files: &[(&str, &str)]) -> Vec<Mock> {
-    let entries = files
-        .iter()
-        .map(|(file, _)| {
-            format!(r#"{{"path":"{file}","mode":"100644","type":"blob","sha":"on-base-{file}"}}"#)
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let mut mocks = vec![
+    let mut trees = BTreeMap::from([(String::from("basetree"), BTreeSet::new())]);
+    let mut mocks = Vec::new();
+    for (path, content) in files {
+        let sha = format!("on-base-{}", path.replace('/', "-"));
+        mocks.push(
+            server
+                .mock("GET", format!("/repos/acme/demo/git/blobs/{sha}").as_str())
+                .with_body(content)
+                .create(),
+        );
+        let (mut tree, mut file) = (String::from("basetree"), *path);
+        if let Some((directory, name)) = path.split_once('/') {
+            let entry = (directory, "040000", "tree", format!("tree-{directory}"));
+            trees.entry(tree).or_default().insert(entry);
+            (tree, file) = (format!("tree-{directory}"), name);
+        }
+        trees.entry(tree).or_default().insert((file, "100644", "blob", sha));
+    }
+    mocks.extend(trees.iter().map(|(tree, entries)| {
+        let entries = entries
+            .iter()
+            .map(|(path, mode, kind, sha)| {
+                format!(r#"{{"path":"{path}","mode":"{mode}","type":"{kind}","sha":"{sha}"}}"#)
+            })
+            .collect::<Vec<_>>()
+            .join(",");
         server
-            .mock("GET", "/repos/acme/demo/git/trees/basetree")
+            .mock("GET", format!("/repos/acme/demo/git/trees/{tree}").as_str())
             .with_body(format!(r#"{{"tree":[{entries}],"truncated":false}}"#))
-            .create(),
-    ];
-    mocks.extend(files.iter().map(|(file, content)| {
-        server
-            .mock("GET", format!("/repos/acme/demo/git/blobs/on-base-{file}").as_str())
-            .with_body(content)
             .create()
     }));
     mocks

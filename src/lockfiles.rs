@@ -9,16 +9,14 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use toml_edit::DocumentMut;
 use walkdir::WalkDir;
 
 use crate::{
     cargo::should_scan_entry,
+    cargo_configuration::{Paths, check_configurations},
     model::FileUpdate,
     remote::relative_repository_path,
-    resolver::{
-        CargoProblem, Workspace, cargo_home, check_cargo, joined, named_paths, patch_paths,
-    },
+    resolver::{CargoProblem, Workspace, cargo_home, check_cargo},
 };
 
 /// What a pull request with manifest updates does with the lockfiles. The
@@ -27,10 +25,10 @@ use crate::{
 pub struct LockfilePlan {
     /// The new contents of the lockfiles that change.
     pub updates: Vec<FileUpdate>,
-    /// The changed manifests and every refreshed lockfile, as they are in the
-    /// checkout. The base branch must have the same contents: the pull request
-    /// replaces whole files, and a lockfile that the refresh leaves as it is can
-    /// still be older on the base branch.
+    /// The changed manifests, every refreshed lockfile and the files of the
+    /// repository that Cargo read for it, as they are in the checkout. The base
+    /// branch must have the same contents: the pull request replaces whole files,
+    /// and a lockfile has to fit the manifests that it does not change.
     pub sources: BTreeMap<PathBuf, String>,
     /// Lockfiles that Git does not track.
     pub untracked: Vec<PathBuf>,
@@ -38,6 +36,14 @@ pub struct LockfilePlan {
     pub stale: Vec<PathBuf>,
     /// Why there are stale lockfiles.
     pub reason: String,
+}
+
+/// The lockfiles of a copy that differ from the checkout, and the files of the checkout that
+/// decide on them: manifests, and configurations with patches or overrides.
+#[derive(Debug, Default)]
+struct Refresh {
+    updates: Vec<FileUpdate>,
+    sources: BTreeSet<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -69,13 +75,15 @@ pub fn plan_lockfiles(repo_root: &Path, manifest_updates: &[FileUpdate]) -> Resu
             }
         }
     }
-    match refresh_in_copy(repo_root.parent(), &repo_root, manifest_updates, &manifests) {
-        Ok(updates) => {
-            plan.updates = updates;
-            for manifest in &manifests {
-                let lockfile = manifest.with_file_name("Cargo.lock");
-                let content = read(&lockfile)?;
-                plan.sources.insert(lockfile, content);
+    let refresh = refresh_in_copy(repo_root.parent(), &repo_root, manifest_updates, &manifests)
+        .and_then(|refresh| ensure_tracked(&repo_root, &refresh.sources).map(|()| refresh));
+    match refresh {
+        Ok(refresh) => {
+            plan.updates = refresh.updates;
+            let lockfiles = manifests.iter().map(|manifest| manifest.with_file_name("Cargo.lock"));
+            for file in lockfiles.chain(refresh.sources) {
+                let content = read(&file)?;
+                plan.sources.insert(file, content);
             }
         }
         Err(error) => {
@@ -121,7 +129,22 @@ pub fn refresh_lockfiles(
         anyhow!("cargo updates also refresh Cargo.lock, and {problem}; no file was changed. {step}, or open a pull request instead (`--create-pr`, or `create-pr` in the action)")
     })?;
     refresh_in_copy(repo_root.parent(), &repo_root, manifest_updates, &manifests)
+        .map(|refresh| refresh.updates)
         .context("Cargo.lock could not be refreshed; no file was changed")
+}
+
+/// A file that only the checkout has, such as a new package or ignored settings, can change a
+/// lockfile so that it does not fit the base branch.
+fn ensure_tracked(repo_root: &Path, files: &BTreeSet<PathBuf>) -> Result<()> {
+    for file in files {
+        let file = PathBuf::from(relative_repository_path(repo_root, file)?);
+        ensure!(
+            tracking(repo_root, &file) == Tracking::Tracked,
+            "the lockfile depends on '{}', which Git does not track",
+            file.display()
+        );
+    }
+    Ok(())
 }
 
 fn canonical_root(repo_root: &Path) -> Result<PathBuf> {
@@ -163,9 +186,9 @@ fn refresh_in_copy(
     repo_root: &Path,
     manifest_updates: &[FileUpdate],
     manifests: &[PathBuf],
-) -> Result<Vec<FileUpdate>> {
+) -> Result<Refresh> {
     if manifests.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Refresh::default());
     }
     check_cargo(repo_root)?;
     let first = match create_copy(parent, repo_root, manifest_updates) {
@@ -230,14 +253,14 @@ fn create_copy(
     Ok(copy)
 }
 
-/// Refresh the lockfiles in the copy, and return those that differ from the checkout.
+/// Refresh the lockfiles in the copy.
 fn refresh_copy(
     copy: &Path,
     repo_root: &Path,
     manifest_updates: &[FileUpdate],
     manifests: &[PathBuf],
-) -> Result<Vec<FileUpdate>> {
-    let overrides = check_configurations(repo_root, copy, manifests)?;
+) -> Result<Refresh> {
+    let (named, mut sources) = check_configurations(repo_root, copy, manifests)?;
     let outdated = manifest_updates
         .iter()
         .map(|update| update.file.canonicalize())
@@ -245,46 +268,68 @@ fn refresh_copy(
     let mut updates = Vec::new();
     for manifest in manifests {
         let copied = copy.join(relative_repository_path(repo_root, manifest)?);
-        let is_refreshed =
-            refresh_workspace(copy, &copied, &outdated, &overrides).map_err(|error| {
+        let used = refresh_workspace((repo_root, manifest), (copy, &copied), &outdated, &named)
+            .map_err(|error| {
                 // The copy is gone when the message is read.
                 let [copy, root] = [copy, repo_root].map(|path| path.display().to_string());
                 let manifest = manifest.strip_prefix(repo_root).unwrap_or(manifest).display();
                 let error = format!("{error:#}").replace(as_printed(&copy), as_printed(&root));
                 anyhow!("cargo update failed for '{manifest}': {error}")
             })?;
-        if !is_refreshed {
+        let Some(used) = used else {
             continue;
-        }
+        };
+        sources.extend(used);
         let file = manifest.with_file_name("Cargo.lock");
         let updated_content = read(&copied.with_file_name("Cargo.lock"))?;
         if updated_content != read(&file)? {
             updates.push(FileUpdate { file, updated_content });
         }
     }
-    Ok(updates)
+    Ok(Refresh { updates, sources })
 }
 
-/// Refresh the lockfile next to a manifest in the copy. Returns whether Cargo reads it: a
-/// workspace has one lockfile, and a member can still have an old one.
+/// Refresh the lockfile next to a manifest in the copy, and return the manifests of the
+/// checkout that decide on it. Nothing if Cargo does not read it: a workspace has one
+/// lockfile, and a member can still have an old one. Each pair is a directory with its
+/// manifest, and the paths in `named` start from those.
 fn refresh_workspace(
-    copy: &Path,
-    manifest: &Path,
+    (repo_root, original): (&Path, &Path),
+    (copy, manifest): (&Path, &Path),
     outdated: &BTreeSet<PathBuf>,
-    overrides: &[PathBuf],
-) -> Result<bool> {
+    named: &[Paths],
+) -> Result<Option<Vec<PathBuf>>> {
     let workspace = Workspace::of(manifest)?;
-    let root = workspace.root.canonicalize()?;
+    let (copy, root) = (copy.canonicalize()?, workspace.root.canonicalize()?);
     ensure!(
-        root.starts_with(copy.canonicalize()?),
+        root.starts_with(&copy),
         "the workspace in '{}' is outside of the checkout",
         root.display()
     );
     if manifest.canonicalize()?.parent() != Some(&root) {
-        return Ok(false);
+        return Ok(None);
     }
-    workspace.ensure_current(outdated, overrides)?;
-    workspace.update().map(|()| true)
+    let copied = named.iter().map(|(_, copied)| copied.clone()).collect();
+    let used = workspace.manifests(outdated, copied)?;
+    if copy.parent() != repo_root.parent() {
+        // Relative paths can lead to another package with the same name from there
+        let named = named.iter().map(|(named, _)| named.clone()).collect();
+        let known = Workspace::of(original)?.manifests(&BTreeSet::new(), named)?;
+        if let Some(other) =
+            used.iter().find(|file| !file.starts_with(&copy) && !known.contains(*file))
+        {
+            bail!(
+                "a copy in the system's temporary directory would use '{}', which the checkout does not",
+                other.display()
+            );
+        }
+    }
+    workspace.update()?;
+    let in_checkout = |file: PathBuf| {
+        let inside = file.strip_prefix(&copy).map(|inside| repo_root.join(inside));
+        inside.unwrap_or(file).canonicalize().ok().filter(|file| file.starts_with(repo_root))
+    };
+    Ok(Some(used.into_iter().filter_map(in_checkout).collect()))
 }
 
 /// Give Cargo the whole checkout in the copy. Manifests and lockfiles, which change there,
@@ -341,95 +386,6 @@ fn link_file(file: &Path, link: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 fn link_file(file: &Path, link: &Path) -> std::io::Result<()> {
     fs::hard_link(file, link).or_else(|_| fs::copy(file, link).map(drop))
-}
-
-/// The configuration in a directory of Cargo, where `config` comes before `config.toml`.
-fn configuration_in(directory: &Path) -> Option<PathBuf> {
-    ["config", "config.toml"]
-        .map(|name| directory.join(name))
-        .into_iter()
-        .find(|file| file.is_file())
-}
-
-/// The directories of overrides and patches that Cargo finds from the copy. It reads the
-/// configuration in each directory above a manifest, also outside of the checkout, and the
-/// one in its home directory.
-fn check_configurations(
-    repo_root: &Path,
-    copy: &Path,
-    manifests: &[PathBuf],
-) -> Result<Vec<PathBuf>> {
-    let directories = manifests.iter().flat_map(|manifest| manifest.ancestors().skip(1));
-    let configurations = directories
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .filter_map(|directory| configuration_in(&directory.join(".cargo")))
-        .map(|file| {
-            // One outside of the checkout is the same for the copy, but can name a package in it
-            let copied = file.strip_prefix(repo_root).map(|inside| copy.join(inside));
-            (file.clone(), copied.unwrap_or(file))
-        })
-        .collect();
-    let (mut packages, patches) = configured_packages(configurations)?;
-    packages.extend(patches);
-    let Some(home) = cargo_home() else {
-        return Ok(packages);
-    };
-    // Cargo does not read the copy of its home directory if that is in the checkout
-    let configuration = configuration_in(&home).map(|file| (file.clone(), file));
-    let (overrides, patches) = configured_packages(configuration.into_iter().collect())?;
-    packages.extend(overrides);
-    // If the home directory is the `.cargo` above every manifest, the same patches in the
-    // copy come first. Lists of overrides are joined.
-    let above = home.parent().filter(|_| home.ends_with(".cargo"));
-    let above = above.and_then(|above| above.canonicalize().ok());
-    if !above.is_some_and(|above| manifests.iter().all(|file| file.starts_with(&above))) {
-        packages.extend(patches);
-    }
-    Ok(packages)
-}
-
-/// The overrides and the patches of configurations, and of the files that they include. Each
-/// comes with the path that Cargo reads from the copy. Stop if that does not have a file or
-/// directory which the original names: Cargo says nothing if an optional include or the path
-/// of an override is missing, and could then use another source than in the checkout.
-fn configured_packages(mut files: Vec<(PathBuf, PathBuf)>) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
-    let (mut overrides, mut patches) = (Vec::new(), Vec::new());
-    let mut seen = BTreeSet::new();
-    while let Some((file, copied)) = files.pop() {
-        // Cargo reports a file that it cannot read
-        let Some(document) =
-            fs::read_to_string(&file).ok().and_then(|text| text.parse::<DocumentMut>().ok())
-        else {
-            continue;
-        };
-        if !seen.insert(file.clone()) {
-            continue;
-        }
-        let pairs_of = |levels: usize, names: Vec<String>| {
-            let pair_of = |name: String| {
-                // Cargo reads paths in a linked file from where the link is
-                let [named, copied] = [&file, &copied].map(|file| {
-                    joined(file.ancestors().nth(levels).unwrap_or(file), Path::new(&name))
-                });
-                ensure!(
-                    copied.exists() || !named.exists(),
-                    "the Cargo configuration '{}' names '{name}', which a copy of the checkout does not have",
-                    file.display()
-                );
-                Ok((named, copied))
-            };
-            names.into_iter().map(pair_of).collect::<Result<Vec<_>>>()
-        };
-        // Paths of packages start from the directory above the one of the file
-        let included = pairs_of(1, named_paths(document.get("include")))?;
-        let overriding = pairs_of(2, named_paths(document.get("paths")))?;
-        let patching = pairs_of(2, patch_paths(&document))?;
-        files.extend(included);
-        overrides.extend(overriding.into_iter().map(|(_, copied)| copied));
-        patches.extend(patching.into_iter().map(|(_, copied)| copied));
-    }
-    Ok((overrides, patches))
 }
 
 /// Link to the copy of the same directory, which has the updated manifests, or to the

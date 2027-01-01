@@ -2,10 +2,12 @@
 
 use std::{fs, path::PathBuf};
 
+use mockito::Matcher;
 use tempfile::TempDir;
 
 use super::{
-    LOCKFILE, MANIFEST, NEW_CHECKSUM, checkout, read, server, text, track, update_command,
+    BRANCH, LOCKFILE, MANIFEST, NEW_CHECKSUM, PROPOSE, base, blob, checkout, pull_request, read,
+    server, text, track, update_command,
 };
 
 const MEMBER: &str = "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
@@ -196,5 +198,48 @@ fn a_leftover_lockfile_of_a_member_stays() {
         assert!(read(&dir, "Cargo.toml").contains("1.1.0"));
         assert_eq!(dir.path().join("Cargo.lock").exists(), has_lockfile);
         assert!(!has_lockfile || read(&dir, "Cargo.lock").contains(NEW_CHECKSUM));
+    }
+}
+
+/// The update does not change these files, but the lockfile has to fit them on the base branch.
+#[test]
+fn a_pull_request_needs_the_other_files_that_cargo_read() {
+    let workspace = format!("{MANIFEST}[workspace]\nmembers = [\"member*\"]\n");
+    let member = format!("{MEMBER}[features]\nnew = []\n");
+    let settings = read(&checkout(), ".cargo/config.toml") + &patch_to("'member'");
+    for (case, ignored, member_on_base, settings_on_base, message) in [
+        ("same", "", &*member, &*settings, ""),
+        ("another member", "", MEMBER, &settings, "'member/Cargo.toml' on the base branch differs"),
+        ("other patches", "", &member, "", "'.cargo/config.toml' on the base branch differs"),
+        ("new package", "member2", &member, &settings, "'member2/Cargo.toml', which Git does not"),
+        ("own patches", ".cargo", &member, &settings, "'.cargo/config.toml', which Git does not"),
+    ] {
+        let dir = checkout();
+        fs::write(dir.path().join("Cargo.toml"), &workspace).expect("workspace");
+        fs::write(dir.path().join(".cargo/config.toml"), &settings).expect("settings");
+        package(&dir, "member", &member);
+        if case == "new package" {
+            package(&dir, "member2", &MEMBER.replace("member", "member2"));
+        }
+        track(dir.path(), ignored);
+        let (mut server, mocks) = server();
+        let files = [
+            ("Cargo.toml", &*workspace),
+            ("Cargo.lock", LOCKFILE),
+            ("member/Cargo.toml", member_on_base),
+            (".cargo/config.toml", settings_on_base),
+        ];
+        let _base = base(&mut server, &files);
+        let _manifest = blob(&mut server, r#"leaf = \\"1\.1\.0"#, 1);
+        let lockfile = blob(&mut server, NEW_CHECKSUM, 1);
+        let _pull = pull_request(&mut server, Matcher::Any);
+        let args = [&PROPOSE[..], &["--cargo"]].concat();
+        let output = update_command(dir.path(), &server, None, &args).output().expect("run");
+        let printed = text(&output);
+        let is_different = message.contains("differs");
+        assert_eq!(output.status.success(), !is_different, "{case}: {printed}");
+        assert!(printed.contains(message), "{case}: {printed}");
+        assert_eq!(mocks[BRANCH].matched(), !is_different, "{case}");
+        assert_eq!(lockfile.matched(), message.is_empty(), "{case}");
     }
 }

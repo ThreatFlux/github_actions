@@ -81,6 +81,57 @@ fn a_checkout_can_be_excluded_from_a_workspace_above() {
     assert!(read(&dir, "app/Cargo.lock").contains(NEW_CHECKSUM));
 }
 
+/// The workspace above claims a copy next to the checkout. From the temporary directory, the
+/// same relative path leads to another package.
+#[test]
+fn the_temporary_directory_does_not_replace_a_package() {
+    for (case, has_other) in [("dependency", true), ("patch", true), ("dependency", false)] {
+        let dir = checkout_below_settings();
+        let workspace = "[workspace]\nmembers = []\nexclude = [\"app\", \"tools\"]\n";
+        fs::write(dir.path().join("Cargo.toml"), workspace).expect("workspace");
+        fs::remove_file(dir.path().join(".cargo/config.toml")).expect("remove configuration");
+        let temporary = tempfile::tempdir().expect("tempdir");
+        for (place, version) in [(dir.path(), "0.1.0"), (temporary.path(), "0.2.0")] {
+            if place == temporary.path() && !has_other {
+                continue;
+            }
+            let manifest = format!("[package]\nname = \"tools\"\nversion = \"{version}\"\n");
+            fs::create_dir_all(place.join("tools/src")).expect("directory");
+            fs::write(place.join("tools/src/lib.rs"), "").expect("library");
+            fs::write(place.join("tools/Cargo.toml"), manifest).expect("manifest");
+        }
+        let mut manifest = MANIFEST.to_owned();
+        if case == "patch" {
+            let patch = "[patch.crates-io]\ntools = { path = \"../tools\" }\n";
+            fs::create_dir_all(dir.path().join("app/.cargo")).expect("directory");
+            fs::write(dir.path().join("app/.cargo/config.toml"), patch).expect("configuration");
+            manifest += "tools = \"*\"\n";
+        } else {
+            manifest += "tools = { path = \"../tools\" }\n";
+        }
+        fs::write(dir.path().join("app/Cargo.toml"), &manifest).expect("manifest");
+        let (mut server, _mocks) = server();
+        let body = r#"{"crate":{"id":"tools","name":"tools","max_version":"0.2.0","max_stable_version":"0.2.0","newest_version":"0.2.0"}}"#;
+        let _tools = server.mock("GET", "/crates/tools").with_body(body).create();
+        let output = update_command(&dir.path().join("app"), &server, None, &["--cargo"])
+            .env("CARGO_HOME", dir.path().join("home"))
+            .env("TMPDIR", temporary.path())
+            .env("TMP", temporary.path())
+            .output()
+            .expect("run");
+        let printed = text(&output);
+        assert!(!output.status.success(), "{case}: {printed}");
+        let reason = match (case, has_other) {
+            ("patch", _) => "which a copy of the checkout does not have",
+            (_, true) => "which the checkout does not",
+            _ => "a copy next to the checkout failed",
+        };
+        assert!(printed.contains(reason), "{case}: {printed}");
+        assert_eq!(read(&dir, "app/Cargo.toml"), manifest, "{case}");
+        assert_eq!(read(&dir, "app/Cargo.lock"), LOCKFILE, "{case}");
+    }
+}
+
 /// The configuration is a link in `app/.cargo`, or that directory is one. It leads to a
 /// directory outside the checkout or inside, which also has a Rust file.
 #[cfg(unix)]

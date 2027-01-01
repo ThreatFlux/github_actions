@@ -8,7 +8,7 @@ use std::{
     process::Command,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
@@ -129,14 +129,18 @@ impl Workspace {
         run_cargo("update", &args, &manifest, &self.root).map(drop)
     }
 
-    /// Stop if Cargo would read one of the `outdated` manifests, which are those in the
-    /// checkout that have an updated copy. An absolute path leads there, and so can a package
-    /// outside of the checkout. `others` are directories that the configuration names.
-    pub fn ensure_current(&self, outdated: &BTreeSet<PathBuf>, others: &[PathBuf]) -> Result<()> {
+    /// The manifests that Cargo reads for the lockfile. Stop if one of them is `outdated`,
+    /// which are those in the checkout that have an updated copy. An absolute path leads there,
+    /// and so can a package outside of the checkout. `directories` are the packages that the
+    /// configuration names.
+    pub fn manifests(
+        &self,
+        outdated: &BTreeSet<PathBuf>,
+        mut directories: Vec<PathBuf>,
+    ) -> Result<BTreeSet<PathBuf>> {
         let manifest = self.root.join("Cargo.toml");
         let text = std::fs::read_to_string(&manifest)?;
         let patches = text.parse::<DocumentMut>().map(|root| patch_paths(&root))?;
-        let mut directories = others.to_vec();
         directories.extend(patches.iter().map(|path| joined(&self.root, Path::new(path))));
         directories.extend(self.packages.iter().flat_map(|package| package.paths(true)));
         // By the path that Cargo knows: relative ones in a linked package start from the link
@@ -145,26 +149,36 @@ impl Workspace {
             .iter()
             .map(|package| package.manifest_path.clone())
             .collect::<BTreeSet<_>>();
+        let mut files = seen
+            .iter()
+            .chain([&manifest])
+            .map(|file| file.canonicalize())
+            .collect::<std::io::Result<BTreeSet<_>>>()?;
         while let Some(directory) = directories.pop() {
             let manifest = directory.join("Cargo.toml");
             // Cargo reports a package that is not there
             let Ok(file) = manifest.canonicalize() else {
                 continue;
             };
-            ensure!(
-                !outdated.contains(&file),
+            files.insert(file);
+            if seen.insert(manifest.clone()) {
+                let (workspace, dependencies) = self.dependencies_of(&manifest)?;
+                files.extend(workspace);
+                directories.extend(dependencies);
+            }
+        }
+        if let Some(file) = files.intersection(outdated).next() {
+            bail!(
                 "a dependency, patch or override leads to '{}' and not to its copy with the new versions; use a relative path in a manifest or `.cargo` of the checkout",
                 file.display()
             );
-            if seen.insert(manifest.clone()) {
-                directories.extend(self.dependencies_of(&manifest)?);
-            }
         }
-        Ok(())
+        Ok(files)
     }
 
-    /// The directories of the path dependencies of a package that is not in this workspace.
-    fn dependencies_of(&self, manifest: &Path) -> Result<Vec<PathBuf>> {
+    /// The directories of the path dependencies of a package that is not in this workspace,
+    /// and the manifest of the workspace that it can inherit from.
+    fn dependencies_of(&self, manifest: &Path) -> Result<(Option<PathBuf>, Vec<PathBuf>)> {
         let error = match Self::read(manifest, &self.root) {
             Ok(workspace) => {
                 let file = manifest.canonicalize()?;
@@ -172,7 +186,8 @@ impl Workspace {
                     package.manifest_path.canonicalize().is_ok_and(|path| path == file)
                 };
                 let package = workspace.packages.iter().find(is_this);
-                return Ok(package.into_iter().flat_map(|package| package.paths(false)).collect());
+                let paths = package.into_iter().flat_map(|package| package.paths(false)).collect();
+                return Ok((Some(workspace.root.join("Cargo.toml").canonicalize()?), paths));
             }
             Err(error) => error,
         };
@@ -185,7 +200,7 @@ impl Workspace {
             format!("failed to find the dependencies of '{}'", manifest.display())
         })?;
         let directory = manifest.parent().unwrap_or(manifest);
-        Ok(paths.iter().map(|path| joined(directory, Path::new(path))).collect())
+        Ok((None, paths.iter().map(|path| joined(directory, Path::new(path))).collect()))
     }
 }
 

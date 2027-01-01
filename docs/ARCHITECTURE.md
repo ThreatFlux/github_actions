@@ -28,6 +28,7 @@ That keeps the original intent visible while making the executed dependency immu
 - `src/cargo.rs`: Cargo manifest scanning and registry-backed dependency updates
 - `src/lockfiles.rs`: refreshes `Cargo.lock` files with `cargo` in a private copy of the checkout, and asks `git` which of them a pull request may contain
 - `src/resolver.rs`: runs `cargo` for that copy, and stops if a dependency leads back to a manifest in the checkout
+- `src/cargo_configuration.rs`: finds the patches and overrides that the Cargo configuration names for the checkout and the copy, and stops if they are not the same
 - `src/crates_io.rs`: blocking crates.io API client with retry handling
 - `src/version_pins.rs`, `src/version_pin_config.rs`, `src/version_pins_cli.rs`: declared version pins: configuration, lookup, comparison and rewrites
 - `src/apt.rs`: read-only apt package index lookup
