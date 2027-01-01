@@ -288,7 +288,7 @@ fn a_pull_request_needs_the_other_files_that_cargo_read() {
 }
 
 /// The file with the patches is the same, and the one that includes it decides whether Cargo
-/// reads it. Settings without patches can be private.
+/// reads it. One that names a package source cannot be private either.
 #[test]
 fn a_pull_request_needs_the_settings_that_include_patches() {
     let including = |name: &str| format!("include = [\"{name}\"]\n{SETTINGS}");
@@ -299,7 +299,7 @@ fn a_pull_request_needs_the_settings_that_include_patches() {
         ("no more patches", "", "plain.toml", Some("patch.toml"), differs),
         ("private include", "config.toml", "patch.toml", None, "'.cargo/config.toml', which Git"),
         ("private patches", "patch.toml", "patch.toml", Some("patch.toml"), "'.cargo/patch.toml'"),
-        ("private settings", "config.toml", "plain.toml", None, ""),
+        ("private source", "config.toml", "plain.toml", None, "'.cargo/config.toml', which Git"),
     ] {
         let dir = checkout();
         package(&dir, "member", MEMBER);

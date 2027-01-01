@@ -21,7 +21,8 @@ use crate::{
 /// repository.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub struct PackageSources {
-    directories: BTreeSet<String>,
+    /// Whether each is a local registry.
+    directories: BTreeMap<String, bool>,
     /// The hash that Git gives to each file.
     files: BTreeMap<String, String>,
     links: BTreeSet<String>,
@@ -33,18 +34,19 @@ impl PackageSources {
     /// the files, because the base branch then does not have it.
     pub fn read(
         repo_root: &Path,
-        directories: &BTreeSet<PathBuf>,
+        directories: &BTreeMap<PathBuf, bool>,
     ) -> Result<(Self, BTreeSet<PathBuf>)> {
         let mut sources = Self::default();
         let mut used = BTreeSet::new();
-        for directory in directories {
+        for (directory, &is_registry) in directories {
             let Ok(real) = directory.canonicalize() else { continue };
             if real == repo_root {
-                sources.directories.insert(String::new());
+                sources.directories.insert(String::new(), is_registry);
             } else if real.starts_with(repo_root) {
-                sources.directories.insert(relative_repository_path(repo_root, &real)?);
+                let real = relative_repository_path(repo_root, &real)?;
+                sources.directories.insert(real, is_registry);
             }
-            used.extend(files_in(directory));
+            used.extend(files_in(directory, is_registry));
         }
         let places = resolved(repo_root, &used);
         let (links, files) =
@@ -81,7 +83,11 @@ impl PackageSources {
         }
         let is_other = |file: &&SourceEntry| {
             let is_known = self.files.contains_key(&file.path) || self.links.contains(&file.path);
-            !is_known && self.directories.iter().any(|directory| is_read(directory, file))
+            !is_known
+                && self
+                    .directories
+                    .iter()
+                    .any(|(directory, &is_registry)| is_read(directory, is_registry, file))
         };
         if let Some(file) = files.iter().find(is_other) {
             bail!(
@@ -98,26 +104,20 @@ impl PackageSources {
 const PACKAGE_FILES: [&str; 2] = ["Cargo.toml", ".cargo-checksum.json"];
 
 /// The files that Cargo reads in the directory of a package source. That has a directory for
-/// each package, or an index next to the archives of the packages.
-fn files_in(source: &Path) -> Vec<PathBuf> {
-    let entries = WalkDir::new(source.join("index")).follow_links(true).into_iter();
-    let index = entries.filter_map(Result::ok).filter(|entry| entry.file_type().is_file());
-    let mut files = index.map(walkdir::DirEntry::into_path).collect::<Vec<_>>();
-    for entry in source.read_dir().into_iter().flatten().filter_map(Result::ok) {
-        let path = entry.path();
-        // Cargo leaves out hidden directories
-        if entry.file_name().as_encoded_bytes().starts_with(b".") {
-            continue;
-        }
-        if path.is_dir() {
-            files.extend(
-                PACKAGE_FILES.map(|name| path.join(name)).into_iter().filter(|f| f.is_file()),
-            );
-        } else if is_archive(&path) {
-            files.push(path);
-        }
+/// each package, and a local registry has an index next to the archives of the packages.
+fn files_in(source: &Path, is_registry: bool) -> Vec<PathBuf> {
+    let entries = source.read_dir().into_iter().flatten().filter_map(Result::ok);
+    // Cargo leaves out hidden directories
+    let entries = entries.filter(|entry| !entry.file_name().as_encoded_bytes().starts_with(b"."));
+    let entries = entries.map(|entry| entry.path());
+    if is_registry {
+        let index = WalkDir::new(source.join("index")).follow_links(true).into_iter();
+        let index = index.filter_map(Result::ok).filter(|entry| entry.file_type().is_file());
+        let archives = entries.filter(|path| is_archive(path));
+        return index.map(walkdir::DirEntry::into_path).chain(archives).collect();
     }
-    files
+    let files = entries.flat_map(|package| PACKAGE_FILES.map(|name| package.join(name)));
+    files.filter(|file| file.is_file()).collect()
 }
 
 fn is_archive(file: &Path) -> bool {
@@ -126,14 +126,15 @@ fn is_archive(file: &Path) -> bool {
 
 /// Whether Cargo reads a file of the base branch in this package source, or a link there can
 /// lead to one.
-fn is_read(directory: &str, file: &SourceEntry) -> bool {
+fn is_read(directory: &str, is_registry: bool, file: &SourceEntry) -> bool {
     let inside = file.path.strip_prefix(directory);
     let inside =
         inside.and_then(|path| path.strip_prefix(if directory.is_empty() { "" } else { "/" }));
     let Some(inside) = inside.filter(|inside| !inside.starts_with('.')) else { return false };
     match inside.split_once('/') {
-        None => file.is_link() || is_archive(Path::new(inside)),
-        Some((package, name)) => package == "index" || PACKAGE_FILES.contains(&name),
+        None => file.is_link() || is_registry && is_archive(Path::new(inside)),
+        Some((index, _)) if is_registry => index == "index",
+        Some((_, name)) => PACKAGE_FILES.contains(&name),
     }
 }
 

@@ -1,7 +1,7 @@
 //! Finds the packages that the configuration of Cargo names for a checkout and its copy.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -19,8 +19,8 @@ pub type Paths = (PathBuf, PathBuf);
 struct Configured {
     overrides: Vec<Paths>,
     patches: Vec<Paths>,
-    /// The directories of package sources.
-    sources: Vec<Paths>,
+    /// The directories of package sources, and whether each is a local registry.
+    sources: Vec<(Paths, bool)>,
     files: Settings,
 }
 
@@ -29,19 +29,20 @@ struct Configured {
 pub struct Settings {
     /// Every place where it looks for one, also if there is none.
     pub all: BTreeSet<PathBuf>,
-    /// Those with patches or overrides, those that include them, and those that hide another.
+    /// Those that decide where a package comes from, those that include them, and those that hide
+    /// another.
     /// Also the manifests of workspaces that a package in a package source inherits from.
     pub deciding: BTreeSet<PathBuf>,
     /// The manifests in the package sources that Cargo reads from the copy, and those of the
     /// workspaces that they can inherit from.
     packaged: BTreeSet<PathBuf>,
-    /// The package sources, as the checkout names them.
-    pub sources: BTreeSet<PathBuf>,
+    /// The package sources, as the checkout names them, and whether each is a local registry.
+    pub sources: BTreeMap<PathBuf, bool>,
 }
 
 impl Settings {
-    fn add_sources(&mut self, sources: Vec<Paths>) {
-        for (named, copied) in sources {
+    fn add_sources(&mut self, sources: Vec<(Paths, bool)>) {
+        for ((named, copied), is_registry) in sources {
             let (manifests, workspaces) = packaged_manifests(&copied);
             self.packaged.extend(manifests.into_iter().chain(workspaces));
             // The packages are compared on their own. Cargo read the workspaces that are there
@@ -49,7 +50,7 @@ impl Settings {
                 let files = if place.is_file() { &mut self.deciding } else { &mut self.all };
                 files.insert(place);
             }
-            self.sources.insert(named);
+            self.sources.insert(named, is_registry);
         }
     }
 
@@ -160,7 +161,9 @@ fn packaged_manifests(source: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
 /// Where Cargo looks for the manifest of the workspace of a package: where that says, or in each
 /// directory above up to the first workspace.
 fn workspace_places(package: &Path, document: &DocumentMut) -> Vec<PathBuf> {
-    let named = document.get("package").and_then(|package| package.get("workspace"));
+    // Older manifests can have the other name
+    let details = document.get("package").or_else(|| document.get("project"));
+    let named = details.and_then(|package| package.get("workspace"));
     if let Some(named) = named.and_then(Item::as_str) {
         return vec![joined(package, Path::new(named)).join("Cargo.toml")];
     }
@@ -185,6 +188,15 @@ fn inherits(table: &dyn TableLike) -> bool {
         name == "workspace" && item.as_bool() == Some(true)
             || item.as_table_like().is_some_and(inherits)
     })
+}
+
+/// Whether a configuration says where a package comes from. Others, such as one with the token
+/// of a registry, can be private.
+fn is_deciding(document: &DocumentMut) -> bool {
+    let registries = document.get("registries").and_then(Item::as_table_like);
+    let mut registries = registries.into_iter().flat_map(TableLike::iter);
+    ["paths", "patch", "source"].iter().any(|key| document.contains_key(key))
+        || registries.any(|(_, registry)| registry.get("index").is_some())
 }
 
 /// The overrides and the patches of configurations, and of the files that they include. Each
@@ -232,10 +244,13 @@ fn configured_packages(copy: &Path, files: Vec<Paths>) -> Result<Configured> {
         let includes = pairs_of(1, named_paths(document.get("include")))?;
         configured.overrides.extend(pairs_of(2, named_paths(document.get("paths")))?);
         configured.patches.extend(pairs_of(2, patch_paths(&document))?);
-        configured.sources.extend(pairs_of(2, source_paths(&document))?);
+        for (kind, is_registry) in [("directory", false), ("local-registry", true)] {
+            let sources = pairs_of(2, source_paths(&document, kind))?;
+            configured.sources.extend(sources.into_iter().map(|paths| (paths, is_registry)));
+        }
         configured.files.all.extend(includes.iter().map(|(named, _)| named.clone()));
         by.push(file);
-        if document.contains_key("paths") || document.contains_key("patch") {
+        if is_deciding(&document) {
             configured.files.deciding.extend(by.iter().cloned());
         }
         files.extend(includes.into_iter().map(|paths| Included { paths, by: by.clone() }));

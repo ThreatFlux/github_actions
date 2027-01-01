@@ -20,8 +20,11 @@ pub fn create_copy(
         // Never by a link of the copy: on Windows, one can share its content with the original
         let original = update.file.canonicalize()?;
         let file = original.strip_prefix(repo_root).ok().map(|inside| copy.path().join(inside));
-        let file =
-            file.filter(|file| file.canonicalize().is_ok_and(|file| file.starts_with(&root)));
+        // Files with another name are links as well
+        let file = file.filter(|file| {
+            file.ends_with("Cargo.toml")
+                && file.canonicalize().is_ok_and(|file| file.starts_with(&root))
+        });
         let file =
             file.with_context(|| format!("'{}' is not in the checkout", update.file.display()))?;
         fs::write(file, &update.updated_content)
@@ -158,12 +161,17 @@ mod tests {
         fs::write(outside.join("Cargo.toml"), "old").expect("manifest");
         std::os::unix::fs::symlink("../outside", root.join("linked")).expect("link");
         std::os::unix::fs::symlink("../outside/Cargo.toml", root.join("Cargo.toml")).expect("link");
-        for file in ["linked/Cargo.toml", "Cargo.toml"] {
+        fs::create_dir(root.join("member")).expect("directory");
+        fs::write(root.join("real.toml"), "old").expect("manifest");
+        std::os::unix::fs::symlink("../real.toml", root.join("member/Cargo.toml")).expect("link");
+        for file in ["linked/Cargo.toml", "Cargo.toml", "member/Cargo.toml"] {
             let update = FileUpdate { file: root.join(file), updated_content: String::from("new") };
             let error = super::create_copy(root.parent(), &root, &[update]).expect_err("link");
             assert!(error.to_string().contains("is not in the checkout"), "{error}");
         }
-        assert_eq!(fs::read_to_string(outside.join("Cargo.toml")).expect("manifest"), "old");
+        for manifest in [outside.join("Cargo.toml"), root.join("real.toml")] {
+            assert_eq!(fs::read_to_string(manifest).expect("manifest"), "old");
+        }
     }
 
     #[test]

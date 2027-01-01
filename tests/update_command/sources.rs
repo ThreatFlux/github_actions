@@ -139,7 +139,7 @@ fn checkout_with_new_dependency(dependency: &str) -> TempDir {
 /// Open a pull request from a checkout with another home directory of Cargo, where the base
 /// branch is the same except for one file, and Git ignores some.
 fn propose_with_change(dir: &TempDir, home: &str, change: (&str, &str), ignored: &str) -> Proposal {
-    if home != ".cargo" {
+    if !dir.path().join(home).exists() {
         fs::rename(dir.path().join(".cargo"), dir.path().join(home)).expect("settings");
     }
     track(dir.path(), ignored);
@@ -169,6 +169,7 @@ fn a_pull_request_needs_the_same_package_source() {
     for (dependency, home, file, on_base, message) in [
         (" = \"1.0.0\"", ".cargo", "vendor/leaf/src/lib.rs", "// other", None),
         (" = \"1.0.0\"", "home", "vendor/.hidden/Cargo.toml", "", None),
+        (" = \"1.0.0\"", ".cargo", "vendor/index/src/lib.rs", "// other", None),
         (" = \"1.0.0\"", ".cargo", "vendor/Cargo.toml", "[workspace]\n", None),
         (" = \"1.0.0\"", ".cargo", "vendor/leaf/Cargo.toml", PACKAGED, Some(other)),
         (" = \"1.0.0\"", "home", "vendor/leaf/Cargo.toml", PACKAGED, Some(other)),
@@ -269,6 +270,63 @@ fn a_pull_request_needs_the_same_inherited_version() {
             propose_with_change(&dir, home, ("vendor/Cargo.toml", &on_base), "");
         assert_eq!([has_branch, has_lockfile], [is_same; 2], "{home}, {version}: {printed}");
         assert_eq!(printed.contains("'vendor/Cargo.toml' on the base"), !is_same, "{printed}");
+    }
+}
+
+/// Settings that select a package source decide on the lockfile. Others can be private.
+#[test]
+fn a_pull_request_needs_the_settings_that_select_a_source() {
+    let select = "[source.crates-io]\nreplace-with = \"other\"\n";
+    for (settings, included, message) in [
+        ("[build]\njobs = 2\n[registries.company]\ntoken = \"secret\"\n", "", ""),
+        (
+            "[registries.company]\nindex = \"sparse+https://example.test/\"\n",
+            "",
+            "'.cargo/config.toml', which Git does not track",
+        ),
+        (select, "", "'.cargo/config.toml', which Git does not track"),
+        ("include = [\"more.toml\"]\n", "[build]\njobs = 2\n", ""),
+        ("include = [\"more.toml\"]\n", select, "'.cargo/config.toml', which Git does not track"),
+    ] {
+        let dir = checkout();
+        // Both sources have the version
+        let other = tempfile::tempdir().expect("tempdir");
+        fs::rename(checkout().path().join("vendor"), other.path().join("vendor")).expect("source");
+        let other_settings =
+            format!("[source.other]\ndirectory = '{}/vendor'\n", other.path().display());
+        let sources = read(&dir, ".cargo/config.toml") + &other_settings;
+        fs::create_dir(dir.path().join("cargo-home")).expect("directory");
+        fs::write(dir.path().join("cargo-home/config.toml"), sources).expect("sources");
+        fs::write(dir.path().join(".cargo/config.toml"), settings).expect("settings");
+        fs::write(dir.path().join(".cargo/more.toml"), included).expect("settings");
+        let more = (".cargo/more.toml", included);
+        let Proposal { printed, succeeded, has_lockfile, .. } =
+            propose_with_change(&dir, "cargo-home", more, ".cargo/config.toml");
+        assert!(succeeded && printed.contains(message), "{settings}{included}: {printed}");
+        assert_eq!(has_lockfile, message.is_empty(), "{settings}{included}: {printed}");
+    }
+}
+
+/// An older manifest can have `project` in place of `package`, also where it names a workspace.
+#[test]
+fn a_pull_request_needs_the_workspace_of_an_older_package() {
+    let workspace = |version: &str| {
+        format!(
+            "[workspace]\nmembers = [\"../vendor/leaf\"]\n[workspace.package]\nversion = \"{version}\"\n"
+        )
+    };
+    for (version, is_same) in [("1.1.0", true), ("1.1.1", false)] {
+        let dir = checkout();
+        let older =
+            "[project]\nname = \"leaf\"\nworkspace = \"../../policy\"\nversion.workspace = true\n";
+        package(&dir, "vendor/leaf", older);
+        fs::create_dir(dir.path().join("policy")).expect("directory");
+        fs::write(dir.path().join("policy/Cargo.toml"), workspace("1.1.0")).expect("workspace");
+        let on_base = workspace(version);
+        let Proposal { printed, has_branch, has_lockfile, .. } =
+            propose_with_change(&dir, "cargo-home", ("policy/Cargo.toml", &on_base), "");
+        assert_eq!([has_branch, has_lockfile], [is_same; 2], "{version}: {printed}");
+        assert_eq!(printed.contains("'policy/Cargo.toml' on the base"), !is_same, "{printed}");
     }
 }
 

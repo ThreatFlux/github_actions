@@ -65,7 +65,7 @@ impl LockfilePlan {
 }
 
 /// The lockfiles of a copy that differ from the checkout, and the files of the checkout that
-/// decide on them: manifests, and configurations that lead to patches or overrides.
+/// decide on them: manifests, and configurations that lead to patches, overrides or sources.
 #[derive(Debug, Default)]
 struct Refresh {
     updates: Vec<FileUpdate>,
@@ -73,8 +73,8 @@ struct Refresh {
     /// Every place in the checkout where Cargo looks for its configuration, and those above a
     /// manifest where it finds no workspace.
     settings: BTreeSet<PathBuf>,
-    /// The package sources, as the checkout names them.
-    packages: BTreeSet<PathBuf>,
+    /// The package sources, as the checkout names them, and whether each is a local registry.
+    packages: BTreeMap<PathBuf, bool>,
     /// Packages of the repository that are only in the lockfiles of the checkout.
     lost: BTreeSet<String>,
 }

@@ -250,14 +250,14 @@ pub fn patch_paths(document: &DocumentMut) -> Vec<String> {
         .collect()
 }
 
-/// The directories of the package sources in a configuration.
-pub fn source_paths(document: &DocumentMut) -> Vec<String> {
+/// The directories of the package sources in a configuration that are of this kind, which is
+/// `directory` or `local-registry`.
+pub fn source_paths(document: &DocumentMut, kind: &str) -> Vec<String> {
     let sources = document.get("source").and_then(Item::as_table_like);
     let sources = sources.into_iter().flat_map(|sources| sources.iter().map(|(_, source)| source));
     sources
         .filter_map(Item::as_table_like)
-        .flat_map(|source| ["directory", "local-registry"].map(|kind| source.get(kind)))
-        .filter_map(|path| path?.as_str().map(str::to_owned))
+        .filter_map(|source| source.get(kind)?.as_str().map(str::to_owned))
         .collect()
 }
 
