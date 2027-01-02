@@ -6,7 +6,7 @@ use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use semver::Version;
 
-use super::{above_anchor, replace, without_blank_lines};
+use super::{above_anchor, line_start, replace, without_blank_lines};
 
 /// What a heading can end with instead of a date, and what stands before that.
 const MONTH: &str = concat!(
@@ -328,6 +328,11 @@ impl Section {
         })
     }
 
+    /// The start of its first line, which can be the anchor above the heading.
+    pub(super) fn top(&self, source: &str) -> usize {
+        above_anchor(source, line_start(source, self.heading.start))
+    }
+
     /// Whether readers see anything in it.
     pub(super) fn has_text(&self) -> bool {
         !self.words.trim().is_empty() || shows_something(&self.html)
@@ -431,7 +436,7 @@ fn shows_something(html: &str) -> bool {
 }
 
 /// The headings of the document itself, each with its level.
-fn headings(source: &str, tag_prefix: &str) -> Vec<(HeadingLevel, Section)> {
+pub(super) fn headings(source: &str, tag_prefix: &str) -> Vec<(HeadingLevel, Section)> {
     let mut headings: Vec<(HeadingLevel, Section)> = Vec::new();
     let mut depth = 0_usize;
     let mut inside = false;

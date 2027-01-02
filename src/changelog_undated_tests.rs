@@ -20,6 +20,25 @@ fn an_anchor_stays_right_above_its_heading() {
     );
 }
 
+/// Two spaces in front would make the heading a part of the list above it.
+#[test]
+fn an_older_heading_stays_out_of_the_new_list() {
+    for (indented, old) in [
+        ("  ## [1.0.0]\n\n- First.\n", "## [1.0.0]\n\n- First.\n"),
+        ("  <a name=\"v1\"></a>\n  ## 1.0.0\n", "<a name=\"v1\"></a>\n## 1.0.0\n"),
+    ] {
+        for start in ["## [Unreleased]\n\n", "## [Unreleased]\n\n- None\n\n<!-- -->\n\n"] {
+            let new = format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n");
+            assert_eq!(
+                date_release(&format!("{start}{indented}"), "1.1.0", DATE, NOTES),
+                format!("{start}{new}{old}")
+            );
+        }
+        let dated = format!("## [1.1.0] - 2026-12-31\n\nDone.\n\n{indented}");
+        assert_eq!(date_release(&dated, "1.1.0", DATE, NOTES), dated);
+    }
+}
+
 /// `Nothing yet.` is what someone writes where the entries go later.
 #[test]
 fn a_line_that_says_there_is_nothing_is_no_entry() {

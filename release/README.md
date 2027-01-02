@@ -151,7 +151,9 @@ take the release notes from it.
   completes a section for that version that already has a date, which it keeps.
 - A heading starts with its version: `1.2.3`, `v1.2.3`, the tag or `Version 1.2.3`,
   with or without brackets. Others, such as `my-cli 1.2.3`, are not recognized.
-- Entries under another version without a date, such as a planned one, stay there.
+- Entries under any other version stay there, with or without a date, for example
+  under a planned one. Only those of a version after the last tag and up to the
+  merged version move, as described above.
 - Without an `Unreleased` section, the new one goes above the heading of the
   newest earlier version, whatever the level of that heading is.
 - Only `##` headings of the document itself are sections, not those in a quote, a
@@ -235,7 +237,8 @@ tool opens, call
 [`reusable-release-pictures.yml`](../.github/workflows/reusable-release-pictures.yml)
 yourself. It requires three inputs: `pull-request` with the number, `head` with
 the commit, and `commands` with what `release-pictures` holds above. `build` and
-`packages` are optional. This one needs only `contents: write` and
+`packages` are optional. It only runs when a workflow calls it, so call it again
+for each new commit of the pull request. This one needs only `contents: write` and
 `pull-requests: write`.
 
 ## Reusable workflow inputs

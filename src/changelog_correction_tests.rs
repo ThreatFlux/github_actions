@@ -480,4 +480,16 @@ fn a_correction_keeps_anchors_above_their_headings() {
             format!("{start}## [1.0.0] - 2027-01-02\n\n{moved}\n\n{old}")
         );
     }
+    let source = format!("{}## [0.2.3] - 2026-12-30\n\n- A fix.\n\n{old}", anchor("v0.2.3"));
+    let source = corrected(&source, CORRECTED);
+    assert!(source.starts_with("## [1.0.0] - 2027-01-02\n"), "{source}");
+    assert!(source.ends_with(&format!("\n\n- A fix.\n\n{old}")), "{source}");
+    // The space in front of a line belongs to it.
+    let untagged =
+        "## [0.3.0]\n\nSecond fix.\n\n  <a name=\"v0.2.3\"></a>\n  ## [0.2.3]\n\n- First fix.\n\n";
+    for old in ["", &old] {
+        let source = corrected(&format!("## [Unreleased]\n\n{untagged}{old}"), CORRECTED);
+        assert!(source.ends_with(old) && !source.contains("v0.2.3"), "{source}");
+        assert!(source.contains("\n\nSecond fix.\n\n- First fix.\n"), "{source}");
+    }
 }

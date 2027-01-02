@@ -208,10 +208,21 @@ fn a_dated_section_gets_its_comparison() {
 
 #[test]
 fn compare_links_in_a_quote_stay_in_it() {
-    let source = "## [Unreleased]\n\n- Entry.\n\n> [Unreleased]: https://example.com/compare/v1.0.0...HEAD\n";
-    assert!(date_release(source, "1.1.0", DATE, NOTES).ends_with(
-        "\n> [Unreleased]: https://example.com/compare/v1.1.0...HEAD\n> [1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n"
-    ));
+    for gap in [" ", "\n>   "] {
+        let link =
+            |from: &str| format!("> [Unreleased]:{gap}https://example.com/compare/{from}...HEAD\n");
+        let own =
+            |from: &str| format!("> [1.1.0]:{gap}https://example.com/compare/{from}...v1.1.0\n");
+        let source = |links: &str| format!("## [1.1.0] - 2026-12-31\n\n- Entry.\n\n{links}");
+        let added = "> [1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n";
+        for (links, updated) in [
+            (link("v1.0.0"), link("v1.1.0") + added),
+            (link("v1.0.0") + &own("v1.0.1"), link("v1.1.0") + &own("v1.0.0")),
+        ] {
+            let dated = date_release(&source(&links), "1.1.0", DATE, NOTES);
+            assert_eq!(dated, source(&updated));
+        }
+    }
 }
 
 #[test]

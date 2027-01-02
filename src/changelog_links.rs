@@ -43,9 +43,10 @@ impl<'a> UnreleasedLink<'a> {
         let parser = Parser::new_ext(source, Options::empty());
         let span = parser.reference_definitions().get("unreleased")?.span.clone();
         let range = span.start..span.start + source[span].trim_end().len();
-        // An address can be in `<>`, and a title can follow it.
+        // An address can be in `<>` or on a line of its own, also in a quote, and a
+        // title can follow it.
         let pattern = Regex::new(
-            r"^\[\s*(?i:unreleased)\s*\]:\s*<?(?P<url>[^\s<>]+/compare/)(?P<from>[^\s<>]+?)\.{2,3}HEAD(?:[\s>]|$)",
+            r"^\[\s*(?i:unreleased)\s*\]:[\s>]*<?(?P<url>[^\s<>]+/compare/)(?P<from>[^\s<>]+?)\.{2,3}HEAD(?:[\s>]|$)",
         )
         .ok()?;
         let link = pattern.captures(&source[range.clone()])?;
@@ -62,7 +63,8 @@ impl<'a> UnreleasedLink<'a> {
         let compared = link[start..].split(ends).next()?;
         let dots = if compared.contains("...") { "..." } else { ".." };
         let (from, to) = compared.split_once(dots)?;
-        let before = link[..address].trim_end_matches('<').trim_end();
+        let marks = |at: char| at.is_whitespace() || at == '<' || at == '>';
+        let before = link[..address].trim_end_matches(marks);
         before.ends_with("]:").then_some((start..start + from.len(), dots, to))
     }
 }

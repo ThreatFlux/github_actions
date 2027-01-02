@@ -22,7 +22,7 @@ mod section;
 pub use correction::Untagged;
 use correction::reopen;
 use links::{labels, update_compare_links};
-use section::{Section, date_in, definitions, end_of_text, is_dated, sections, versions};
+use section::{Section, date_in, definitions, end_of_text, headings, is_dated, sections, versions};
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
@@ -48,14 +48,35 @@ pub struct Release<'a> {
 /// new section. Without such entries the section lists the commits.
 pub fn date_release(source: &str, release: &Release) -> String {
     let (mark, source) = byte_order_mark(source);
-    format!("{mark}{}", date_section(source, release, None))
+    format!("{mark}{}", date_section(&unindented(source, release), release, None))
 }
 
 /// Like `date_release`, for a version that replaces the `untagged` ones.
 pub fn date_corrected_release(source: &str, untagged: &Untagged, release: &Release) -> String {
     let (mark, source) = byte_order_mark(source);
-    let (source, list_commits) = reopen(source, untagged, release);
+    let (source, list_commits) = reopen(&unindented(source, release), untagged, release);
     format!("{mark}{}", date_section(&source, release, Some(list_commits)))
+}
+
+/// The source with every heading, and the anchor above it, at the start of its line.
+/// Below a new list, an indented one would become a part of that list.
+fn unindented(source: &str, release: &Release) -> String {
+    let is_done =
+        |section: &Section| section.name() == release.version && is_dated(section.after_name());
+    if sections(source, release.tag_prefix).iter().any(is_done) {
+        return source.to_owned();
+    }
+    let headings = headings(source, release.tag_prefix);
+    let starts = headings.iter().rev().flat_map(|(_, heading)| {
+        let start = heading.heading.start;
+        let anchor = Some(above_anchor(source, start)).filter(|anchor| *anchor < start);
+        std::iter::once(start).chain(anchor)
+    });
+    starts.fold(source.to_owned(), |text, start| {
+        let line = line_start(source, start);
+        let indent = source[line..].len() - source[line..].trim_start_matches([' ', '\t']).len();
+        replace(&text, &(line..line + indent), "")
+    })
 }
 
 /// Split off what some Windows editors put first. Before a heading, it hides that one.
@@ -115,6 +136,12 @@ fn date_section(source: &str, release: &Release, correction: Option<bool>) -> St
         }
     };
     update_compare_links(&dated, release, Some(version), newline)
+}
+
+/// The start of the line, if there is only space before `at` in it.
+fn line_start(source: &str, at: usize) -> usize {
+    let before = source[..at].trim_end_matches([' ', '\t']);
+    if before.is_empty() || before.ends_with('\n') { before.len() } else { at }
 }
 
 /// Some tools write `<a name="v1.2.3"></a>` right above a heading, where it has to stay.

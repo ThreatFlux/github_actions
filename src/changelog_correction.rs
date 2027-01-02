@@ -6,7 +6,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag};
 use semver::Version;
 
 use super::{
-    MAINTENANCE_ENTRY, Release, above_anchor,
+    MAINTENANCE_ENTRY, Release, line_start,
     links::{compare_from_tag, without_compare_link},
     replace,
     section::{Section, definitions, sections},
@@ -150,8 +150,10 @@ fn without_sections(
     let mut edits = Vec::new();
     let mut removed = 0;
     for section in sections {
-        let start = above_anchor(source, section.heading.start);
-        let end = source.len() - source[section.end..].trim_start().len();
+        let start = section.top(source);
+        let next = source.len() - source[section.end..].trim_start().len();
+        // The space in front of what comes next belongs to that.
+        let end = line_start(source, next).max(section.end);
         // What comes next needs a blank line, or it goes on with the text above.
         let above = source[..start].trim_end().len();
         let gap = removed != start && end < source.len() && gap_below(source, above).is_some();
@@ -234,9 +236,10 @@ pub(super) fn reopen(source: &str, untagged: &Untagged, release: &Release) -> (S
     let listed = listed_lines(if described { "" } else { notes });
     let entries = stale.iter().map(|section| written(section.body(source), &listed));
     let entries: Vec<String> = entries.filter(|entries| !entries.is_empty()).collect();
-    let starts: Vec<usize> = stale.iter().map(|section| section.heading.start).collect();
+    let starts: Vec<usize> = stale.iter().map(|section| section.top(source)).collect();
     let gap = |end: usize| {
-        let next = gap_below(source, end).filter(|next| !starts.contains(next));
+        let next = gap_below(source, end);
+        let next = next.filter(|next| !starts.contains(&line_start(source, *next)));
         next.map_or("", |_| newline)
     };
     let mut edits = Vec::new();
@@ -252,7 +255,7 @@ pub(super) fn reopen(source: &str, untagged: &Untagged, release: &Release) -> (S
             // The first of them becomes the section of `next`.
             let first = stale.remove(0);
             let end = source[..first.end].trim_end().len();
-            edits.push((first.heading.start..end, format!("## [{next}]{moved}{}", gap(end))));
+            edits.push((first.top(source)..end, format!("## [{next}]{moved}{}", gap(end))));
         }
     }
     edits.extend(without_sections(source, &stale, newline));
