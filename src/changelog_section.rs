@@ -68,6 +68,8 @@ pub(super) struct Section {
     pub(super) text: String,
     pub(super) content: Range<usize>,
     marks: Vec<Mark>,
+    /// Where marks and code start and end in `text`.
+    borders: Vec<usize>,
     /// Whether there is one inside another mark.
     has_inner_link: bool,
     /// Where the plain text at the end of the heading starts, outside any mark.
@@ -87,6 +89,7 @@ impl Section {
             text: String::new(),
             content: heading.end..heading.start,
             marks: Vec::new(),
+            borders: Vec::new(),
             has_inner_link: false,
             last_text: None,
             end: heading.end,
@@ -134,6 +137,9 @@ impl Section {
         } else if self.last_text.is_none() {
             self.last_text = Some(range.start);
         }
+        if !matches!(event, Event::Text(_)) {
+            self.borders.push(self.text.len());
+        }
         match event {
             Event::Start(Tag::Heading { .. }) => return,
             Event::Start(tag @ (Tag::Link { .. } | Tag::Emphasis | Tag::Strong)) if depth == 2 => {
@@ -152,6 +158,9 @@ impl Section {
             Event::SoftBreak | Event::HardBreak => self.text.push(' '),
             _ => {}
         }
+        if matches!(event, Event::Code(_)) {
+            self.borders.push(self.text.len());
+        }
         self.content.start = self.content.start.min(range.start);
         self.content.end = self.content.end.max(range.end);
     }
@@ -169,8 +178,17 @@ impl Section {
         let ends = |at: char| at.is_whitespace() || ":,;()\u{2013}\u{2014}".contains(at);
         let name = title
             .strip_prefix('[')
-            .map_or_else(|| title.split(ends).next(), |rest| rest.split(']').next())
+            .map_or_else(
+                || title.split(ends).next().map(without_date),
+                |rest| rest.split(']').next(),
+            )
             .unwrap_or_default();
+        // In `[1.2.3]-2027-01-01`, the link says where the version ends.
+        let start = self.text.find(name).filter(|start| self.borders.contains(start));
+        let end = start.and_then(|start| {
+            self.borders.iter().filter(|end| **end > start).map(|end| end - start).min()
+        });
+        let name = end.and_then(|end| name.get(..end)).unwrap_or(name);
         let number = |prefix: &str| {
             let rest = name.strip_prefix(prefix)?;
             rest.starts_with(|first: char| first.is_ascii_digit()).then_some(rest)
@@ -267,6 +285,16 @@ impl Mark {
         let brackets = self.is_link && source[self.range.end..].starts_with("[]");
         self.range.end + if brackets { 2 } else { 0 }
     }
+}
+
+/// The version of `1.2.3-2027-01-01` or `1.2.3-TBD`, which look like prereleases.
+fn without_date(name: &str) -> &str {
+    let status = || STATUS.as_ref()?.1.find(name).map(|found| found.start());
+    let date = || {
+        let at = name.len().checked_sub("-2027-01-01".len())?;
+        name.get(at..)?.strip_prefix('-').and_then(date_in).map(|_| at)
+    };
+    status().or_else(date).map_or(name, |end| &name[..end])
 }
 
 /// Whether readers see anything of this HTML: text, or a picture.

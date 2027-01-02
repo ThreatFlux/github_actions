@@ -5,10 +5,10 @@ This builds and runs the code of the repository, so it belongs in a job without
 secrets and without a write token. ``release_pictures.py`` draws the result in
 another job.
 
-Each commit is built in the same checkout, one after the other, so the second
-build only redoes what the release changed. Each command runs without a shell in
-empty folders of its own, with an environment that holds nothing of the job. A command
-that keeps running, such as a server, is stopped like with Ctrl+C.
+Each commit is built from a clean copy of the checkout into a target folder of its
+own, so neither build sees what the other one left. Each command runs without a
+shell in empty folders of its own, with an environment that holds nothing of the
+job. A command that keeps running, such as a server, is stopped like with Ctrl+C.
 """
 
 from __future__ import annotations
@@ -166,11 +166,25 @@ def built_programs(messages: str) -> dict[str, Path]:
     return {name: path for name, (_, path) in programs.items()}
 
 
+def build_environment(commit: str) -> dict[str, str]:
+    """Return the environment of a build, without what it says about the run.
+
+    Programs can have ``GITHUB_SHA`` in their version. In the job, this variable and
+    others like it describe what started the run, which neither build may show.
+    """
+    kept = {"GITHUB_ACTIONS", "GITHUB_REPOSITORY", "GITHUB_SERVER_URL"}
+    inputs = {"BASE", "HEAD", "COMMANDS", "BUILD"}
+    environment = {
+        name: value for name, value in os.environ.items()
+        if name in kept or not (name.startswith("GITHUB_") or name in inputs)
+    }
+    return {**environment, "GITHUB_SHA": commit, "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_INCREMENTAL": "0"}
+
+
 def build(source: Path, commit: str, folder: Path, arguments: list[str]) -> dict[str, Path]:
     """Build one commit in a copy of the checkout and return the binaries that this build reports."""
-    environment = {
-        **os.environ, "CARGO_TARGET_DIR": str(folder / "target"), "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_INCREMENTAL": "0",
-    }
+    environment = build_environment(commit)
+    environment["CARGO_TARGET_DIR"] = str(folder / "target")
     checkout = folder / "source"
     shutil.copytree(source, checkout, symlinks=True)
     execute(["git", "checkout", "--quiet", "--force", "--detach", commit], checkout, environment)

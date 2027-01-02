@@ -173,9 +173,8 @@ fn the_unreleased_link_is_found_in_any_case() {
     for name in ["[Unreleased]: ", "[unreleased]: ", "[UNRELEASED]: ", "[UnReleased]:\n  "] {
         let source =
             format!("## [Unreleased]\n\n{name}https://example.com/compare/v1.0.0...HEAD\n");
-        let name = name.trim_end();
         let links = format!(
-            "{name} https://example.com/compare/v1.1.0...HEAD\n[1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n"
+            "{name}https://example.com/compare/v1.1.0...HEAD\n[1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n"
         );
         let dated = date_release(&source, "1.1.0", DATE, NOTES);
         assert!(dated.ends_with(&format!("\n\n{links}")), "{dated}");
@@ -228,4 +227,34 @@ fn compare_links_in_a_code_block_are_an_example() {
     );
     let only_example = format!("## [Unreleased]\n\n- Entry.\n\n{example}");
     assert!(date_release(&only_example, "1.1.0", DATE, NOTES).ends_with(example));
+}
+
+/// An address can be in brackets, and have a title.
+#[test]
+fn a_comparison_keeps_its_brackets_and_title() {
+    let base = "https://example.com/compare/";
+    for (open, close) in
+        [("<", ">"), ("", " \"Changes\""), ("<", "> 'Since...HEAD'"), ("", "\n  (Changes)")]
+    {
+        let links = |from: &str, own: &str| {
+            format!("[Unreleased]: {open}{base}{from}...HEAD{close}\n[1.1.0]: {own}\n")
+        };
+        let source = |from: &str, own: &str| {
+            format!("## [1.1.0] - 2027-01-02\n\n- Entry.\n\n{}", links(from, own))
+        };
+        let plain = format!("{base}v1.0.0...v1.1.0");
+        let marked = format!("{open}{plain}{close}");
+        // One that is missing, and one that starts at a version without a tag.
+        let missing = source("v1.0.0", "").replace("\n[1.1.0]: \n", "\n");
+        let wrong = source("v1.0.0", &marked.replace("v1.0.0", "v1.0.1"));
+        let release = Release {
+            version: "1.1.0",
+            date: DATE,
+            notes: NOTES,
+            tag_prefix: "v",
+            last_tag: Some("v1.0.0"),
+        };
+        assert_eq!(super::date_release(&missing, &release), source("v1.1.0", &plain));
+        assert_eq!(super::date_release(&wrong, &release), source("v1.1.0", &marked));
+    }
 }

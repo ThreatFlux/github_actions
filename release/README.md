@@ -152,7 +152,8 @@ take the release notes from it.
   list, a code block or a comment. Another version below a smaller heading, such
   as `### 1.0.1`, is no part of the section above it.
 - A `[Unreleased]: …/compare/vA.B.C...HEAD` link moves to the new version, and
-  the version gets its own comparison link, which starts at the last tag.
+  the version gets its own comparison link, which starts at the last tag. It gets
+  none when its heading already links somewhere, as in `[1.2.3](https://…)`.
 
 The date is the day, in UTC, on which this version was first proposed on the same
 base commit. When the base branch moves on, the next run proposes the release

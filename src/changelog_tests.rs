@@ -129,6 +129,41 @@ fn a_section_for_the_version_goes_before_unreleased() {
     }
 }
 
+/// Without a space, a date looks like a prerelease: `1.1.0-2026-12-31`.
+#[test]
+fn a_date_right_after_the_version_is_a_date() {
+    for version in ["1.1.0", "1.1.0-rc.1", "1.1.0-alpha-2"] {
+        let link =
+            format!("[{version}]: https://example.com/compare/v1.0.0...v{version}\n[x]: <#x>\n");
+        for name in [
+            format!("[{version}]"),
+            format!("[{version}](https://example.com/tag)"),
+            format!("**{version}**"),
+            format!("**[{version}]**"),
+            format!("`{version}`"),
+            format!("Version [{version}]"),
+            version.to_owned(),
+            format!("v{version}"),
+        ] {
+            for links in ["", &link] {
+                let source = |status: &str| format!("## {name}{status}\n\n- Fix.\n\n{links}");
+                let dated = source("-2026-12-31");
+                assert_eq!(date_release(&dated, version, DATE, NOTES), dated);
+                assert_eq!(release_date(&dated, version).as_deref(), Some("2026-12-31"));
+                for status in ["-TBD", "-2027-01-xx"] {
+                    let dated = date_release(&source(status), version, DATE, NOTES);
+                    assert_eq!(release_date(&dated, version).as_deref(), Some(DATE), "{dated}");
+                    assert_eq!(sections(&dated).len(), 1, "{dated}");
+                    assert!(!dated.contains(status), "{dated}");
+                }
+            }
+        }
+        // A prerelease is another version.
+        let other = format!("## [{version}-x]-2026-12-31\n\n- Fix.\n");
+        assert_eq!(sections(&date_release(&other, version, DATE, NOTES)).len(), 2);
+    }
+}
+
 /// A date that misses a part is none yet.
 #[test]
 fn a_partial_date_makes_way() {

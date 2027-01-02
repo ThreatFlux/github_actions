@@ -6,7 +6,7 @@ use pulldown_cmark::{Options, Parser};
 use regex::Regex;
 use semver::Version;
 
-use super::{Release, Untagged, replace, section::definitions};
+use super::{Release, Untagged, insert, replace, section::definitions};
 
 /// How a link definition can name this version: `1.2.3`, `v1.2.3` or like its tag.
 pub(super) fn labels(version: &str, tag_prefix: &str) -> [String; 3] {
@@ -30,9 +30,9 @@ pub(super) fn compare_from_tag(source: &str, untagged: &Untagged, tag_prefix: &s
 /// The definition `[Unreleased]: …/compare/v1.2.2...HEAD`, not one in a code block.
 struct UnreleasedLink<'a> {
     range: Range<usize>,
-    name: &'a str,
+    /// Where it says at which tag the comparison starts.
+    start: Range<usize>,
     url: &'a str,
-    from: &'a str,
 }
 
 impl<'a> UnreleasedLink<'a> {
@@ -40,13 +40,14 @@ impl<'a> UnreleasedLink<'a> {
         let parser = Parser::new_ext(source, Options::empty());
         let span = parser.reference_definitions().get("unreleased")?.span.clone();
         let range = span.start..span.start + source[span].trim_end().len();
+        // An address can be in `<>`, and a title can follow it.
         let pattern = Regex::new(
-            r"^\[(?P<name>\s*(?i:unreleased)\s*)\]:\s*(?P<url>\S+/compare/)(?P<from>\S+?)\.\.\.HEAD[ \t]*$",
+            r"^\[\s*(?i:unreleased)\s*\]:\s*<?(?P<url>[^\s<>]+/compare/)(?P<from>[^\s<>]+?)\.\.\.HEAD(?:[\s>]|$)",
         )
         .ok()?;
         let link = pattern.captures(&source[range.clone()])?;
-        let part = |name| link.name(name).map(|part| part.as_str());
-        Some(Self { name: part("name")?, url: part("url")?, from: part("from")?, range })
+        let (url, from) = (link.name("url")?.as_str(), link.name("from")?);
+        Some(Self { url, start: range.start + from.start()..range.start + from.end(), range })
     }
 
     /// Where a definition says at which tag its comparison starts, and where it ends,
@@ -54,8 +55,10 @@ impl<'a> UnreleasedLink<'a> {
     fn compared<'b>(&self, link: &'b str) -> Option<(Range<usize>, &'b str)> {
         let address = link.find(self.url)?;
         let start = address + self.url.len();
-        let (from, to) = link[start..].trim_end().split_once("...")?;
-        link[..address].trim_end().ends_with("]:").then_some((start..start + from.len(), to))
+        let ends = |at: char| at.is_whitespace() || at == '>';
+        let (from, to) = link[start..].split(ends).next()?.split_once("...")?;
+        let before = link[..address].trim_end_matches('<').trim_end();
+        before.ends_with("]:").then_some((start..start + from.len(), to))
     }
 }
 
@@ -71,16 +74,16 @@ pub(super) fn update_compare_links(
     let to = format!("{}{}", release.tag_prefix, release.version);
     let source = correct_own_link(source, release, &to);
     let Some(link) = UnreleasedLink::find(&source) else { return source };
-    let UnreleasedLink { range, name, url, from } = &link;
+    let UnreleasedLink { range, start, url } = &link;
     let parser = Parser::new_ext(&source, Options::empty());
     let missing = label.filter(|label| parser.reference_definitions().get(label).is_none());
-    let own = missing.zip(first_tag(from, release, &to)).map(|(label, from)| {
+    let own = missing.zip(first_tag(&source[start.clone()], release, &to)).map(|(label, from)| {
         // What stands before the link, such as the mark of a quote, goes on.
         let before = source[..range.start].rsplit('\n').next().unwrap_or_default();
         format!("{newline}{before}[{label}]: {url}{from}...{to}")
     });
     let own = own.unwrap_or_default();
-    replace(&source, range, &format!("[{name}]: {url}{to}...HEAD{own}"))
+    replace(&insert(&source, range.end, &own), start, &to)
 }
 
 /// Let a comparison that the version already has go from the last tag to its own.
@@ -90,10 +93,11 @@ fn correct_own_link(source: &str, release: &Release, to: &str) -> String {
         let parser = Parser::new_ext(&text, Options::empty());
         let span = parser.reference_definitions().get(label).map(|own| own.span.clone());
         let corrected = UnreleasedLink::find(&text).zip(span).and_then(|(link, span)| {
-            let own = text[span.clone()].trim_end();
+            let own = &text[span.clone()];
             let (from, end) = link.compared(own)?;
             let first = first_tag(&own[from.clone()], release, to)?;
-            let range = span.start + from.start..span.start + own.len();
+            let length = from.len() + "...".len() + end.len();
+            let range = span.start + from.start..span.start + from.start + length;
             let is_own = end == to || end == "HEAD";
             is_own.then(|| replace(&text, &range, &format!("{first}...{to}")))
         });

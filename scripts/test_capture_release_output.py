@@ -251,6 +251,21 @@ fn main() {
         self.assertEqual(before[3], after[3])
         self.assertEqual((self.source / "VERSION").read_text(encoding="utf-8"), "0.1.0")
 
+    def test_a_program_shows_the_commit_it_is_built_from(self):
+        (self.source / "src/bin/demo.rs").write_text("""fn main() {
+    let others = (option_env!("GITHUB_REF_NAME"), option_env!("GITHUB_RUN_ID"), option_env!("HEAD"));
+    println!("demo {} {} {:?}", env!("CARGO_PKG_VERSION"), env!("GITHUB_SHA"), others);
+}
+""", encoding="utf-8")
+        self.commits = [self.release(version) for version in ("1.2.0", "1.3.0")]
+        job = {"GITHUB_SHA": self.commits[0], "GITHUB_REF_NAME": "main", "GITHUB_RUN_ID": "1", "HEAD": self.commits[1]}
+        with mock.patch.dict("os.environ", job):
+            status, log, runs = self.capture("--commands", "demo --version")
+        self.assertEqual(status, 0, log)
+        shown = [runs[side][0]["output"] for side in ("before", "after")]
+        self.assertEqual(shown, [f"demo {version} {commit} (None, None, None)"
+                                 for version, commit in zip(("1.2.0", "1.3.0"), self.commits)])
+
     def test_a_failed_build_records_nothing(self):
         status, log, runs = self.capture("--commands", "demo", "--build=--bin other")
         self.assertEqual((status, runs), (1, None))
