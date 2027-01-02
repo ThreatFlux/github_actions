@@ -28,7 +28,7 @@ struct Section {
     has_link: bool,
     /// Where the plain text at the end of the heading starts, outside any mark.
     last_text: Option<usize>,
-    /// The end of the last block, which leaves link definitions below it out.
+    /// The end of the last block, without link definitions below it.
     end: usize,
     has_text: bool,
     html: String,
@@ -120,23 +120,28 @@ impl Section {
         self.name().eq_ignore_ascii_case("unreleased")
     }
 
-    /// Whether this is the section of a version after `released` other than `next`.
-    fn is_between(&self, released: &Version, next: &str) -> bool {
-        self.name() != next && Version::parse(self.name()).is_ok_and(|own| own > *released)
-    }
-
     /// Whether anything but empty subheadings and comments is in it.
     fn has_entries(&self) -> bool {
         self.has_text || shows_something(&self.html)
     }
 
-    /// Whether the section only lists commits, as one without entries does.
+    /// The source of the section without its heading.
+    fn body<'a>(&self, source: &'a str) -> &'a str {
+        source[self.heading.end..self.end].trim()
+    }
+
+    /// Whether the section holds just what it got when it had no entries: the
+    /// release notes, which list commits under fixed titles.
     fn lists_commits(&self, source: &str) -> bool {
-        let body = source[self.heading.end..self.end].trim();
-        let Ok(line) = Regex::new(r"^(?:#+ .*|[-*] .*\(`[0-9a-f]{7,40}`\)|)$") else {
+        let Ok(line) = Regex::new(
+            r"^(?:### (?:Breaking Changes|Features|Bug Fixes|Maintenance)|- .+ \([0-9a-f]{7}\)|_Note: the commit list was truncated.*|)$",
+        ) else {
             return false;
         };
-        body == MAINTENANCE_ENTRY || body.lines().all(|text| line.is_match(text.trim()))
+        let body = self.body(source);
+        let listed =
+            body.starts_with("### ") && body.lines().all(|text| line.is_match(text.trim()));
+        body.is_empty() || listed || body.replace("\r\n", "\n") == MAINTENANCE_ENTRY
     }
 
     /// What to replace to give the heading a date. Only a word like `Unreleased`
@@ -212,47 +217,72 @@ pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> Str
     update_compare_links(&dated, version, true, newline)
 }
 
-/// Take back the sections of versions after `released` that were never tagged.
+/// The versions that were merged after the last tag and never got one.
+pub struct Untagged<'a> {
+    /// The last version that was released, and its tag.
+    pub released: &'a Version,
+    pub tag: &'a str,
+    /// The version that is merged now.
+    pub merged: &'a Version,
+}
+
+impl Untagged<'_> {
+    fn holds(&self, version: &str) -> bool {
+        Version::parse(version).is_ok_and(|own| own > *self.released && own <= *self.merged)
+    }
+}
+
+/// Take back the sections of versions that were never tagged.
 ///
 /// A merged proposal can turn out to have too low a version. Nobody can get that
-/// version, so what it changed belongs to `next`: its entries go to the section
-/// above it, and the `[Unreleased]` link starts at `tag`, the last real one.
-pub fn reopen(source: &str, released: &Version, tag: &str, next: &str) -> String {
+/// version, so its entries move to the section of `next`, or to `Unreleased`, and
+/// the `[Unreleased]` link starts at the last real tag. Sections of later versions
+/// that someone plans stay as they are.
+pub fn reopen(source: &str, untagged: &Untagged, next: &str) -> String {
     let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
     let sections = sections(source);
-    let stale = |section: &&Section| section.is_between(released, next);
-    let receiver = sections
+    let (mut stale, others): (Vec<_>, Vec<_>) =
+        sections.iter().partition(|section| untagged.holds(section.name()));
+    let receiver = others
         .iter()
-        .take_while(|section| !stale(section))
-        .last()
-        .filter(|section| section.is_unreleased() || section.name() == next);
+        .find(|section| section.name() == next)
+        .or_else(|| others.iter().find(|section| section.is_unreleased()))
+        .copied();
     // The list of commits is made again, now with those that came later.
     let only_commits = receiver.is_none_or(|section| !section.has_entries())
-        && sections.iter().filter(stale).all(|section| section.lists_commits(source));
-    let mut text = source.to_owned();
-    for (at, section) in sections.iter().filter(stale).enumerate().collect::<Vec<_>>().iter().rev()
-    {
-        let (range, heading) = if only_commits {
-            (section.heading.start..section.end, String::new())
-        } else if *at == 0 && receiver.is_none() {
-            (section.heading.clone(), format!("## [{next}]{newline}{newline}"))
-        } else {
-            (section.heading.clone(), String::new())
-        };
-        let before = text[..range.start].trim_end();
-        let gap = if before.is_empty() { String::new() } else { newline.repeat(2) };
-        let after = text[range.end..].trim_start_matches(['\r', '\n']);
-        text = format!("{before}{gap}{heading}{after}");
+        && stale.iter().all(|section| section.lists_commits(source));
+    let mut edits = Vec::new();
+    if !only_commits {
+        // Without another place, the first of them becomes the section of `next`.
+        let target = receiver.unwrap_or_else(|| stale.remove(0));
+        if receiver.is_none() {
+            edits.push((target.heading.clone(), format!("## [{next}]{newline}")));
+        }
+        let bodies =
+            stale.iter().map(|section| section.body(source)).filter(|body| !body.is_empty());
+        let moved: String = bodies.flat_map(|body| [newline, newline, body]).collect();
+        let end = source[..target.end].trim_end().len();
+        edits.push((end..end, moved));
     }
-    for section in sections.iter().filter(stale) {
+    for section in &stale {
+        let blank = source[section.end..].len() - source[section.end..].trim_start().len();
+        edits.push((section.heading.start..section.end + blank, String::new()));
+    }
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut text = source.to_owned();
+    for (range, new) in &edits {
+        text = replace(&text, range, new);
+    }
+    for section in sections.iter().filter(|section| untagged.holds(section.name())) {
         text = without_compare_link(&text, section.name());
     }
-    let Some(link) = UnreleasedLink::find(&text) else { return text };
-    let from = Version::parse(&link.from[link.prefix().len()..]);
-    if from.is_ok_and(|from| from > *released && from.to_string() != next) {
-        return replace(&text, &link.range, &format!("[{}]: {}{tag}...HEAD", link.name, link.url));
+    match UnreleasedLink::find(&text) {
+        Some(link) if untagged.holds(&link.from[link.prefix().len()..]) => {
+            let from = format!("[{}]: {}{}...HEAD", link.name, link.url, untagged.tag);
+            replace(&text, &link.range, &from)
+        }
+        _ => text,
     }
-    text
 }
 
 /// The commits of a release, for a section without entries.
@@ -325,6 +355,18 @@ fn sections(source: &str) -> Vec<Section> {
         }
         if let Some(section) = sections.last_mut() {
             section.read(&event, range, depth, heading);
+        }
+    }
+    // A list can include the definitions below it. The last one goes first.
+    let parser = Parser::new_ext(source, Options::empty());
+    let mut definitions: Vec<_> =
+        parser.reference_definitions().iter().map(|(_, link)| link.span.clone()).collect();
+    definitions.sort_by_key(|span| std::cmp::Reverse(span.start));
+    for section in &mut sections {
+        for span in definitions.iter().filter(|span| span.start >= section.heading.end) {
+            if span.end <= section.end && source[span.end..section.end].trim().is_empty() {
+                section.end = span.start;
+            }
         }
     }
     sections

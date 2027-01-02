@@ -131,6 +131,8 @@ jobs:
     concurrency:
       group: release-pictures-${{ github.repository }}-${{ inputs.pull-request }}
       cancel-in-progress: false
+      # All of them wait: otherwise an older one could replace the one that is needed.
+      queue: max
     permissions:
       contents: write
       pull-requests: write

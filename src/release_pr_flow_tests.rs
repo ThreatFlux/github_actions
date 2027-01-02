@@ -18,7 +18,10 @@ use super::{
     mock_missing_release_branch, mock_tag_lookup, mock_tags, options, publisher,
     write_fixture_repo,
 };
-use crate::{BumpLevel, ReleaseOptions, ReleaseOutcome, ReleaseReport};
+use crate::{
+    BumpLevel, ReleaseOptions, ReleaseOutcome, ReleaseReport, changelog, conventional,
+    github::CommitInfo,
+};
 
 const BREAKING_AFTER_RELEASE: &str = r#"{"total_commits":3,"commits":[{"sha":"fixbbbbbbbb","commit":{"message":"fix(testkit): stop log capture racing"},"parents":[{}]},{"sha":"releasecccc","commit":{"message":"chore: release v0.2.3 (#86)"},"parents":[{}]},{"sha":"breakingddd","commit":{"message":"feat(api)!: remove the legacy endpoint"},"parents":[{}]}]}"#;
 /// Only the GitHub two-parent merge carries the major marker.
@@ -319,10 +322,9 @@ fn breaking_commit_after_the_release_pull_request_opens_a_corrected_proposal() {
     assert_all(&no_tagging);
 }
 
-/// 0.2.3 was merged with a dated section and never tagged. Its entry belongs to
-/// 1.0.0 now, and the comparison starts at the tag that exists.
-#[test]
-fn a_corrected_proposal_takes_over_the_section_of_the_untagged_version() {
+/// 0.2.3 was merged with a dated section and never tagged, and a breaking commit
+/// makes 1.0.0 of it. Expects the changelog `corrected` from the one at the base.
+fn assert_corrected_changelog(base: &str, corrected: &str) {
     let temp_dir = write_fixture_repo();
     fs::write(temp_dir.path().join("CHANGELOG.md"), "stale").expect("write changelog");
     let mut server = Server::new();
@@ -330,7 +332,6 @@ fn a_corrected_proposal_takes_over_the_section_of_the_untagged_version() {
     let _tag_missing = mock_tag_lookup(&mut server, "v1.0.0", 404, NOT_FOUND);
     let _build = mock_build_chain(&mut server);
     let _pull_request = mock_open_release_pull_request(&mut server, "1.0.0");
-    let base = "## [Unreleased]\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n[Unreleased]: https://example.com/compare/v0.2.3...HEAD\n[0.2.3]: https://example.com/compare/v0.2.2...v0.2.3\n";
     let tree = r#"{"tree":[{"path":"CHANGELOG.md","mode":"100644","type":"blob","sha":"basechangelog"}],"truncated":false}"#;
     let _source =
         [("git/trees/basecommitsha?recursive=1", tree), ("git/blobs/basechangelog", base)].map(
@@ -339,10 +340,7 @@ fn a_corrected_proposal_takes_over_the_section_of_the_untagged_version() {
                 server.mock("GET", path.as_str()).with_status(200).with_body(body).create()
             },
         );
-    let today = crate::changelog::today();
-    let corrected = format!(
-        "## [Unreleased]\n\n## [1.0.0] - {today}\n\n- Breaking.\n\n- A fix.\n\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n[1.0.0]: https://example.com/compare/v0.2.2...v1.0.0\n"
-    );
+    let corrected = corrected.replace("TODAY", &changelog::today());
     let changelog = server
         .mock("POST", "/repos/acme/demo/git/blobs")
         .match_body(Matcher::PartialJson(serde_json::json!({"content": corrected})))
@@ -356,6 +354,33 @@ fn a_corrected_proposal_takes_over_the_section_of_the_untagged_version() {
 
     assert_eq!(report.next_version.as_deref(), Some("1.0.0"));
     changelog.assert();
+}
+
+#[test]
+fn a_corrected_proposal_takes_over_the_entries_of_the_untagged_version() {
+    assert_corrected_changelog(
+        "## [Unreleased]\n\n- Breaking.\n\n## [2.0.0] - Planned\n\n- Future API.\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n[Unreleased]: https://example.com/compare/v0.2.3...HEAD\n[0.2.3]: https://example.com/compare/v0.2.2...v0.2.3\n",
+        "## [Unreleased]\n\n## [1.0.0] - TODAY\n\n- Breaking.\n\n- A fix.\n\n## [2.0.0] - Planned\n\n- Future API.\n\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n[1.0.0]: https://example.com/compare/v0.2.2...v1.0.0\n",
+    );
+}
+
+/// The section of 0.2.3 is the one this tool wrote, and nobody added an entry.
+#[test]
+fn a_corrected_proposal_lists_the_commits_of_the_whole_range_again() {
+    let fix = CommitInfo {
+        sha: String::from("0123456789abcdef"),
+        message: String::from("fix(testkit): stop log capture racing"),
+        is_merge: false,
+    };
+    let notes =
+        conventional::release_notes("v0.2.3", &conventional::classify_commits(&[fix]), false);
+    let (_, entries) = notes.split_once('\n').expect("a title and entries");
+    let base = changelog::date_release("## [Unreleased]\n", "0.2.3", "2026-12-30", entries);
+    assert!(base.contains("- fix(testkit): stop log capture racing (0123456)"), "{base}");
+    assert_corrected_changelog(
+        &base,
+        "## [Unreleased]\n\n## [1.0.0] - TODAY\n\n### Breaking Changes\n- feat(api)!: remove the legacy endpoint (breakin)\n\n### Bug Fixes\n- fix(testkit): stop log capture racing (fixbbbb)\n",
+    );
 }
 
 #[test]

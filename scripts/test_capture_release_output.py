@@ -102,7 +102,7 @@ class RunTests(unittest.TestCase):
                 for _ in range(100):
                     try:
                         state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rpartition(")")[2].split()[0]
-                    except FileNotFoundError:
+                    except (FileNotFoundError, ProcessLookupError):  # Also when it ends during the read.
                         break
                     if state == "Z":  # Ended, and only waits for init to collect it.
                         break

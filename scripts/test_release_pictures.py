@@ -242,8 +242,12 @@ class WorkflowTests(unittest.TestCase):
         step = next(step for step in re.split(r"(?m)^      - name: ", self.capture) if "path: source" in step)
         self.assertIn("continue-on-error: true", step)
 
-    def test_one_pull_request_gets_one_publisher_at_a_time(self):
-        self.assertIn("group: release-pictures-${{ github.repository }}-${{ inputs.pull-request }}", self.publish)
+    def test_one_pull_request_gets_one_publisher_at_a_time_and_none_is_dropped(self):
+        for line in (
+            "group: release-pictures-${{ github.repository }}-${{ inputs.pull-request }}",
+            "cancel-in-progress: false", "queue: max",
+        ):
+            self.assertIn(f"\n      {line}\n", self.publish)
 
     def test_inputs_reach_the_shell_through_the_environment(self):
         for job in (self.capture, self.publish):

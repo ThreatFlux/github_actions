@@ -1,10 +1,10 @@
 use semver::Version;
 
-use super::{Section, civil_date, date_release, release_date, reopen, sections, today};
+use super::{Section, Untagged, civil_date, date_release, release_date, reopen, sections, today};
 
 const DATE: &str = "2027-01-02";
-const NOTES: &str = "\n### Features\n\n- add thing (`abc1234`)\n";
-const LISTED: &str = "### Features\n\n- add thing (`abc1234`)";
+const NOTES: &str = "\n### Features\n\n- feat: add thing (abc1234)\n";
+const LISTED: &str = "### Features\n\n- feat: add thing (abc1234)";
 
 #[test]
 fn entries_under_unreleased_move_into_the_dated_section() {
@@ -20,7 +20,7 @@ fn an_empty_unreleased_section_gets_the_listed_commits() {
     let source = "# Changelog\n\n## [Unreleased]\n\n### Added\n\n<!-- entries go here -->\n\n## [1.0.0] - 2026-01-01\n";
     assert_eq!(
         date_release(source, "1.1.0", DATE, NOTES),
-        "# Changelog\n\n## [Unreleased]\n\n### Added\n\n<!-- entries go here -->\n\n## [1.1.0] - 2027-01-02\n\n### Features\n\n- add thing (`abc1234`)\n\n## [1.0.0] - 2026-01-01\n"
+        "# Changelog\n\n## [Unreleased]\n\n### Added\n\n<!-- entries go here -->\n\n## [1.1.0] - 2027-01-02\n\n### Features\n\n- feat: add thing (abc1234)\n\n## [1.0.0] - 2026-01-01\n"
     );
 }
 
@@ -41,10 +41,10 @@ fn a_changelog_without_unreleased_gets_the_section_on_top() {
         dated.starts_with("# Changelog\n\n## [1.1.0] - 2027-01-02\n\n### Features\n"),
         "{dated}"
     );
-    assert!(dated.ends_with("(`abc1234`)\n\n## 1.0.0 (2026-01-01)\n\n- First.\n"), "{dated}");
+    assert!(dated.ends_with("(abc1234)\n\n## 1.0.0 (2026-01-01)\n\n- First.\n"), "{dated}");
     assert_eq!(
         date_release("", "1.1.0", DATE, NOTES),
-        "## [1.1.0] - 2027-01-02\n\n### Features\n\n- add thing (`abc1234`)\n"
+        "## [1.1.0] - 2027-01-02\n\n### Features\n\n- feat: add thing (abc1234)\n"
     );
 }
 
@@ -222,7 +222,8 @@ const LINK_FROM_0_2_2: &str = "[Unreleased]: https://example.com/compare/v0.2.2.
 
 /// 0.2.3 was merged and never tagged. 1.0.0 takes its place.
 fn reopened(source: &str) -> String {
-    reopen(source, &Version::new(0, 2, 2), "v0.2.2", "1.0.0")
+    let (released, merged) = (Version::new(0, 2, 2), Version::new(0, 3, 0));
+    reopen(source, &Untagged { released: &released, tag: "v0.2.2", merged: &merged }, "1.0.0")
 }
 
 #[test]
@@ -245,15 +246,29 @@ fn a_version_that_was_never_tagged_gives_its_entries_back() {
             "## [1.0.0] - TBD\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n",
             "## [1.0.0] - TBD\n\n- Breaking.\n\n- A fix.\n\n",
         ),
+        // A later version that someone plans keeps its section.
+        (
+            "## [Unreleased]\n\n- Breaking.\n\n## [2.0.0] - Planned\n\n- Future API.\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n",
+            "## [Unreleased]\n\n- Breaking.\n\n- A fix.\n\n## [2.0.0] - Planned\n\n- Future API.\n\n",
+        ),
+        (
+            "## [2.0.0] - Planned\n\n- Future API.\n\n## [0.3.0]\n\n- More.\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n",
+            "## [2.0.0] - Planned\n\n- Future API.\n\n## [1.0.0]\n\n- More.\n\n- A fix.\n\n",
+        ),
+        // Entries that name a commit are still someone's words.
+        (
+            "## [Unreleased]\n\n## [0.2.3] - 2026-12-30\n\n### Fixed\n\n- A fix (abc1234)\n\n",
+            "## [Unreleased]\n\n### Fixed\n\n- A fix (abc1234)\n\n",
+        ),
         // A list of commits is made again with the later ones, unless it has to
         // stand beside entries.
         (
-            "## [Unreleased]\n\n## [0.2.3] - 2026-12-30\n\n### Fixes\n\n- a fix (`abc1234`)\n\n",
+            "## [Unreleased]\n\n## [0.2.3] - 2026-12-30\n\n### Bug Fixes\n- fix: a bug (abc1234)\n\n",
             "## [Unreleased]\n\n",
         ),
         (
-            "## [Unreleased]\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n- a fix (`abc1234`)\n\n",
-            "## [Unreleased]\n\n- Breaking.\n\n- a fix (`abc1234`)\n\n",
+            "## [Unreleased]\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n### Bug Fixes\n- fix: a bug (abc1234)\n\n",
+            "## [Unreleased]\n\n- Breaking.\n\n### Bug Fixes\n- fix: a bug (abc1234)\n\n",
         ),
     ] {
         let source = format!("{source}{OLD}{LINKS_FROM_0_2_3}");
@@ -352,7 +367,7 @@ fn a_first_section_goes_above_the_links_at_the_end() {
     let source = "## [Unreleased]\n\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n";
     assert_eq!(
         date_release(source, "1.1.0", DATE, NOTES),
-        "## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n### Features\n\n- add thing (`abc1234`)\n\n[Unreleased]: https://example.com/compare/v1.1.0...HEAD\n[1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n"
+        "## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n### Features\n\n- feat: add thing (abc1234)\n\n[Unreleased]: https://example.com/compare/v1.1.0...HEAD\n[1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n"
     );
 }
 

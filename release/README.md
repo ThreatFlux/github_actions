@@ -176,6 +176,8 @@ the release and the release commit, runs each command on both, and puts a
 **Before** and an **After** picture in one comment, with the same output as text
 and the exact commits. A new commit on the pull request gets new pictures.
 
+- Give one to ten commands. Lines that are empty or start with `#` do not count.
+  Any other number, or a line that is no such command, fails the run.
 - Each command starts with the name of a binary that the build makes, not of an
   example or a test. It runs without a shell in empty folders of its own, with
   no settings, keys or input. One that keeps running, such as a server, is
