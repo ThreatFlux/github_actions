@@ -51,8 +51,9 @@ CONDITIONS = {
     frozenset({"file", "lacks"}),
 }
 SKIPPED = {".git", "target", "node_modules"}
-# Cargo still reads the older names with an underscore.
-DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "dev_dependencies", "build-dependencies", "build_dependencies")
+# Each dependency table, with the older name that Cargo still reads when the first is absent.
+DEPENDENCY_TABLES = (
+    ("dependencies", "dependencies"), ("dev-dependencies", "dev_dependencies"), ("build-dependencies", "build_dependencies"))
 
 
 @dataclass(frozen=True)
@@ -161,7 +162,7 @@ def checked_entry(root: Path, entry: dict) -> None:
 
 def load_record(root: Path) -> list[dict]:
     """Read and validate the record of vendored crates."""
-    data = tomllib.loads((root / RECORD).read_text(encoding="utf-8"))
+    data = read_toml(root / RECORD)
     if data.get("schema") != 1 or set(data) - {"schema", "crate"}:
         raise ChainError(f"{RECORD} needs schema = 1 and [[crate]] entries only")
     entries = data.get("crate", [])
@@ -172,41 +173,77 @@ def load_record(root: Path) -> list[dict]:
     return entries
 
 
-def manifests(root: Path) -> list[Path]:
-    """List the files that can replace a crate: the manifests, and Cargo's own configuration."""
-    configurations = {}
+def read_toml(path: Path) -> dict:
+    """Read one of Cargo's files."""
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ChainError(f"cannot read {path}: {error}") from None
+
+
+def configuration(path: Path, root: Path, parents: tuple[Path, ...] = ()) -> Iterator[tuple[Path, dict]]:
+    """Yield one of Cargo's configuration files, and each file that it includes."""
+    if path in parents or not path.is_relative_to(root):
+        raise ChainError(f"{parents[-1]} includes {path}, which is outside the repository or includes itself")
+    data = read_toml(path)
+    if "paths" in data:
+        raise ChainError(f"{path} replaces crates through paths, which this check cannot name; use [patch] instead")
+    yield path, data
+    included = data.get("include", [])
+    for item in included if isinstance(included, list) else [included]:
+        item = item if isinstance(item, dict) else {"path": item}
+        target = Path(os.path.normpath(path.parent / item["path"]))
+        if target.is_file() or not item.get("optional"):
+            yield from configuration(target, root, (*parents, path))
+
+
+def cargo_files(root: Path, copies: list[Path]) -> Iterator[tuple[Path, dict]]:
+    """Yield what can replace a crate: each manifest, and the configuration that Cargo uses."""
+    def ours(pattern: str) -> Iterator[Path]:
+        for path in root.rglob(pattern):
+            # The files inside a vendored copy are upstream's own.
+            inside = any(path.is_relative_to(copy) for copy in copies)
+            if path.is_file() and not inside and not SKIPPED & set(path.relative_to(root).parts):
+                yield path
+
+    for manifest in ours("Cargo.toml"):
+        yield manifest, read_toml(manifest)
     # Of the two names, Cargo reads only the one without an extension when a directory has both.
-    for name in ("config.toml", "config"):
-        configurations |= {path.parent: path for path in root.rglob(f".cargo/{name}") if path.is_file()}
-    return sorted((*(path for path in root.rglob("Cargo.toml") if path.is_file()), *configurations.values()))
+    used = {path.parent: path for name in ("config.toml", "config") for path in ours(f".cargo/{name}")}
+    for path in used.values():
+        yield from configuration(path, root)
 
 
-def replaced_crates(root: Path) -> Iterator[tuple[str, str]]:
-    """Yield each crate that a manifest takes from a path or from Git in place of crates.io."""
-    for manifest in manifests(root):
-        where = manifest.relative_to(root)
-        if SKIPPED & set(where.parts):
-            continue
-        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
-        overrides = [*data.get("patch", {}).values(), data.get("replace", {})]
-        scopes = [data, data.get("workspace", {}), *data.get("target", {}).values()]
-        tables = [(table, {"path", "git"}) for table in overrides] + [
-            (scope.get(kind, {}), {"git"}) for scope in scopes
-            for kind in DEPENDENCY_TABLES]
-        for table, sources in tables:
-            for key, spec in table.items():
-                if isinstance(spec, dict) and sources & set(spec):
-                    yield spec.get("package", key.split(":")[0]), str(where)
+def replaced_name(package: str) -> str:
+    """Return the crate name in a package ID, which can be a name, a URL or a URL with a name, and has a version."""
+    url, _, fragment = package.partition("#") if "://" in package else ("", "", package)
+    name = re.split("[:@]", fragment)[0]
+    # A URL with only a version after it ends in the name.
+    return name if re.match("[A-Za-z_]", name) else url.partition("?")[0].rstrip("/").rsplit("/", 1)[-1]
+
+
+def replaced_crates(data: dict) -> Iterator[str]:
+    """Yield each crate that a file takes from a path or from Git in place of crates.io."""
+    for package, spec in data.get("replace", {}).items():
+        if {"path", "git"} & set(spec):
+            yield replaced_name(package)
+    scopes = [data, data.get("workspace", {}), *data.get("target", {}).values()]
+    tables = [(table, {"path", "git"}) for table in data.get("patch", {}).values()] + [
+        (scope.get(name, scope.get(older, {})), {"git"}) for scope in scopes for name, older in DEPENDENCY_TABLES]
+    for table, sources in tables:
+        for key, spec in table.items():
+            if isinstance(spec, dict) and sources & set(spec):
+                yield spec.get("package", key)
 
 
 def unrecorded(root: Path, entries: list[dict]) -> list[str]:
     """Say which replaced crates have no entry in the record."""
-    copies = [PurePosixPath(entry["path"]) for entry in entries]
+    root = root.resolve()
     known = {entry["name"] for entry in entries}
     return sorted({
-        f"{crate} is replaced in {where} but not recorded in {RECORD}" for crate, where in replaced_crates(root)
-        # The manifests inside a vendored copy are upstream's own.
-        if crate not in known and not any(PurePosixPath(where).is_relative_to(copy) for copy in copies)})
+        f"{crate} is replaced in {path.relative_to(root)} but not recorded in {RECORD}"
+        for path, data in cargo_files(root, [root / entry["path"] for entry in entries])
+        for crate in replaced_crates(data) if crate not in known})
 
 
 class Registry:

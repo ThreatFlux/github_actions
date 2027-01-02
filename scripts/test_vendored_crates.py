@@ -214,9 +214,49 @@ class CheckTests(unittest.TestCase):
         (self.root / "target/Cargo.toml").write_text('[patch.crates-io]\nbuilt = { path = "." }\n')
         (self.root / ".cargo").mkdir()
         (self.root / ".cargo/config.toml").write_text('[patch.crates-io]\nconfigured = { path = "vendor/configured" }\n')
-        found = vendored.unrecorded(self.root, vendored.load_record(self.root))
-        self.assertEqual([line.split()[0] for line in found], [
+        self.assertEqual(self.unrecorded(), [
             "builder", "configured", "forked", "long-name", "rmcp", "tester", "unix-builder", "unix-tester"])
+
+    def unrecorded(self):
+        found = vendored.unrecorded(self.root, vendored.load_record(self.root))
+        return [line.split()[0] for line in found]
+
+    def test_an_older_table_name_counts_only_without_the_newer_one(self):
+        self.record(NO_CHRONO)
+        older = '{0}{1}_dependencies]\nignored = {{ git = "https://example.com/ignored" }}\n'.format
+        newer = '{0}{1}-dependencies]\nactive = "1"\n'.format
+        for scope in ("[", '[target."cfg(unix)".'):
+            for kind in ("dev", "build"):
+                (self.root / "Cargo.toml").write_text(older(scope, kind))
+                self.assertEqual(self.unrecorded(), ["ignored"])
+                (self.root / "Cargo.toml").write_text(older(scope, kind) + newer(scope, kind))
+                self.assertEqual(self.unrecorded(), [])
+
+    def test_reads_the_crate_name_in_a_replacement(self):
+        index = "https://github.com/rust-lang/crates.io-index"
+        for package in ("oauth2:5.0.0", "oauth2@5.0.0", f"{index}#oauth2:5.0.0", f"{index}#oauth2@5.0.0",
+                        "https://example.com/oauth2#5.0.0", "https://example.com/oauth2?branch=main#5.0.0"):
+            (self.root / "Cargo.toml").write_text(f'[replace]\n"{package}" = {{ path = "src/oauth" }}\n')
+            self.record(NO_CHRONO)
+            self.assertEqual(self.unrecorded(), [], package)
+            (self.root / ".github/vendored-crates.toml").write_text("schema = 1\n")
+            self.assertEqual(self.unrecorded(), ["oauth2"], package)
+
+    def test_follows_the_files_that_a_configuration_includes(self):
+        self.record(NO_CHRONO)
+        folder = self.root / ".cargo"
+        folder.mkdir()
+        (folder / "overrides.toml").write_text('include = "more/deep.toml"\n[patch.crates-io]\nitoa = { path = "dep" }\n')
+        (folder / "more").mkdir()
+        (folder / "more/deep.toml").write_text('[patch.crates-io]\nryu = { path = "dep" }\n')
+        for include in ('"overrides.toml"', '["overrides.toml"]',
+                        '[{ path = "overrides.toml" }, { path = "gone.toml", optional = true }]'):
+            (folder / "config.toml").write_text(f"include = {include}\n")
+            self.assertEqual(self.unrecorded(), ["itoa", "ryu"])
+        for text in ('include = "gone.toml"', 'include = "config.toml"', 'include = "../../outside.toml"', 'paths = ["dep"]'):
+            (folder / "config.toml").write_text(text)
+            with self.assertRaises(vendored.ChainError):
+                self.unrecorded()
 
     def test_reads_the_configuration_that_cargo_uses(self):
         self.record(NO_CHRONO)
@@ -229,8 +269,7 @@ class CheckTests(unittest.TestCase):
                 path.unlink(missing_ok=True)
             for path, crate in files.items():
                 path.write_text(patch(crate))
-            found = vendored.unrecorded(self.root, vendored.load_record(self.root))
-            self.assertEqual([line.split()[0] for line in found], expected)
+            self.assertEqual(self.unrecorded(), expected)
 
     def test_check_writes_results_and_fails_for_an_unrecorded_crate(self):
         self.record(NO_CHRONO)

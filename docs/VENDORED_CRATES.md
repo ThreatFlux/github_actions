@@ -27,7 +27,7 @@ Every condition in `drop-when` has to hold for the newest stable release of the 
 | Condition | Holds when the newest stable release |
 | --- | --- |
 | `{ dependency = "chrono", absent = true }` | does not need the dependency. An optional or development dependency does not count as needed. |
-| `{ dependency = "wasmtime", allows = [">=48.0.12, <49", ">=50.0.5"] }` | does not use the dependency, or Cargo would pick a version of it that matches one of these requirements. |
+| `{ dependency = "wasmtime", allows = [">=48.0.12, <49", ">=50.0.5"] }` | does not use the dependency, or the newest stable version that it accepts matches one of these requirements. |
 | `{ file = "src/router.rs", lacks = "has_paginated: AtomicBool" }` | has this source file, and the regular expression does not match in it. |
 | `{ file = "src/router.rs", contains = "tools_paginated" }` | has this source file, and the regular expression matches in it. |
 | `{ release = ">=6" }` | has a matching version. Use it only when upstream has said which version has the fix. |
@@ -35,7 +35,9 @@ Every condition in `drop-when` has to hold for the newest stable release of the 
 Add `crate = "other"` to a condition to ask it of another crate, such as a companion that has to follow.
 
 - `allows` looks at what the requirement admits, not at its lower bound. A patched release of the dependency can make the copy unnecessary
-  without any new release of the crate itself.
+  without any new release of the crate itself. It takes the newest stable version that the requirement accepts. It doesn't read your
+  `Cargo.lock` or the other requirements in your build, and either can hold an older version. After the switch, run `cargo update` for the
+  dependency and check the version in your own lockfile.
 - Choose a source pattern that only the defect or the fix has. When upstream moves the file, the condition does not hold, and the run says so.
 
 ## Calling the workflow
@@ -67,9 +69,14 @@ Each run lists every copy, and what upstream still lacks, in its job summary. An
 - Close the issue to keep the copy. It is reopened when a newer release qualifies.
 - It is closed when the entry leaves the record, or when the newest release no longer qualifies.
 
-The run fails when a lookup fails, when the record is unclear or names a path that is gone, and when a manifest takes a crate from Git, or
-replaces one through `[patch]` or `[replace]`, without an entry for it. A `[patch]` table in
-`.cargo/config.toml`, or in `.cargo/config` where that exists, counts too.
+The run fails when a lookup fails, when the record is unclear or names a path that is gone, and when a crate without an entry is:
+
+- taken from Git by a manifest, or
+- replaced through `[patch]` or `[replace]`, in a manifest or in the `.cargo/config.toml` or `.cargo/config` that Cargo uses, with the files
+  that it includes.
+
+It reads every manifest in the repository. A `[patch]` or `[replace]` that Cargo ignores, because its manifest is not the workspace root,
+also needs an entry, or can be removed. The `paths` setting of Cargo's configuration is refused, because it does not name the crate.
 
 An issue means that the recorded conditions hold, not that the switch is tested. Build and run the full tests with the published crate. Then
 remove the copy and its entry in the same pull request.
