@@ -32,9 +32,7 @@ impl Untagged<'_> {
 
     /// `1.1.0-2026-12-31` in a heading can be 1.1.0 with a date, unless it is released.
     fn holds_section(&self, section: &Section) -> bool {
-        let is_released =
-            !self.released.pre.is_empty() && section.text.contains(&self.released.to_string());
-        self.holds(section.name()) && !is_released
+        self.holds(section.name()) && !section.is_exactly(self.released)
     }
 }
 

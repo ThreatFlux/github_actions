@@ -60,7 +60,8 @@ def recorded(**changes):
 
 
 BUILD = "--features cli"
-TARGET = Target("ThreatFlux/example", 7, BASE, HEAD, pictures.request_of(pictures.parse_commands(COMMANDS), BUILD))
+REQUEST = argparse.Namespace(commands=COMMANDS, build=BUILD, packages="")
+TARGET = Target("ThreatFlux/example", 7, BASE, HEAD, pictures.request_of(REQUEST))
 
 
 class PicturesTests(unittest.TestCase):
@@ -69,22 +70,22 @@ class PicturesTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
 
-    def plan(self, api, *, commands=COMMANDS, build=BUILD):
+    def plan(self, api, **changes):
         """Run the plan step and return its outputs."""
         output = self.folder / "output"
         output.write_text("")
-        args = argparse.Namespace(repository=TARGET.repository, pull=7, head=HEAD, commands=commands, build=build)
+        args = argparse.Namespace(repository=TARGET.repository, pull=7, head=HEAD, **{**vars(REQUEST), **changes})
         with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), redirect_stdout(io.StringIO()):
             self.assertEqual(pictures.plan(args, api), 0)
         return output.read_text()
 
-    def publish(self, api, runs=None, *, captured=True, commands=COMMANDS, build=BUILD):
+    def publish(self, api, runs=None, *, captured=True, commands=COMMANDS, build=BUILD, packages="", run_id="12-1"):
         """Run the publish step and return its log."""
         capture, log = self.folder / "capture.json", io.StringIO()
         capture.write_text(json.dumps(recorded() if runs is None else runs))
         args = argparse.Namespace(
-            repository=TARGET.repository, pull=7, base=BASE, head=HEAD, commands=commands, build=build,
-            captured=captured, capture=capture, run_id="12-1", run_url="https://github.com/ThreatFlux/example/actions/runs/12",
+            repository=TARGET.repository, pull=7, base=BASE, head=HEAD, commands=commands, build=build, packages=packages,
+            captured=captured, capture=capture, run_id=run_id, run_url="https://github.com/ThreatFlux/example/actions/runs/12",
         )
         with redirect_stdout(log):
             self.assertEqual(pictures.publish(args, api), 0)
@@ -109,16 +110,37 @@ class PicturesTests(unittest.TestCase):
                 self.assertIn(f"needed={needed}\n", self.plan(FakeGitHub(listed)))
 
     def test_a_corrected_request_gets_new_pictures(self):
-        api = FakeGitHub([comment(42, f"{pictures.done_marker(TARGET)}\n")])
-        for options, needed in (
-            ({"commands": f"# The same ones\n{COMMANDS}"}, "false"),
-            ({"commands": "demo --help"}, "true"),
-            ({"build": "--features cli,net"}, "true"),
+        banner = "--config 'env.BANNER=\"ACME CLI\"'"
+        for before, after, same in (
+            ({}, {"commands": f"# The same ones\n{COMMANDS}"}, True),
+            ({}, {"commands": "demo --help"}, False),
+            ({}, {"build": "--features cli,net"}, False),
+            ({"build": banner}, {"build": banner.replace(" CLI", "  CLI")}, False),
+            ({}, {"packages": "jq"}, False),
             # The capture reports this one.
-            ({"build": "--features 'cli"}, "true"),
+            ({}, {"build": "--features 'cli"}, False),
         ):
-            with self.subTest(**options):
-                self.assertIn(f"needed={needed}\n", self.plan(api, **options))
+            with self.subTest(after=after):
+                api = FakeGitHub()
+                self.publish(api, **{"commands": "demo --version\ndemo serve 'a b'", **before})
+                shown = FakeGitHub([comment(42, api.writes[-1][2]["body"])])
+                self.assertIn("needed=false\n", self.plan(shown, **before))
+                self.assertIn(f"needed={str(not same).lower()}\n", self.plan(shown, **{**before, **after}))
+                log = self.publish(shown, **{**before, **after})
+                self.assertEqual("already has the pictures" in log, same)
+
+    def test_an_older_request_for_the_same_commit_does_not_replace_a_newer_one(self):
+        for captured in (True, False):
+            newer = FakeGitHub()
+            self.publish(newer, commands="demo --version\ndemo serve 'a b'", build="--release", captured=captured, run_id="100-1")
+            listed = [comment(42, newer.writes[-1][2]["body"])]
+            for run_id, written in (("99-2", False), ("100-2", True), ("101-1", True)):
+                for result in (True, False):
+                    with self.subTest(newer=captured, run_id=run_id, captured=result):
+                        api = FakeGitHub(listed)
+                        log = self.publish(api, captured=result, run_id=run_id)
+                        self.assertEqual(bool(api.writes), written)
+                        self.assertEqual("A later run already reported" in log, not written)
 
     def test_both_pictures_are_stored_on_their_own_ref_and_shown(self):
         api = FakeGitHub()
@@ -230,7 +252,7 @@ class PicturesTests(unittest.TestCase):
             pictures.read_capture(self.folder / "deep.json", ["demo"])
         api, log = FakeGitHub(), io.StringIO()
         args = argparse.Namespace(
-            repository=TARGET.repository, pull=7, base=BASE, head=HEAD, commands=COMMANDS, build="", captured=True,
+            repository=TARGET.repository, pull=7, base=BASE, head=HEAD, commands=COMMANDS, packages="", build="", captured=True,
             capture=self.folder / "deep.json", run_id="12-1", run_url="https://github.com/ThreatFlux/example/actions/runs/12",
         )
         with redirect_stdout(log):

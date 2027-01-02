@@ -67,9 +67,10 @@ jobs:
           HEAD: ${{ inputs.head }}
           COMMANDS: ${{ inputs.commands }}
           BUILD: ${{ inputs.build }}
+          PACKAGES: ${{ inputs.packages }}
         run: >-
           python3 -I .release-action/scripts/release_pictures.py plan --repository "$GITHUB_REPOSITORY"
-          --pull="$PULL" --head="$HEAD" --commands="$COMMANDS" --build="$BUILD"
+          --pull="$PULL" --head="$HEAD" --commands="$COMMANDS" --build="$BUILD" --packages="$PACKAGES"
       - name: Checkout the release commit with the history and tags
         if: steps.plan.outputs.needed == 'true'
         # Without the sources the capture fails, which the next job reports.
@@ -162,12 +163,14 @@ jobs:
           HEAD: ${{ inputs.head }}
           COMMANDS: ${{ inputs.commands }}
           BUILD: ${{ inputs.build }}
+          PACKAGES: ${{ inputs.packages }}
           CAPTURED: ${{ needs.capture.outputs.captured == 'true' && steps.download.outcome == 'success' }}
         run: |
           set -euo pipefail
           captured=()
           if [[ "$CAPTURED" == true ]]; then captured=(--captured); fi
           python3 -I scripts/release_pictures.py publish --repository "$GITHUB_REPOSITORY" \
-            --pull="$PULL" --base="$BASE" --head="$HEAD" --commands="$COMMANDS" --build="$BUILD" "${captured[@]}" \
+            --pull="$PULL" --base="$BASE" --head="$HEAD" --commands="$COMMANDS" --build="$BUILD" \
+            --packages="$PACKAGES" "${captured[@]}" \
             --capture "$RUNNER_TEMP/release-output/release-output.json" --run-id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             --run-url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

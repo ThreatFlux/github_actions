@@ -404,3 +404,30 @@ fn a_correction_keeps_a_released_prerelease() {
         );
     }
 }
+
+/// The released version is only the one with exactly its name.
+#[test]
+fn a_correction_moves_versions_that_mention_the_released_one() {
+    let released = Version::parse("1.1.0-rc.1").expect("version");
+    for (merged, heading) in [
+        ("1.1.0-rc.10", "[1.1.0-rc.10]"),
+        ("1.1.1", "[1.1.1] - Changes since v1.1.0-rc.1"),
+        ("1.1.0", "1.1.0-2026-12-31"),
+    ] {
+        let merged = Version::parse(merged).expect("version");
+        let untagged = Untagged { released: &released, tag: "v1.1.0-rc.1", merged: &merged };
+        let release = Release {
+            version: "1.2.0",
+            date: DATE,
+            notes: CORRECTED,
+            tag_prefix: "v",
+            last_tag: Some(untagged.tag),
+        };
+        let shipped = "## [1.1.0-rc.1]\n\n- Shipped.\n";
+        let source = format!("## [Unreleased]\n\n- New.\n\n## {heading}\n\n- Fix.\n\n{shipped}");
+        assert_eq!(
+            date_corrected_release(&source, &untagged, &release),
+            format!("## [Unreleased]\n\n## [1.2.0] - 2027-01-02\n\n- New.\n\n- Fix.\n\n{shipped}")
+        );
+    }
+}

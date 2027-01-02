@@ -4,6 +4,7 @@ use std::{ops::Range, sync::LazyLock};
 
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use regex::Regex;
+use semver::Version;
 
 use super::without_blank_lines;
 
@@ -179,6 +180,20 @@ impl Section {
     /// `1.2.3` for headings that say `[1.2.3] - 2027-01-01`, `v1.2.3: Pending`,
     /// `1.2.3 (date)` or `Version 1.2.3`.
     pub(super) fn name(&self) -> &str {
+        let token = self.token();
+        let start = self.text.find(token).unwrap_or_default();
+        let is_plain = !self.borders.contains(&start) && !self.text[..start].ends_with('[');
+        let is_date = is_plain && !is_dated(&self.text[start + token.len()..]);
+        self.number(if is_date { without_date(token) } else { token })
+    }
+
+    /// Whether the heading names exactly this version, also one like `1.1.0-2026-12-31`.
+    pub(super) fn is_exactly(&self, version: &Version) -> bool {
+        self.number(self.token()) == version.to_string()
+    }
+
+    /// The word of the heading that holds the version, as it is written.
+    fn token(&self) -> &str {
         let title = self.text.trim();
         let title = match title.split_once(' ') {
             Some((word, rest)) if matches!(word.to_lowercase().as_str(), "version" | "release") => {
@@ -188,22 +203,23 @@ impl Section {
         };
         let ends = |at: char| at.is_whitespace() || ":,;()\u{2013}\u{2014}".contains(at);
         let bracketed = title.strip_prefix('[').and_then(|rest| rest.split(']').next());
-        let name = bracketed.unwrap_or_else(|| title.split(ends).next().unwrap_or_default());
+        let token = bracketed.unwrap_or_else(|| title.split(ends).next().unwrap_or_default());
         // In `[1.2.3]-2027-01-01`, the link says where the version ends.
-        let start = self.text.find(name).unwrap_or_default();
-        let name = if self.borders.contains(&start) {
-            let end = self.borders.iter().filter(|end| **end > start).map(|end| end - start).min();
-            end.and_then(|end| name.get(..end)).unwrap_or(name)
-        } else if bracketed.is_some() || is_dated(&self.text[start + name.len()..]) {
-            name
-        } else {
-            without_date(name)
-        };
+        let start = self.text.find(token).filter(|start| self.borders.contains(start));
+        let end = start.and_then(|start| {
+            self.borders.iter().filter(|end| **end > start).map(|end| end - start).min()
+        });
+        end.and_then(|end| token.get(..end)).unwrap_or(token)
+    }
+
+    /// What follows the prefix of a tag, or a `v`.
+    fn number<'a>(&self, token: &'a str) -> &'a str {
         let number = |prefix: &str| {
-            let rest = name.strip_prefix(prefix)?;
+            let rest = token.strip_prefix(prefix)?;
             rest.starts_with(|first: char| first.is_ascii_digit()).then_some(rest)
         };
-        number(&self.tag_prefix).or_else(|| number("v")).or_else(|| number("V")).unwrap_or(name)
+        let prefixes = [self.tag_prefix.as_str(), "v", "V"];
+        prefixes.into_iter().find_map(number).unwrap_or(token)
     }
 
     /// Whether the heading names a version, and not `1.0 compatibility`.

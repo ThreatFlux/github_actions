@@ -108,14 +108,26 @@ def done_marker(target: Target) -> str:
     return f"{MARKER} {target.head} {target.request} -->"
 
 
-def request_of(commands: list[list[str]], build: str) -> str:
+def request_of(args: argparse.Namespace) -> str:
     """Return a mark of what the pictures show, so that a corrected request gets new ones."""
-    return hashlib.sha256(json.dumps([commands, build.split()]).encode()).hexdigest()[:16]
+    request = [parse_commands(args.commands), args.build, args.packages]
+    return hashlib.sha256(json.dumps(request).encode()).hexdigest()[:16]
 
 
 def has_pictures(target: Target, comment: dict | None) -> bool:
     """Say whether this comment holds the requested pictures of the commit."""
     return comment is not None and comment["body"].startswith(done_marker(target))
+
+
+def run_marker(target: Target, run_id: str) -> str:
+    """Return the line that says which run wrote the comment, as ``<run>-<attempt>``."""
+    return f"{MARKER}-run {target.head} {run_id} -->"
+
+
+def is_superseded(target: Target, run_id: str, comment: dict | None) -> bool:
+    """Say whether a later run already reported on this commit. Its request is the newer one."""
+    written = re.search(run_marker(target, r"(\d+)-(\d+)"), comment["body"]) if comment else None
+    return written is not None and [*map(int, written.groups())] > [*map(int, run_id.split("-"))]
 
 
 def parent_of(repository: str, head: str, api: Api) -> str:
@@ -290,7 +302,7 @@ def write_comment(target: Target, body: str, api: Api) -> bool:
 
 def plan(args: argparse.Namespace, api: Api = github) -> int:
     """Report the two commits and whether pictures are needed."""
-    request = request_of(parse_commands(args.commands), args.build)
+    request = request_of(args)
     base = parent_of(args.repository, args.head, api)
     target = Target(args.repository, args.pull, base, args.head, request)
     needed = not has_pictures(target, own_comment(target, api))
@@ -302,20 +314,23 @@ def plan(args: argparse.Namespace, api: Api = github) -> int:
 
 def publish(args: argparse.Namespace, api: Api = github) -> int:
     """Put the pictures, or the reason why there are none, on the pull request."""
-    commands = parse_commands(args.commands)
-    target = Target(args.repository, args.pull, args.base, args.head, request_of(commands, args.build))
+    target = Target(args.repository, args.pull, args.base, args.head, request_of(args))
     if not is_current(target, api):
         print(f"#{target.pull} no longer proposes {target.head}; its next run makes the pictures")
         return 0
     # Another run for this commit can finish while this one builds. Publishers of
     # one pull request take turns, so its pictures are already there by now.
-    if has_pictures(target, own_comment(target, api)):
+    shown = own_comment(target, api)
+    if has_pictures(target, shown):
         print(f"#{target.pull} already has the pictures of {target.head}")
+        return 0
+    if is_superseded(target, args.run_id, shown):
+        print(f"A later run already reported on {target.head}")
         return 0
     try:
         if not args.captured:
             raise PicturesError("building or running the programs failed")
-        runs = read_capture(args.capture, [shlex.join(command) for command in commands])
+        runs = read_capture(args.capture, [shlex.join(command) for command in parse_commands(args.commands)])
         pictures = {side: picture(side, target, runs[side]) for side in SIDES}
         commit = store(target, pictures, args.run_id, api)
         body, failed = pictures_comment(target, commit, runs, args.build, args.run_url), ""
@@ -324,7 +339,8 @@ def publish(args: argparse.Namespace, api: Api = github) -> int:
     except (PicturesError, CaptureError, OSError, RecursionError, ValueError) as error:
         failed = str(error)
         body = failure_comment(target, failed, args.run_url)
-    if not write_comment(target, body, api):
+    first, rest = body.split("\n", 1)
+    if not write_comment(target, f"{first}\n{run_marker(target, args.run_id)}\n{rest}", api):
         print(f"#{target.pull} moved on while the pictures were made; its next run makes new ones")
         return 0
     if failed:
@@ -355,8 +371,9 @@ def main() -> int:
         step.add_argument("--repository", type=repository_name, required=True)
         step.add_argument("--pull", type=int, required=True)
         step.add_argument("--head", type=commit_sha, required=True)
-        step.add_argument("--commands", required=True)
-        step.add_argument("--build", default="")
+        step.add_argument("--commands", required=True, help="commands to run, one per line")
+        step.add_argument("--build", default="", help="extra arguments for cargo build")
+        step.add_argument("--packages", default="", help="packages that the build or the programs need")
     step.add_argument("--base", type=commit_sha, required=True)
     step.add_argument("--captured", action="store_true", help="the capture succeeded")
     step.add_argument("--capture", type=Path, required=True)
