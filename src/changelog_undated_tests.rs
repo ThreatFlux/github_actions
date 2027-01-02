@@ -5,19 +5,21 @@ use super::tests::{DATE, LISTED, NOTES, date_release, release_date, sections};
 /// Changelogs of `git-chglog` and others have an anchor above each heading.
 #[test]
 fn an_anchor_stays_right_above_its_heading() {
-    let old = "<a name=\"v1.0.0\"></a>\n## [v1.0.0] - 2026-01-01\n\n- First.\n";
     let new = format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n");
-    for start in ["", "# Changelog\n\n", "<a name=\"unreleased\"></a>\n## [Unreleased]\n\n"] {
+    for anchor in ["<a name=\"v1.0.0\"></a>", "<a name=\"v1.0.0\"\tid=\"v1.0.0\"></a>"] {
+        let old = format!("{anchor}\n## [v1.0.0] - 2026-01-01\n\n- First.\n");
+        for start in ["", "# Changelog\n\n", "<a name=\"unreleased\"></a>\n## [Unreleased]\n\n"] {
+            assert_eq!(
+                date_release(&format!("{start}{old}"), "1.1.0", DATE, NOTES),
+                format!("{start}{new}{old}")
+            );
+        }
+        let source = format!("## [Unreleased]\n\n- Entry.\n\n{old}");
         assert_eq!(
-            date_release(&format!("{start}{old}"), "1.1.0", DATE, NOTES),
-            format!("{start}{new}{old}")
+            date_release(&source, "1.1.0", DATE, NOTES),
+            format!("## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n- Entry.\n\n{old}")
         );
     }
-    let source = format!("## [Unreleased]\n\n- Entry.\n\n{old}");
-    assert_eq!(
-        date_release(&source, "1.1.0", DATE, NOTES),
-        format!("## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n- Entry.\n\n{old}")
-    );
 }
 
 /// Two spaces in front would make the heading a part of the list above it.

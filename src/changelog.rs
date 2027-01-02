@@ -152,10 +152,11 @@ fn above_anchor(source: &str, at: usize) -> usize {
     let before = source[..at].trim_end();
     let gap = source[before.len()..].split('#').next().unwrap_or_default();
     let line = before.rfind('\n').map_or(0, |end| end + 1);
-    let anchor = before[line..].trim();
+    let anchor = before[line..].trim_start();
     // With more space in front, it is an example in a block of code.
-    let is_code = before[line..].starts_with("    ") || before[line..].trim_end().contains('\t');
-    let is_anchor = !is_code
+    let indent = &before[line..before.len() - anchor.len()];
+    let is_anchor = indent.len() < 4
+        && !indent.contains('\t')
         && anchor.starts_with("<a ")
         && anchor.ends_with("></a>")
         && !anchor.contains("href");

@@ -40,7 +40,7 @@ fn unknown_date() -> String {
 static STATUS: LazyLock<Option<(Regex, Regex)>> = LazyLock::new(|| {
     let words = "(?:un|not (?:yet )?)released(?: yet)?|tb[da]|pending|planned|upcoming|wip|(?:work )?in (?:progress|development)";
     let status = format!("(?:{words}|{})", unknown_date());
-    let at_end = format!(r"(?i){SEPARATOR}(?:\\?\[{status}\\?\](?:\[[^\]]*\])?|{status})\)?$");
+    let at_end = format!(r"(?i){SEPARATOR}(?:\\?\[{status}\\?\](?:\[[^\]]*\])?|{status})\)?\]?$");
     Regex::new(&format!("(?i)^{status}$")).ok().zip(Regex::new(&at_end).ok())
 });
 
@@ -65,7 +65,7 @@ static DATES: LazyLock<Option<(Regex, Regex)>> = LazyLock::new(|| {
     written.ok().zip(Regex::new(&format!("(?i){}", unknown_date())).ok())
 });
 
-/// A link, or emphasis, right in a heading and what readers see of it.
+/// A link, or emphasis, in a heading and what readers see of it.
 struct Mark {
     range: Range<usize>,
     label: String,
@@ -83,10 +83,10 @@ pub(super) struct Section {
     borders: Vec<usize>,
     /// Where code is in `text`.
     code: Vec<Range<usize>>,
-    /// Whether there is one inside another mark.
-    has_inner_link: bool,
-    /// Where the plain text at the end of the heading starts, outside any mark.
-    pub(super) last_text: Option<usize>,
+    /// Where the last text without a mark in it is, if nothing else follows.
+    last_text: Option<Range<usize>>,
+    /// Whether the next text belongs to it.
+    in_text: bool,
     /// The end of the last block, without link definitions below it.
     pub(super) end: usize,
     /// What readers see below the heading, a line for each item or paragraph.
@@ -113,8 +113,8 @@ impl Section {
             marks: Vec::new(),
             borders: Vec::new(),
             code: Vec::new(),
-            has_inner_link: false,
             last_text: None,
+            in_text: false,
             end: heading.end,
             heading,
             words: String::new(),
@@ -148,7 +148,7 @@ impl Section {
                     self.read_entry(event, range);
                 }
             }
-            Some(HeadingLevel::H2) => self.read_heading(event, range, depth),
+            Some(HeadingLevel::H2) => self.read_heading(event, range),
             Some(_) => {}
             None => self.read_entry(event, range),
         }
@@ -182,28 +182,26 @@ impl Section {
         }
     }
 
-    pub(super) fn read_heading(&mut self, event: &Event, range: Range<usize>, depth: usize) {
-        // The heading itself is one deep.
-        if depth > 1 || !matches!(event, Event::Text(_)) {
-            self.last_text = None;
-        } else if self.last_text.is_none() {
-            self.last_text = Some(range.start);
+    pub(super) fn read_heading(&mut self, event: &Event, range: Range<usize>) {
+        match (event, &mut self.last_text) {
+            (Event::Text(_), Some(text)) if self.in_text => text.end = range.end,
+            (Event::Text(_), text) => *text = Some(range.clone()),
+            (Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Link), _) => {}
+            (_, text) => *text = None,
         }
+        self.in_text = matches!(event, Event::Text(_));
         if !matches!(event, Event::Text(_) | Event::Start(Tag::Heading { .. })) {
             self.borders.push(self.text.len());
         }
         match event {
             Event::Start(Tag::Heading { .. }) => return,
-            Event::Start(tag @ (Tag::Link { .. } | Tag::Emphasis | Tag::Strong)) if depth == 2 => {
+            Event::Start(tag @ (Tag::Link { .. } | Tag::Emphasis | Tag::Strong)) => {
                 let is_link = matches!(tag, Tag::Link { .. });
                 self.marks.push(Mark { range: range.clone(), label: String::new(), is_link });
             }
-            Event::Start(Tag::Link { .. }) => self.has_inner_link = true,
             Event::Text(text) | Event::Code(text) => {
                 self.text.push_str(text);
-                if let Some(mark) = self.marks.last_mut()
-                    && mark.range.end >= range.end
-                {
+                for mark in self.marks.iter_mut().filter(|mark| mark.holds(&range)) {
                     mark.label.push_str(text);
                 }
             }
@@ -242,7 +240,7 @@ impl Section {
         let bracketed = title.strip_prefix('[').and_then(|rest| rest.split(']').next());
         let token = bracketed.map_or_else(
             || title.split(ends).next().unwrap_or_default(),
-            |name| without_word(name.trim()),
+            |name| without_word(name.trim()).split(ends).next().unwrap_or_default(),
         );
         // In `[1.2.3]-2027-01-01`, the link says where the version ends.
         let start = self.text.find(token).filter(|start| self.borders.contains(start));
@@ -352,16 +350,53 @@ impl Section {
         format!("{newline}{list}{newline}{gap}")
     }
 
-    /// Where a status at the end of the heading starts that is a link or emphasized,
-    /// such as `[Unreleased]` with an address.
-    fn marked_status(&self, source: &str) -> Option<usize> {
-        let mark = self.marks.last()?;
-        let is_status = STATUS.as_ref()?.0.is_match(&mark.label);
-        let after = source.get(mark.whole(source)..self.content.end).unwrap_or_default();
-        let separator = Regex::new(&format!("{SEPARATOR}$")).ok()?;
-        let found = separator.find(&source[self.content.start..mark.range.start])?;
-        let is_last = matches!(after.trim(), "" | ")");
-        (is_status && is_last).then_some(self.content.start + found.start())
+    /// A status at the end of the heading that is a link or emphasized as a whole,
+    /// such as `[Unreleased]` with an address, and what separates it.
+    fn marked_status(&self, source: &str) -> Option<Range<usize>> {
+        let (alone, _) = STATUS.as_ref()?;
+        let separator = Regex::new(&format!(r"{SEPARATOR}\[?$")).ok()?;
+        self.marks.iter().find_map(|mark| {
+            let label = mark.label.trim_matches([' ', '(', ')', '-', ':', '\u{2013}', '\u{2014}']);
+            let end = mark.whole(source);
+            let after = source.get(end..self.content.end).unwrap_or_default();
+            let found = separator.find(&source[self.content.start..mark.range.start])?;
+            let is_in = |outer: &Mark| outer.range != mark.range && outer.holds(&mark.range);
+            let is_linked = self.marks.iter().any(|outer| outer.is_link && is_in(outer));
+            // `[1.1.0 - _TBD_]` keeps its bracket, and `1.1.0 - [_TBD_]` does not.
+            let has_own = found.as_str().ends_with('[') && after.starts_with(']');
+            let rest = after.trim_start_matches([' ', ')', '*', '_']);
+            let is_last = has_own
+                || rest.trim_end_matches(']').is_empty()
+                || is_linked && rest.starts_with(']');
+            let end = end + usize::from(after.starts_with(')') || has_own);
+            (is_last && alone.is_match(label)).then_some(self.content.start + found.start()..end)
+        })
+    }
+
+    /// A status at the end of the last text, whatever that is in.
+    fn plain_status(&self, source: &str) -> Option<Range<usize>> {
+        let text = self.last_text.clone()?;
+        let (_, at_end) = STATUS.as_ref()?;
+        let found = at_end.find(&source[text.clone()])?;
+        // The bracket of `[1.1.0 The quick one - TBD]` stays.
+        let is_around = found.as_str().ends_with(']') && !found.as_str().contains('[');
+        Some(text.start + found.start()..text.end - usize::from(is_around))
+    }
+
+    /// The status at the end of the heading, and what has to follow the date there.
+    /// Only a link around the version gets the date, and others stay as written.
+    fn status(&self, source: &str) -> Option<(Range<usize>, String)> {
+        let status = self.marked_status(source).or_else(|| self.plain_status(source))?;
+        let Some(link) = self.marks.iter().find(|mark| mark.is_link && mark.holds(&status)) else {
+            return Some((status, String::new()));
+        };
+        let closing = &source[status.end..link.range.end];
+        // The words of `[1.1.0 - TBD]` can also be what its address goes by.
+        let is_short = closing.trim_start_matches(['*', '_']) == "]";
+        let words = source.get(link.range.start + 1..link.range.end - 1)?;
+        let rest = if is_short { format!("{closing}[{words}]") } else { String::new() };
+        let end = if is_short { link.whole(source) } else { status.end };
+        link.label.contains(self.name()).then_some((status.start..end, rest))
     }
 
     /// What to replace to give the heading a date. Only a word like `Unreleased`
@@ -372,25 +407,27 @@ impl Section {
         date: &str,
         newline: &str,
     ) -> (Range<usize>, String) {
-        let all = self.content.end.max(self.marks.last().map_or(0, |mark| mark.whole(source)));
-        let marked = self.marked_status(source);
-        let plain = self.last_text.and_then(|at| {
-            let (_, at_end) = STATUS.as_ref()?;
-            Some(at + at_end.find(&source[at..all])?.start())
+        let (status, rest) = self.status(source).unwrap_or_else(|| {
+            let ends = self.marks.iter().map(|mark| mark.whole(source));
+            let end = ends.fold(self.content.end, usize::max);
+            (end..end, String::new())
         });
-        let end = marked.or(plain).unwrap_or(all);
-        let has_link = |mark: &Mark| mark.is_link && mark.range.start < end;
-        let has_link = self.has_inner_link || self.marks.iter().any(has_link);
-        let content = &source[self.content.start..end];
+        let has_link =
+            self.marks.iter().any(|mark| mark.is_link && mark.range.start < status.start);
+        let content = &source[self.content.start..status.start];
         let version = content.trim_start_matches('[').trim_end_matches(']').trim_start_matches('v');
         if !has_link && version == self.name() {
             return (self.heading.clone(), format!("## [{version}] - {date}{newline}"));
         }
-        (end..all, format!(" - {date}"))
+        (status, format!(" - {date}{rest}"))
     }
 }
 
 impl Mark {
+    const fn holds(&self, part: &Range<usize>) -> bool {
+        self.range.start <= part.start && part.end <= self.range.end
+    }
+
     /// Its end. The parser leaves the empty brackets of `[1.1.0][]` out.
     fn whole(&self, source: &str) -> usize {
         let brackets = self.is_link && source[self.range.end..].starts_with("[]");
@@ -452,7 +489,7 @@ pub(super) fn headings(source: &str, tag_prefix: &str) -> Vec<(HeadingLevel, Sec
             _ => {}
         }
         if let Some((_, heading)) = headings.last_mut().filter(|_| inside && depth > 0) {
-            heading.read_heading(&event, range, depth);
+            heading.read_heading(&event, range);
         }
     }
     headings
@@ -516,12 +553,23 @@ pub(super) fn definitions(source: &str) -> Vec<Range<usize>> {
     definitions
 }
 
-/// The end of this part without the link definitions at its end.
+/// The end of this part without the link definitions at its end. A quote that holds
+/// nothing else goes with them, and one that does stays whole.
 pub(super) fn end_of_text(source: &str, definitions: &[Range<usize>], part: Range<usize>) -> usize {
-    definitions.iter().filter(|span| span.start >= part.start).fold(part.end, |end, span| {
+    let below = definitions.iter().filter(|span| span.start >= part.start);
+    let end = below.fold(part.end, |end, span| {
+        let line = source[..span.start].rfind('\n').map_or(0, |end| end + 1);
+        let start = match source[line..span.start].trim() {
+            "" => span.start,
+            marks if marks.trim_matches([' ', '>']).is_empty() => line,
+            _ => return end,
+        };
         let is_last = span.end <= end && source[span.end..end].trim().is_empty();
-        if is_last { span.start } else { end }
-    })
+        if is_last { start } else { end }
+    });
+    let is_quote = |line: Option<&str>| line.is_some_and(|line| line.trim_start().starts_with('>'));
+    let is_split = is_quote(source[end..].lines().next()) && is_quote(source[..end].lines().last());
+    if is_split { part.end } else { end }
 }
 
 const fn top_level_heading(event: &Event) -> Option<HeadingLevel> {

@@ -1,6 +1,6 @@
 use super::{
     Release,
-    tests::{DATE, NOTES, date_release},
+    tests::{DATE, LISTED, NOTES, date_release},
 };
 
 #[test]
@@ -221,6 +221,23 @@ fn compare_links_in_a_quote_stay_in_it() {
         ] {
             let dated = date_release(&source(&links), "1.1.0", DATE, NOTES);
             assert_eq!(dated, source(&updated));
+        }
+        // A section that is added goes above the quote, or below one that says more.
+        let links = link("v1.1.0") + added;
+        for (start, above) in [
+            ("## [Unreleased]\n\n", ""),
+            ("# Changelog\n\n", "> Links:\n>\n"),
+            ("# Changelog\n\n", ""),
+        ] {
+            let source = format!("{start}{above}{}", link("v1.0.0"));
+            let new = format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n");
+            let dated = date_release(&source, "1.1.0", DATE, NOTES);
+            let expected = if above.is_empty() {
+                format!("{start}{new}\n{links}")
+            } else {
+                format!("{start}{above}{links}\n{new}")
+            };
+            assert_eq!(dated, expected);
         }
     }
 }
