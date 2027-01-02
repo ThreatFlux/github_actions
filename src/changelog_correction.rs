@@ -6,10 +6,12 @@ use pulldown_cmark::{Event, Options, Parser, Tag};
 use semver::Version;
 
 use super::{
-    MAINTENANCE_ENTRY, Release, line_start,
+    MAINTENANCE_ENTRY, Release,
+    blocks::definitions,
+    line_start,
     links::{compare_from_tag, without_compare_link},
     replace,
-    section::{Section, definitions, detached, sections},
+    section::{Section, detached, sections},
     without_blank_lines,
 };
 

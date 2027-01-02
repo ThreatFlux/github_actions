@@ -6,7 +6,11 @@ use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use semver::Version;
 
-use super::{above_anchor, line_start, replace, without_blank_lines};
+use super::{
+    above_anchor,
+    blocks::{definitions, end_of_text},
+    line_start, replace, without_blank_lines,
+};
 
 /// What a heading can end with instead of a date, and what stands before that.
 const MONTH: &str = concat!(
@@ -169,18 +173,21 @@ impl Section {
             Event::End(TagEnd::Item | TagEnd::Paragraph) => self.words.push('\n'),
             Event::Start(Tag::HtmlBlock) => self.hidden.push(range),
             Event::Html(part) => self.html.push_str(part),
-            Event::InlineHtml(part) => {
-                self.html.push_str(part);
-                if part.starts_with("<!--") {
-                    self.hidden.push(range);
-                } else if is_tag(part, "<a") {
-                    self.anchor = Some(range.start);
-                } else if let Some(start) = self.anchor.take().filter(|_| is_tag(part, "</a")) {
-                    // Without anything between its parts, a link is only an anchor.
-                    self.hidden.push(start..range.end);
-                }
-            }
+            Event::InlineHtml(part) => self.read_inline_html(part, range),
             _ => {}
+        }
+    }
+
+    fn read_inline_html(&mut self, part: &str, range: Range<usize>) {
+        self.html.push_str(part);
+        let is_start = is_tag(part, "<a");
+        if part.starts_with("<!--") || is_start && part.ends_with("/>") {
+            self.hidden.push(range);
+        } else if is_start {
+            self.anchor = Some(range.start);
+        } else if let Some(start) = self.anchor.take().filter(|_| is_tag(part, "</a")) {
+            // Without anything between its parts, a link is only an anchor.
+            self.hidden.push(start..range.end);
         }
     }
 
@@ -566,34 +573,6 @@ pub(super) fn sections(source: &str, tag_prefix: &str) -> Vec<Section> {
         section.end = above_anchor(source, end).max(section.heading.end);
     }
     sections
-}
-
-/// Where the link definitions are. The last one comes first.
-pub(super) fn definitions(source: &str) -> Vec<Range<usize>> {
-    let parser = Parser::new_ext(source, Options::empty());
-    let mut definitions: Vec<_> =
-        parser.reference_definitions().iter().map(|(_, link)| link.span.clone()).collect();
-    definitions.sort_by_key(|span| std::cmp::Reverse(span.start));
-    definitions
-}
-
-/// The end of this part without the link definitions at its end. A quote that holds
-/// nothing else goes with them, and one that does stays whole.
-pub(super) fn end_of_text(source: &str, definitions: &[Range<usize>], part: Range<usize>) -> usize {
-    let below = definitions.iter().filter(|span| span.start >= part.start);
-    let end = below.fold(part.end, |end, span| {
-        let line = source[..span.start].rfind('\n').map_or(0, |end| end + 1);
-        let start = match source[line..span.start].trim() {
-            "" => span.start,
-            marks if marks.trim_matches([' ', '>']).is_empty() => line,
-            _ => return end,
-        };
-        let is_last = span.end <= end && source[span.end..end].trim().is_empty();
-        if is_last { start } else { end }
-    });
-    let is_quote = |line: Option<&str>| line.is_some_and(|line| line.trim_start().starts_with('>'));
-    let is_split = is_quote(source[end..].lines().next()) && is_quote(source[..end].lines().last());
-    if is_split { part.end } else { end }
 }
 
 const fn top_level_heading(event: &Event) -> Option<HeadingLevel> {

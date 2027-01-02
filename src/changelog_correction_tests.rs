@@ -522,6 +522,10 @@ fn a_correction_removes_a_placeholder_beside_an_anchor_once() {
     for (placeholder, kept) in [
         ("- None <a id=\"draft\"> <!-- reserved --> </a>\n\n", ""),
         ("", "<a name=\"v0.2.2\"> </a>\n"),
+        ("", "<a name=\"v0.2.2\"> <!-- reserved --> </a>\n"),
+        ("None\n", "<a name=\"v0.2.2\"><!-- kept\nfor links --></a> <!-- do not move -->\n"),
+        // On a line of its own, the first one would hide the heading.
+        ("None <a name=\"x\"/>\n<a name=\"y\"/>\n", "<a name=\"v0.2.2\"></a>\n"),
         ("- None\n", "<a name=\"v0.2.2\"></a>\n"),
         ("None\n", "<a name=\"v0.2.2\"></a>\n"),
     ] {

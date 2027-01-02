@@ -6,7 +6,7 @@ use pulldown_cmark::{Options, Parser};
 use regex::Regex;
 use semver::Version;
 
-use super::{Release, Untagged, insert, replace, section::definitions};
+use super::{Release, Untagged, blocks::definitions, insert, replace};
 
 /// How a link definition can name this version: `1.2.3`, `v1.2.3`, like its tag, or any
 /// of them after `Version`. The names of links ignore case.

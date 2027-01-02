@@ -13,6 +13,7 @@ fn an_anchor_stays_right_above_its_heading() {
         "<A NAME=\"v1.0.0\"></A>",
         "<a name=\"v1.0.0\"></a><a name=\"first\"></a>",
         "<a name=\"v1.0.0\"></a>\n<a name=\"first\"></a>",
+        "<a name=\"v1.0.0\"><!-- reserved --></a>",
     ] {
         let old = format!("{anchor}\n## [v1.0.0] - 2026-01-01\n\n- First.\n");
         for start in ["", "# Changelog\n\n", "<a name=\"unreleased\"></a>\n## [Unreleased]\n\n"] {
@@ -35,6 +36,7 @@ fn an_older_heading_stays_out_of_the_new_list() {
     for (indented, old) in [
         ("  ## [1.0.0]\n\n- First.\n", "## [1.0.0]\n\n- First.\n"),
         ("  <a name=\"v1\"></a>\n  ## 1.0.0\n", "<a name=\"v1\"></a>\n## 1.0.0\n"),
+        ("  [x]: https://e.com\n1.0.0\n---\n", "[x]: https://e.com\n1.0.0\n---\n"),
     ] {
         for start in ["## [Unreleased]\n\n", "## [Unreleased]\n\n- None\n\n<!-- -->\n\n"] {
             let new = format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n");
@@ -258,6 +260,7 @@ fn an_anchor_beside_a_placeholder_stays() {
         "<a name=\"draft\"> </a>",
         "<A\tid=\"draft\"></A>",
         "<a name=\"draft\"> <!-- reserved --> </a>",
+        "<a name=\"draft\"/>",
     ] {
         let dated = date_release(
             &format!("## [1.1.0]\n\n- None {anchor}\n\n## [1.0.0]\n"),

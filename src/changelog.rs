@@ -14,6 +14,8 @@ use std::{
 use regex::Regex;
 use semver::Version;
 
+#[path = "changelog_blocks.rs"]
+mod blocks;
 #[path = "changelog_correction.rs"]
 mod correction;
 #[path = "changelog_links.rs"]
@@ -21,10 +23,11 @@ mod links;
 #[path = "changelog_section.rs"]
 mod section;
 
+use blocks::{definitions, end_of_text, outer_blocks};
 pub use correction::Untagged;
 use correction::reopen;
 use links::{labels, update_compare_links};
-use section::{Section, date_in, definitions, end_of_text, headings, is_dated, sections, versions};
+use section::{Section, date_in, headings, is_dated, sections, versions};
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
@@ -68,17 +71,24 @@ pub fn date_corrected_release(source: &str, untagged: &Untagged, release: &Relea
     format!("{mark}{}", date_section(&source, release, Some(list_commits)))
 }
 
-/// The source with every heading, and the anchor above it, at the start of its line.
-/// Below a new list, an indented one would become a part of that list.
+/// The source with every heading, the anchor above it and every definition outside
+/// other blocks at the start of its line. Below a new list, an indented one would
+/// become a part of that list, and so would a heading right below it.
 fn unindented(source: &str, tag_prefix: &str) -> String {
     let headings = headings(source, tag_prefix);
-    let starts = headings.iter().rev().flat_map(|(_, heading)| {
+    let headings = headings.iter().flat_map(|(_, heading)| {
         let start = heading.heading.start;
-        let anchor = Some(above_anchor(source, start)).filter(|anchor| *anchor < start);
-        std::iter::once(start).chain(anchor)
+        [start, above_anchor(source, start)]
     });
-    starts.fold(source.to_owned(), |text, start| {
-        let line = line_start(source, start);
+    let blocks = outer_blocks(source);
+    let is_outside = |at: &usize| !blocks.iter().any(|block| block.contains(at));
+    let definitions = definitions(source);
+    let definitions = definitions.iter().map(|span| span.start).filter(is_outside);
+    let mut starts: Vec<usize> = headings.chain(definitions).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    starts.iter().rev().fold(source.to_owned(), |text, start| {
+        let line = line_start(source, *start);
         let indent = source[line..].len() - source[line..].trim_start_matches([' ', '\t']).len();
         replace(&text, &(line..line + indent), "")
     })
@@ -149,26 +159,34 @@ fn line_start(source: &str, at: usize) -> usize {
     if before.is_empty() || before.ends_with('\n') { before.len() } else { at }
 }
 
-/// A line with nothing but anchors. With more space in front, it is an example in a
-/// block of code.
+/// Anchors at the end of a paragraph, from the start of a line on, with the comments
+/// in and behind them. With more space in front, it is an example in a block of code.
+/// A line with only `<a name="x"/>` or `<a name="x">` would hide a heading below it.
 static ANCHORS: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r"(?i)^ {0,3}(?:(?:<a\s[^<>]*>\s*</a\s*>|<a\s[^<>]*/>)\s*)+$").ok()
+    let comment = "<!--(?:[^-]|-[^-]|--[^>])*-->";
+    let inner = format!(r"(?:\s|{comment})*</a\s*>");
+    let first = format!(r"<a\s[^<>]*>[ \t]*(?:</a\s*>|{comment}{inner})");
+    let other = format!(r"(?:<a\s[^<>]*>{inner}|<a\s[^<>]*/>|{comment})");
+    Regex::new(&format!(r"(?i)(?:^|\n)( {{0,3}}{first}(?:\s*{other})*)$")).ok()
 });
 
 /// Some tools write `<a name="v1.2.3"></a>` right above a heading, where it has to stay.
 fn above_anchor(source: &str, at: usize) -> usize {
-    let is_anchor = |line: &str| {
-        let is_link = line.to_lowercase().contains("href");
-        !is_link && ANCHORS.as_ref().is_some_and(|anchors| anchors.is_match(line))
-    };
     let before = source[..at].trim_end();
     let gap = source[before.len()..].split('#').next().unwrap_or_default();
     if !gap.trim().is_empty() || gap.matches('\n').count() != 1 {
         return at;
     }
-    let lines = before.split_inclusive('\n').rev().take_while(|line| is_anchor(line));
-    let anchors: usize = lines.map(str::len).sum();
-    if anchors == 0 { at } else { before.len() - anchors }
+    let lines = before.split_inclusive('\n').rev().take_while(|line| !line.trim().is_empty());
+    let mut paragraph = &before[before.len() - lines.map(str::len).sum::<usize>()..];
+    while let Some(anchors) = ANCHORS.as_ref().and_then(|any| any.captures(paragraph)?.get(1)) {
+        if !anchors.as_str().to_lowercase().contains("href") {
+            return before.len() - anchors.len();
+        }
+        // A link stays where it is, and an anchor can still follow it.
+        paragraph = anchors.as_str().split_once('\n').map_or("", |(_, rest)| rest);
+    }
+    at
 }
 
 /// Where a section for `version` goes without `Unreleased`: above the newest version
