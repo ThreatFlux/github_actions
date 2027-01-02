@@ -493,3 +493,18 @@ fn a_correction_keeps_anchors_above_their_headings() {
         assert!(source.contains("\n\nSecond fix.\n\n- First fix.\n"), "{source}");
     }
 }
+
+/// Two spaces in front would make the heading a part of the list above it.
+#[test]
+fn a_correction_of_a_dated_section_keeps_the_older_headings() {
+    let source = "## [1.0.0] - 2026-12-31\n\n## [0.2.3]\n\n  ## [0.2.2]\n\n- First.\n";
+    assert_eq!(
+        corrected(source, CORRECTED),
+        format!("## [1.0.0] - 2026-12-31\n\n{CORRECTED}\n\n## [0.2.2]\n\n- First.\n")
+    );
+    // The example is an entry, and not the anchor of 0.2.2.
+    let example = "For users:\n\n    <a name=\"demo\"></a>";
+    let source = format!("## [1.0.0]\n\n## [0.2.3]\n\n{example}\n## [0.2.2]\n\n- First.\n");
+    let source = corrected(&source, CORRECTED);
+    assert!(source.ends_with(&format!("\n\n{example}\n\n## [0.2.2]\n\n- First.\n")), "{source}");
+}

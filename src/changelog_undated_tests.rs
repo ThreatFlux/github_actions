@@ -39,6 +39,25 @@ fn an_older_heading_stays_out_of_the_new_list() {
     }
 }
 
+/// With four spaces in front, an anchor is an example.
+#[test]
+fn an_anchor_in_a_block_of_code_stays_where_it_is() {
+    for code in ["    <a name=\"demo\"></a>", "\t<a name=\"demo\"></a>"] {
+        let example = format!("Example for users:\n\n{code}\n");
+        let old = "## [1.0.0]\n\n- First.\n";
+        let source = format!("## [Unreleased]\n\n{example}{old}");
+        assert_eq!(
+            date_release(&source, "1.1.0", DATE, NOTES),
+            format!("## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n{example}{old}")
+        );
+        let source = format!("# Changelog\n\n{example}{old}");
+        assert_eq!(
+            date_release(&source, "1.1.0", DATE, NOTES),
+            format!("# Changelog\n\n{example}\n## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n{old}")
+        );
+    }
+}
+
 /// `Nothing yet.` is what someone writes where the entries go later.
 #[test]
 fn a_line_that_says_there_is_nothing_is_no_entry() {

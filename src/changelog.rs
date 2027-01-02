@@ -48,25 +48,28 @@ pub struct Release<'a> {
 /// new section. Without such entries the section lists the commits.
 pub fn date_release(source: &str, release: &Release) -> String {
     let (mark, source) = byte_order_mark(source);
-    format!("{mark}{}", date_section(&unindented(source, release), release, None))
+    let &Release { version, tag_prefix, .. } = release;
+    let is_done = |section: &Section| section.name() == version && is_dated(section.after_name());
+    // Only its links can change then.
+    let source = if sections(source, tag_prefix).iter().any(is_done) {
+        source.to_owned()
+    } else {
+        unindented(source, tag_prefix)
+    };
+    format!("{mark}{}", date_section(&source, release, None))
 }
 
 /// Like `date_release`, for a version that replaces the `untagged` ones.
 pub fn date_corrected_release(source: &str, untagged: &Untagged, release: &Release) -> String {
     let (mark, source) = byte_order_mark(source);
-    let (source, list_commits) = reopen(&unindented(source, release), untagged, release);
+    let (source, list_commits) = reopen(&unindented(source, release.tag_prefix), untagged, release);
     format!("{mark}{}", date_section(&source, release, Some(list_commits)))
 }
 
 /// The source with every heading, and the anchor above it, at the start of its line.
 /// Below a new list, an indented one would become a part of that list.
-fn unindented(source: &str, release: &Release) -> String {
-    let is_done =
-        |section: &Section| section.name() == release.version && is_dated(section.after_name());
-    if sections(source, release.tag_prefix).iter().any(is_done) {
-        return source.to_owned();
-    }
-    let headings = headings(source, release.tag_prefix);
+fn unindented(source: &str, tag_prefix: &str) -> String {
+    let headings = headings(source, tag_prefix);
     let starts = headings.iter().rev().flat_map(|(_, heading)| {
         let start = heading.heading.start;
         let anchor = Some(above_anchor(source, start)).filter(|anchor| *anchor < start);
@@ -150,8 +153,12 @@ fn above_anchor(source: &str, at: usize) -> usize {
     let gap = source[before.len()..].split('#').next().unwrap_or_default();
     let line = before.rfind('\n').map_or(0, |end| end + 1);
     let anchor = before[line..].trim();
-    let is_anchor =
-        anchor.starts_with("<a ") && anchor.ends_with("></a>") && !anchor.contains("href");
+    // With more space in front, it is an example in a block of code.
+    let is_code = before[line..].starts_with("    ") || before[line..].trim_end().contains('\t');
+    let is_anchor = !is_code
+        && anchor.starts_with("<a ")
+        && anchor.ends_with("></a>")
+        && !anchor.contains("href");
     if is_anchor && gap.trim().is_empty() && gap.matches('\n').count() == 1 { line } else { at }
 }
 
