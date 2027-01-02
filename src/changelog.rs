@@ -130,18 +130,13 @@ impl Section {
         source[self.heading.end..self.end].trim()
     }
 
-    /// Whether the section holds just what it got when it had no entries: the
-    /// release notes, which list commits under fixed titles.
-    fn lists_commits(&self, source: &str) -> bool {
-        let Ok(line) = Regex::new(
-            r"^(?:### (?:Breaking Changes|Features|Bug Fixes|Maintenance)|- .+ \([0-9a-f]{7}\)|_Note: the commit list was truncated.*|)$",
-        ) else {
-            return false;
-        };
-        let body = self.body(source);
-        let listed =
-            body.starts_with("### ") && body.lines().all(|text| line.is_match(text.trim()));
-        body.is_empty() || listed || body.replace("\r\n", "\n") == MAINTENANCE_ENTRY
+    /// `list` as a block to put right below the heading.
+    fn list_below(&self, source: &str, list: &str) -> String {
+        let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
+        // Text that is there now, such as a link definition, needs a blank line.
+        let below = &source[self.heading.end..];
+        let gap = if below.is_empty() || below.starts_with(newline) { "" } else { newline };
+        format!("{newline}{list}{newline}{gap}")
     }
 
     /// What to replace to give the heading a date. Only a word like `Unreleased`
@@ -170,8 +165,35 @@ impl Section {
 /// new section. Without such entries the section lists `notes`, the commits of
 /// the release as Markdown.
 pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> String {
+    date_section(source, version, date, notes, false)
+}
+
+/// Like `date_release`, for a version that replaces the `untagged` ones.
+pub fn date_corrected_release(
+    source: &str,
+    untagged: &Untagged,
+    version: &str,
+    date: &str,
+    notes: &str,
+) -> String {
+    let (source, list_commits) = reopen(source, untagged, version, notes);
+    date_section(&source, version, date, notes, list_commits)
+}
+
+/// With `list_commits`, the section lists them above the entries it has.
+fn date_section(
+    source: &str,
+    version: &str,
+    date: &str,
+    notes: &str,
+    list_commits: bool,
+) -> String {
     let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
     let sections = sections(source);
+    let commits = |section: &Section| {
+        let silent = section.has_entries() && !list_commits;
+        if silent { String::new() } else { section.list_below(source, &listed(notes, newline)) }
+    };
     if let Some(section) = sections.iter().find(|section| section.name() == version) {
         if date_in(&section.text).is_some() {
             return source.to_owned();
@@ -180,17 +202,8 @@ pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> Str
         // Brackets without a link of their own can use a comparison to link to.
         let brackets = format!("[{version}]");
         let own = text.contains(&brackets) || section.text.contains(&brackets);
-        // Like `Unreleased` below, a section without entries lists the commits.
-        let commits = if section.has_entries() {
-            String::new()
-        } else {
-            // Text right below the heading, such as a link definition, needs a blank line.
-            let below = &source[section.heading.end..];
-            let blank = below.is_empty() || below.starts_with(newline);
-            let gap = if blank { "" } else { newline };
-            format!("{newline}{}{newline}{gap}", listed(notes, newline))
-        };
-        let dated = replace(&insert(source, section.heading.end, &commits), &range, &text);
+        let dated = insert(source, section.heading.end, &commits(section));
+        let dated = replace(&dated, &range, &text);
         return update_compare_links(&dated, version, own, newline);
     }
 
@@ -199,7 +212,8 @@ pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> Str
     let dated = match unreleased {
         // The heading goes right above the entries, which then belong to it.
         Some(section) if section.has_entries() => {
-            insert(source, section.heading.end, &format!("{newline}{heading}"))
+            let heading = format!("{newline}{heading}{}", commits(section));
+            insert(source, section.heading.end, &heading)
         }
         _ => {
             let entries = listed(notes, newline);
@@ -232,13 +246,54 @@ impl Untagged<'_> {
     }
 }
 
+/// What someone wrote in the `body` of a section, without the lines in `listed`.
+///
+/// A release that had no entries lists its commits. Each of those lines names a
+/// commit, so the same line in the notes of the next version says the same. Any
+/// other line stays, whatever it looks like. Empty if readers see nothing of it.
+fn written(body: &str, listed: &[&str]) -> String {
+    let lines: Vec<&str> = body.lines().collect();
+    let mut kept: Vec<&str> = Vec::new();
+    // Where the last heading is, as long as nothing else is kept below it.
+    let mut heading = Some(0);
+    let mut emptied = false;
+    for (at, line) in lines.iter().enumerate() {
+        if line.starts_with('#') {
+            kept.truncate(heading.filter(|_| emptied).unwrap_or(kept.len()));
+            heading = Some(kept.len());
+            emptied = false;
+        } else if listed.contains(&line.trim_end()) && !is_continued(&lines[at + 1..]) {
+            emptied = true;
+            continue;
+        } else if !line.trim().is_empty() {
+            heading = None;
+        }
+        kept.push(line);
+    }
+    kept.truncate(heading.filter(|_| emptied).unwrap_or(kept.len()));
+    let newline = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    let text = kept.join(newline).trim().to_owned();
+    let shown = sections(&format!("## Entries\n\n{text}")).iter().any(Section::has_entries);
+    if shown { text } else { String::new() }
+}
+
+/// Whether the lines after a list item add to it.
+fn is_continued(after: &[&str]) -> bool {
+    let lazy = after.first().is_some_and(|next| !next.is_empty() && !next.starts_with(['-', '#']));
+    let next = after.iter().find(|line| !line.trim().is_empty());
+    lazy || next.is_some_and(|next| next.starts_with([' ', '\t']))
+}
+
 /// Take back the sections of versions that were never tagged.
 ///
 /// A merged proposal can turn out to have too low a version. Nobody can get that
 /// version, so its entries move to the section of `next`, or to `Unreleased`, and
 /// the `[Unreleased]` link starts at the last real tag. Sections of later versions
 /// that someone plans stay as they are.
-pub fn reopen(source: &str, untagged: &Untagged, next: &str) -> String {
+///
+/// Also says whether the section has to list the commits beside these entries:
+/// when nobody wrote about the commits that came after them.
+fn reopen(source: &str, untagged: &Untagged, next: &str, notes: &str) -> (String, bool) {
     let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
     let sections = sections(source);
     let (mut stale, others): (Vec<_>, Vec<_>) =
@@ -248,21 +303,30 @@ pub fn reopen(source: &str, untagged: &Untagged, next: &str) -> String {
         .find(|section| section.name() == next)
         .or_else(|| others.iter().find(|section| section.is_unreleased()))
         .copied();
-    // The list of commits is made again, now with those that came later.
-    let only_commits = receiver.is_none_or(|section| !section.has_entries())
-        && stale.iter().all(|section| section.lists_commits(source));
+    let described = receiver.is_some_and(Section::has_entries);
+    let listed: Vec<&str> = MAINTENANCE_ENTRY
+        .lines()
+        .chain(notes.lines().filter(|_| !described))
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    let entries = stale.iter().map(|section| written(section.body(source), &listed));
+    let entries: Vec<String> = entries.filter(|entries| !entries.is_empty()).collect();
     let mut edits = Vec::new();
-    if !only_commits {
-        // Without another place, the first of them becomes the section of `next`.
-        let target = receiver.unwrap_or_else(|| stale.remove(0));
-        if receiver.is_none() {
-            edits.push((target.heading.clone(), format!("## [{next}]{newline}")));
+    if !entries.is_empty() {
+        let moved: String =
+            entries.iter().flat_map(|entries| [newline, newline, entries]).collect();
+        if let Some(receiver) = receiver {
+            // Empty subheadings that are there stay empty.
+            let end = if described { receiver.end } else { receiver.heading.end };
+            let end = source[..end].trim_end().len();
+            edits.push((end..end, moved));
+        } else {
+            // The first of them becomes the section of `next`.
+            let first = stale.remove(0);
+            let end = source[..first.end].trim_end().len();
+            edits.push((first.heading.start..end, format!("## [{next}]{moved}")));
         }
-        let bodies =
-            stale.iter().map(|section| section.body(source)).filter(|body| !body.is_empty());
-        let moved: String = bodies.flat_map(|body| [newline, newline, body]).collect();
-        let end = source[..target.end].trim_end().len();
-        edits.push((end..end, moved));
     }
     for section in &stale {
         let blank = source[section.end..].len() - source[section.end..].trim_start().len();
@@ -276,12 +340,18 @@ pub fn reopen(source: &str, untagged: &Untagged, next: &str) -> String {
     for section in sections.iter().filter(|section| untagged.holds(section.name())) {
         text = without_compare_link(&text, section.name());
     }
-    match UnreleasedLink::find(&text) {
+    let list_commits = !described && !entries.is_empty() && !notes.trim().is_empty();
+    (compare_from_tag(text, untagged), list_commits)
+}
+
+/// Let an `[Unreleased]` link that starts at an untagged version start at the tag.
+fn compare_from_tag(source: String, untagged: &Untagged) -> String {
+    match UnreleasedLink::find(&source) {
         Some(link) if untagged.holds(&link.from[link.prefix().len()..]) => {
             let from = format!("[{}]: {}{}...HEAD", link.name, link.url, untagged.tag);
-            replace(&text, &link.range, &from)
+            replace(&source, &link.range, &from)
         }
-        _ => text,
+        _ => source,
     }
 }
 

@@ -1,6 +1,9 @@
 use semver::Version;
 
-use super::{Section, Untagged, civil_date, date_release, release_date, reopen, sections, today};
+use super::{
+    Section, Untagged, civil_date, date_corrected_release, date_release, release_date, sections,
+    today,
+};
 
 const DATE: &str = "2027-01-02";
 const NOTES: &str = "\n### Features\n\n- feat: add thing (abc1234)\n";
@@ -218,74 +221,135 @@ fn a_section_without_entries_that_gets_its_date_lists_the_commits() {
 
 const OLD: &str = "## [0.2.2] - 2026-01-01\n\n- First.\n\n";
 const LINKS_FROM_0_2_3: &str = "[Unreleased]: https://example.com/compare/v0.2.3...HEAD\n[0.2.3]: https://example.com/compare/v0.2.2...v0.2.3\n";
+const LINKS_FROM_1_0_0: &str = "[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n[1.0.0]: https://example.com/compare/v0.2.2...v1.0.0\n";
 const LINK_FROM_0_2_2: &str = "[Unreleased]: https://example.com/compare/v0.2.2...HEAD\n";
 
 /// 0.2.3 was merged and never tagged. 1.0.0 takes its place.
-fn reopened(source: &str) -> String {
+fn corrected(source: &str, notes: &str) -> String {
     let (released, merged) = (Version::new(0, 2, 2), Version::new(0, 3, 0));
-    reopen(source, &Untagged { released: &released, tag: "v0.2.2", merged: &merged }, "1.0.0")
+    let untagged = Untagged { released: &released, tag: "v0.2.2", merged: &merged };
+    date_corrected_release(source, &untagged, "1.0.0", DATE, notes)
 }
 
-#[test]
-fn a_version_that_was_never_tagged_gives_its_entries_back() {
-    for (source, expected) in [
-        (
-            "## [Unreleased]\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n- **A** fix.\n\n",
-            "## [Unreleased]\n\n- Breaking.\n\n- **A** fix.\n\n",
-        ),
-        (
-            "## [Unreleased]\n\n## [0.3.0] - 2026-12-31\n\n- More.\n\n## [0.2.3]\n\n- A fix.\n\n",
-            "## [Unreleased]\n\n- More.\n\n- A fix.\n\n",
-        ),
-        // Without `Unreleased` the version takes over the first heading.
-        (
-            "# Changelog\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n",
-            "# Changelog\n\n## [1.0.0]\n\n- A fix.\n\n",
-        ),
-        (
-            "## [1.0.0] - TBD\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n",
-            "## [1.0.0] - TBD\n\n- Breaking.\n\n- A fix.\n\n",
-        ),
-        // A later version that someone plans keeps its section.
-        (
-            "## [Unreleased]\n\n- Breaking.\n\n## [2.0.0] - Planned\n\n- Future API.\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n",
-            "## [Unreleased]\n\n- Breaking.\n\n- A fix.\n\n## [2.0.0] - Planned\n\n- Future API.\n\n",
-        ),
-        (
-            "## [2.0.0] - Planned\n\n- Future API.\n\n## [0.3.0]\n\n- More.\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n",
-            "## [2.0.0] - Planned\n\n- Future API.\n\n## [1.0.0]\n\n- More.\n\n- A fix.\n\n",
-        ),
-        // Entries that name a commit are still someone's words.
-        (
-            "## [Unreleased]\n\n## [0.2.3] - 2026-12-30\n\n### Fixed\n\n- A fix (abc1234)\n\n",
-            "## [Unreleased]\n\n### Fixed\n\n- A fix (abc1234)\n\n",
-        ),
-        // A list of commits is made again with the later ones, unless it has to
-        // stand beside entries.
-        (
-            "## [Unreleased]\n\n## [0.2.3] - 2026-12-30\n\n### Bug Fixes\n- fix: a bug (abc1234)\n\n",
-            "## [Unreleased]\n\n",
-        ),
-        (
-            "## [Unreleased]\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n### Bug Fixes\n- fix: a bug (abc1234)\n\n",
-            "## [Unreleased]\n\n- Breaking.\n\n### Bug Fixes\n- fix: a bug (abc1234)\n\n",
-        ),
-    ] {
+const CORRECTED: &str =
+    "### Breaking Changes\n- feat!: new API (def5678)\n\n### Bug Fixes\n- fix: a bug (abc1234)";
+
+/// Each source and what becomes of it, above an older section and its links.
+/// `LIST` stands for the commits of 1.0.0.
+fn assert_corrected(cases: &[(&str, &str)]) {
+    for (source, expected) in cases {
         let source = format!("{source}{OLD}{LINKS_FROM_0_2_3}");
-        let expected = format!("{expected}{OLD}{LINK_FROM_0_2_2}");
-        assert_eq!(reopened(&source), expected);
-        assert_eq!(reopened(&source.replace('\n', "\r\n")), expected.replace('\n', "\r\n"));
+        let expected = expected.replace("LIST", CORRECTED);
+        let expected = format!("{expected}{OLD}{LINKS_FROM_1_0_0}");
+        assert_eq!(corrected(&source, CORRECTED), expected);
+        let [source, expected] = [source, expected].map(|text| text.replace('\n', "\r\n"));
+        assert_eq!(corrected(&source, CORRECTED), expected);
     }
 }
 
 #[test]
-fn reopening_leaves_a_changelog_without_such_versions_alone() {
+fn a_version_that_was_never_tagged_gives_its_entries_to_the_next_one() {
+    assert_corrected(&[
+        (
+            "## [Unreleased]\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n- **A** fix.\n\n",
+            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n- Breaking.\n\n- **A** fix.\n\n",
+        ),
+        (
+            "## [1.0.0] - TBD\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n",
+            "## [1.0.0] - 2027-01-02\n\n- Breaking.\n\n- A fix.\n\n",
+        ),
+        // A later version that someone plans keeps its section.
+        (
+            "## [Unreleased]\n\n- Breaking.\n\n## [2.0.0] - Planned\n\n- Future API.\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n",
+            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n- Breaking.\n\n- A fix.\n\n## [2.0.0] - Planned\n\n- Future API.\n\n",
+        ),
+        // The list of commits stands beside what is written about later ones.
+        (
+            "## [Unreleased]\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n### Bug Fixes\n- fix: a bug (abc1234)\n\n",
+            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n- Breaking.\n\n### Bug Fixes\n- fix: a bug (abc1234)\n\n",
+        ),
+        // It is no maintenance release any more.
+        (
+            "## [Unreleased]\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n### Changed\n\n- Maintenance release without functional changes.\n\n",
+            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n- Breaking.\n\n",
+        ),
+    ]);
+}
+
+/// Nobody wrote about the commits after 0.2.3, so 1.0.0 lists its commits.
+#[test]
+fn a_correction_lists_the_commits_above_what_someone_wrote() {
+    assert_corrected(&[
+        (
+            "## [Unreleased]\n\n## [0.3.0] - 2026-12-31\n\n- More.\n\n## [0.2.3]\n\n- A fix.\n\n",
+            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n- More.\n\n- A fix.\n\n",
+        ),
+        // Without `Unreleased` the version takes over the first heading.
+        (
+            "# Changelog\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n",
+            "# Changelog\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n- A fix.\n\n",
+        ),
+        (
+            "## [2.0.0] - Planned\n\n- Future API.\n\n## [0.3.0]\n\n- More.\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n",
+            "## [2.0.0] - Planned\n\n- Future API.\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n- More.\n\n- A fix.\n\n",
+        ),
+        // Empty subheadings do not take in what had none.
+        (
+            "## [Unreleased]\n### Added\n\n### Fixed\n\n## [0.2.3]\n\n- A fix.\n\n",
+            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n- A fix.\n### Added\n\n### Fixed\n\n",
+        ),
+        // Entries that name a commit are still someone's words, under any title.
+        (
+            "## [Unreleased]\n\n## [0.2.3] - 2026-12-30\n\n### Bug Fixes\n\n- A fix (abc1234)\n\n",
+            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n### Bug Fixes\n\n- A fix (abc1234)\n\n",
+        ),
+        // The same commits are listed once, whatever is written around them.
+        (
+            "## [Unreleased]\n\n## [0.2.3] - 2026-12-30\n\n### Bug Fixes\n- fix: a bug (abc1234)\n- It is faster too.\n\n### Security\n\n- A rule.\n\n",
+            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n### Bug Fixes\n- It is faster too.\n\n### Security\n\n- A rule.\n\n",
+        ),
+        (
+            "## [Unreleased]\n\n## [0.2.3] - 2026-12-30\n\n### Bug Fixes\n- fix: a bug (abc1234)\n\n  It also needs a new key.\n\n",
+            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n### Bug Fixes\n- fix: a bug (abc1234)\n\n  It also needs a new key.\n\n",
+        ),
+    ]);
+}
+
+#[test]
+fn a_correction_lists_only_the_commits_when_nobody_wrote_an_entry() {
+    let list = "### Bug Fixes\n- fix: a bug (abc1234)";
+    for entries in [
+        "",
+        "### Fixed\n\n<!-- entries go here -->\n",
+        "### Changed\n\n- Maintenance release without functional changes.\n",
+        &format!("{list}\n"),
+        // The list was put above an empty template.
+        &format!("{list}\n\n### Fixed\n\n<!-- entries go here -->\n"),
+    ] {
+        assert_corrected(&[(
+            &format!("## [Unreleased]\n\n## [0.2.3] - 2026-12-30\n\n{entries}\n"),
+            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n",
+        )]);
+    }
+}
+
+#[test]
+fn a_correction_without_listed_commits_keeps_the_entries_as_they_are() {
+    let source = format!("## [Unreleased]\n\n## [0.2.3]\n\n- A fix.\n\n{OLD}");
+    assert_eq!(
+        corrected(&source, ""),
+        format!("## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n- A fix.\n\n{OLD}")
+    );
+}
+
+#[test]
+fn a_correction_leaves_a_changelog_without_untagged_versions_to_the_usual_rules() {
     for source in [
         format!("## [Unreleased]\n\n- Entry.\n\n{OLD}{LINK_FROM_0_2_2}"),
         format!("## [Unreleased]\n\n## [1.0.0] - 2026-12-31\n\n- Entry.\n\n{OLD}"),
         String::new(),
     ] {
-        assert_eq!(reopened(&source), source);
+        assert_eq!(corrected(&source, CORRECTED), date_release(&source, "1.0.0", DATE, CORRECTED));
     }
 }
 

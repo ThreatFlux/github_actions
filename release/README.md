@@ -1,8 +1,8 @@
 # ThreatFlux Auto Release Action (deprecated)
 
 > **Deprecated.** This sub-action has been folded into the root action. Use
-> `ThreatFlux/github_actions@v0` with `command: release` instead — same inputs,
-> same outputs, same behavior. See
+> `ThreatFlux/github_actions@v0` with `command: release` instead. It has every
+> input and output of this action, and newer ones. See
 > [Migrating to the Unified Action](../README.md#migrating-to-the-unified-action)
 > in the root README.
 >
@@ -138,7 +138,8 @@ take the release notes from it.
   a date gets it, and links and emphasis in its heading stay as written.
 - When a merged version was too low for its changes and never got a tag, the
   entries of its section go to the version that replaces it, and the comparison
-  starts at the last tag.
+  starts at the last tag. If nobody wrote about the later commits, the section
+  lists all commits above these entries.
 - Only headings of the document itself count, not those in a quote, a list, a
   code block or a comment.
 - A `[Unreleased]: …/compare/vA.B.C...HEAD` link moves to the new version, and
@@ -148,9 +149,14 @@ The date is the day, in UTC, on which the version was first proposed on the
 current base branch. The run fails when the file is missing. The reusable
 workflow's dry run does not show this change.
 
-This input needs a release of this repository whose runtime image knows
-`--changelog-file`. Versions up to 0.9.1 do not. With an older image, the run
-stops before it writes anything.
+The root action (`ThreatFlux/github_actions` with `command: release`) and the
+reusable workflow `reusable-auto-release.yml` have this input. The deprecated
+`release` sub-action in the example above does not. GitHub only warns about an
+unknown input, so that action releases without a changelog section.
+
+The input needs a runtime image that knows `--changelog-file`. Images up to 0.9.1
+do not. With one of those, the root action and the reusable workflow stop before
+they write anything.
 
 ### Before and after pictures
 

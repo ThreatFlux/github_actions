@@ -724,13 +724,12 @@ impl ReleasePublisher {
         let source = self.file_at_commit(options, &update.file, base)?.with_context(|| {
             format!("'{}' is not a regular file at {base}", changelog.display())
         })?;
-        let source = match untagged {
-            Some(untagged) => changelog::reopen(&source, untagged, version),
-            None => source,
-        };
         // The notes open with a heading that names the release.
         let entries = notes.split_once('\n').map_or("", |(_, entries)| entries);
-        update.updated_content = changelog::date_release(&source, version, &date, entries);
+        update.updated_content = untagged.map_or_else(
+            || changelog::date_release(&source, version, &date, entries),
+            |old| changelog::date_corrected_release(&source, old, version, &date, entries),
+        );
         Ok(update)
     }
 

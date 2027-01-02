@@ -368,19 +368,24 @@ fn a_corrected_proposal_takes_over_the_entries_of_the_untagged_version() {
 #[test]
 fn a_corrected_proposal_lists_the_commits_of_the_whole_range_again() {
     let fix = CommitInfo {
-        sha: String::from("0123456789abcdef"),
+        sha: String::from("fixbbbbbbbb"),
         message: String::from("fix(testkit): stop log capture racing"),
         is_merge: false,
     };
     let notes =
         conventional::release_notes("v0.2.3", &conventional::classify_commits(&[fix]), false);
     let (_, entries) = notes.split_once('\n').expect("a title and entries");
-    let base = changelog::date_release("## [Unreleased]\n", "0.2.3", "2026-12-30", entries);
-    assert!(base.contains("- fix(testkit): stop log capture racing (0123456)"), "{base}");
-    assert_corrected_changelog(
-        &base,
-        "## [Unreleased]\n\n## [1.0.0] - TODAY\n\n### Breaking Changes\n- feat(api)!: remove the legacy endpoint (breakin)\n\n### Bug Fixes\n- fix(testkit): stop log capture racing (fixbbbb)\n",
-    );
+    for source in [
+        "## [Unreleased]\n",
+        "## [Unreleased]\n\n## [0.2.3] - TBD\n\n### Fixed\n\n<!-- entries go here -->\n",
+    ] {
+        let base = changelog::date_release(source, "0.2.3", "2026-12-30", entries);
+        assert!(base.contains("- fix(testkit): stop log capture racing (fixbbbb)"), "{base}");
+        assert_corrected_changelog(
+            &base,
+            "## [Unreleased]\n\n## [1.0.0] - TODAY\n\n### Breaking Changes\n- feat(api)!: remove the legacy endpoint (breakin)\n\n### Bug Fixes\n- fix(testkit): stop log capture racing (fixbbbb)\n",
+        );
+    }
 }
 
 #[test]
