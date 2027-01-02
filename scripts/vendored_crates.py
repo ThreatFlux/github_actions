@@ -41,7 +41,10 @@ RECORD = ".github/vendored-crates.toml"
 BOT = "github-actions[bot]"
 MARKER = re.compile(r"<!-- vendored-crate: ([^@\s]+)@(\S+) -->")
 WITHDRAWN = "<!-- vendored-crate-withdrawn -->"
-COMPARATOR = re.compile(r"(\^|~|=|>=|<=|>|<)?\s*(\d+)(?:\.(\d+|\*))?(?:\.(\d+|\*))?(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
+NUMBER = "(0|[1-9][0-9]*)"
+# Only wildcards can follow a wildcard, and only three numbers can have a prerelease.
+COMPARATOR = re.compile(
+    rf"(\^|~|=|>=|<=|>|<)?\s*{NUMBER}(?:\.{NUMBER}(?:\.{NUMBER}(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?|\.([*xX]))?|(?:\.([*xX])){{1,2}})?")
 # What a condition can ask of the release, by the keys it uses.
 CONDITIONS = {
     frozenset({"release"}),
@@ -96,12 +99,10 @@ def admits(comparator: str, version: Version) -> bool:
     match = COMPARATOR.fullmatch(comparator.strip())
     if match is None:
         raise ChainError(f"cannot read version requirement {comparator.strip()!r}")
-    written, prerelease = match.group(2, 3, 4), match[5] is not None
-    given = [int(part) for part in written if part not in {None, "*"}]
-    if prerelease and len(given) < 3:
-        raise ChainError(f"cannot read version requirement {comparator.strip()!r}: a prerelease needs all three numbers")
+    given = [int(part) for part in match.group(2, 3, 4) if part]
+    prerelease, wildcard = match[5], match[6] or match[7]
     floor = tuple(given + [0] * (3 - len(given)))
-    operator = match[1] or ("=" if "*" in written else "^")
+    operator = match[1] or ("=" if wildcard else "^")
     fixed = fixed_parts(operator, given)
     same = version[:fixed] == floor[:fixed]
     # 1.2.3-rc.1 comes before 1.2.3, so a stable version never equals a prerelease.
@@ -120,7 +121,7 @@ def admits(comparator: str, version: Version) -> bool:
 
 def satisfies(requirement: str, version: Version) -> bool:
     """Apply a Cargo version requirement, with its comma-separated comparators."""
-    return requirement.strip() == "*" or all(admits(comparator, version) for comparator in requirement.split(","))
+    return requirement.strip() in {"*", "x", "X"} or all([admits(comparator, version) for comparator in requirement.split(",")])
 
 
 def checked_condition(crate: str, condition: object) -> dict:
@@ -412,6 +413,11 @@ def close(issue: dict, where: str, api: Client, **changes: str) -> None:
     api.send("PATCH", f"{where}/{issue['number']}", {"state": "closed", **changes})
 
 
+def withdraw(issue: dict, where: str, api: Client, state_reason: str, why: str) -> None:
+    """Close an issue that no longer holds, and mark it so that it can be reopened for the same release."""
+    close(issue, where, api, state_reason=state_reason, body=f"{issue['body'].rstrip()}\n\nClosed: {why}.\n\n{WITHDRAWN}\n")
+
+
 def notify(repository: str, results: list[Result], api: Client) -> list[str]:
     """Keep one issue for each crate that can go, and say what was done."""
     where, done = f"/repos/{repository}/issues", []
@@ -427,12 +433,11 @@ def notify(repository: str, results: list[Result], api: Client) -> list[str]:
         if result.ready:
             done.append(announce(result, issue, where, api))
         elif issue and issue["state"] == "open":
-            body = f"{issue['body'].rstrip()}\n\nClosed: {result.release} does not meet every condition.\n\n{WITHDRAWN}\n"
-            close(issue, where, api, state_reason="not_planned", body=body)
+            withdraw(issue, where, api, "not_planned", f"{result.release} does not meet every condition")
             done.append(f"closed #{issue['number']}: {result.crate} {result.release} does not qualify")
     for crate, issue in existing.items():
         if issue["state"] == "open":
-            close(issue, where, api, state_reason="completed")
+            withdraw(issue, where, api, "completed", f"{RECORD} no longer lists the crate")
             done.append(f"closed #{issue['number']}: {crate} is no longer vendored")
     return done
 

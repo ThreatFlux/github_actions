@@ -67,7 +67,7 @@ Each run lists every copy, and what upstream still lacks, in its job summary. An
 - There is one issue for each crate. Later runs edit it and do not add comments. If two runs right after each other open a second one, the next run
   closes the older.
 - Close the issue to keep the copy. It is reopened when a newer release qualifies.
-- It is closed when the entry leaves the record, or when the newest release no longer qualifies.
+- It is closed when the entry leaves the record, or when the newest release no longer qualifies. It is reopened when that changes back.
 
 The run fails when a lookup fails, when the record is unclear or names a path that is gone, and when a crate without an entry is:
 
@@ -75,8 +75,12 @@ The run fails when a lookup fails, when the record is unclear or names a path th
 - replaced by a path, Git or another registry through `[patch]` or `[replace]`, in a manifest or in
   the `.cargo/config.toml` or `.cargo/config` that Cargo uses, with the files that it includes.
 
-It reads every manifest in the repository. A `[patch]` or `[replace]` that Cargo ignores, because its manifest is not the workspace root,
-also needs an entry, or can be removed. The `paths` setting of Cargo's configuration is refused, because it does not name the crate.
+It reads every manifest in the repository except those inside a recorded copy and in directories named `.git`, `target` or `node_modules`.
+
+- A `[patch]` or `[replace]` that Cargo ignores, because its manifest is not the workspace root, also needs an entry, or can be removed.
+- A patch with only a version takes the published crate from crates.io, in place of another registry or Git. Nothing is vendored there, so it
+  needs no entry.
+- The `paths` setting of Cargo's configuration is refused, because it does not name the crate.
 
 An issue means that the recorded conditions hold, not that the switch is tested. Build and run the full tests with the published crate. Then
 remove the copy and its entry in the same pull request.

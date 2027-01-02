@@ -54,6 +54,8 @@ class RequirementTests(unittest.TestCase):
             ("~1", [(1, 9, 0)], [(2, 0, 0)]),
             ("=3.17.1", [(3, 17, 1)], [(3, 17, 2)]),
             ("1.2.*", [(1, 2, 0), (1, 2, 7)], [(1, 3, 0)]),
+            ("1.2.x", [(1, 2, 0), (1, 2, 7)], [(1, 3, 0)]),
+            ("1.X.*", [(1, 2, 0), (1, 9, 7)], [(2, 0, 0)]),
             (">1.2", [(1, 3, 0)], [(1, 2, 5)]),
             ("<=1.2", [(1, 2, 5), (1, 0, 0)], [(1, 3, 0)]),
             (">=48.0.12, <49", [(48, 0, 12)], [(48, 0, 11), (49, 0, 0)]),
@@ -75,7 +77,7 @@ class RequirementTests(unittest.TestCase):
                 self.assertFalse(vendored.satisfies(requirement, version), f"{requirement} {version}")
 
     def test_refuses_what_it_cannot_read(self):
-        for requirement in ("", "latest", "1.2.3.4", ">=1 <2", "1.2-rc.1"):
+        for requirement in ("", "latest", "1.2.3.4", ">=1 <2", ">=2, latest", "1.2-rc.1", "1.*.0", "1.x.2", "1.*-rc.1", "01.2"):
             with self.assertRaises(vendored.ChainError):
                 vendored.satisfies(requirement, (1, 0, 0))
 
@@ -253,6 +255,13 @@ class CheckTests(unittest.TestCase):
             (self.root / ".github/vendored-crates.toml").write_text("schema = 1\n")
             self.assertEqual(self.unrecorded(), ["oauth2"], package)
 
+    def test_a_patch_that_leads_back_to_crates_io_is_not_a_copy(self):
+        self.record(NO_CHRONO)
+        for spec in ('"=1.0.19"', '{ version = "=1.0.19" }'):
+            (self.root / "Cargo.toml").write_text(
+                f'[dependencies]\nitoa = {{ registry = "alt", version = "1" }}\n[patch.alt]\nitoa = {spec}\n')
+            self.assertEqual(self.unrecorded(), [])
+
     def test_follows_the_files_that_a_configuration_includes(self):
         self.record(NO_CHRONO)
         folder = self.root / ".cargo"
@@ -378,6 +387,12 @@ class NotifyTests(unittest.TestCase):
         api.issues[1]["number"] = 901
         (_, route, payload), = self.notify(api, self.result(crate="rmcp"))
         self.assertEqual((route, payload["state"]), ("/repos/ThreatFlux/app/issues/901", "closed"))
+        # Nobody declined the release, so a restored entry reopens the issue. A close by hand still holds.
+        (_, route, payload), = self.notify(api, self.result(), self.result(crate="rmcp"))
+        self.assertEqual((route, payload["state"]), ("/repos/ThreatFlux/app/issues/901", "open"))
+        api.issues[1]["state"] = "closed"
+        self.assertEqual(self.notify(api, self.result(crate="rmcp")), [])
+        self.assertEqual(self.notify(api, self.result(), self.result(crate="rmcp")), [])
 
     def test_a_second_issue_for_a_crate_is_closed(self):
         api = FakeGitHub()
