@@ -16,6 +16,8 @@ use semver::Version;
 mod blocks;
 #[path = "changelog_correction.rs"]
 mod correction;
+#[path = "changelog_dates.rs"]
+mod dates;
 #[path = "changelog_html.rs"]
 mod html;
 #[path = "changelog_links.rs"]
@@ -26,9 +28,10 @@ mod section;
 use blocks::{definitions, end_of_text, outer_blocks};
 pub use correction::Untagged;
 use correction::reopen;
+use dates::{date_in, is_dated};
 use html::{above_anchor, needs_blank_line};
 use links::{labels, update_compare_links};
-use section::{Section, date_in, headings, is_dated, sections, versions};
+use section::{Section, headings, sections, versions};
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 

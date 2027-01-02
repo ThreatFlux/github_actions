@@ -8,65 +8,15 @@ use semver::Version;
 
 use super::{
     blocks::{definitions, end_of_text},
+    dates::{SEPARATOR, STATUS, is_dated, without_date, without_status},
     html::{above_anchor, is_tag, shows_something},
     line_start, replace, without_blank_lines,
 };
-
-/// What a heading can end with instead of a date, and what stands before that.
-const MONTH: &str = concat!(
-    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?",
-    r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)",
-);
-const SEPARATOR: &str = r"[\s(:,/|\\\u{2013}\u{2014}-]+";
-
-/// A date that misses a part, such as `YYYY-MM-DD`, `2027-01-xx` or `January ??, 2027`.
-fn unknown_date() -> String {
-    let (known, unknown) = (r"\d\d?", r"(?:[x?_]\d?|[\dx?_][x?_]|mm|dd|tb[da])");
-    let (year, unknown_year) = (r"\d{4}", r"(?:[\dyx?_]{2,3}[yx?_])");
-    let any = format!("(?:{unknown}|{known})");
-    [
-        format!("{unknown_year}[-/]{any}[-/]{any}"),
-        format!("{year}[-/]{unknown}[-/]{any}"),
-        format!("{year}[-/]{known}[-/]{unknown}"),
-        format!("{year}[-/]{unknown}"),
-        format!("{any}[-/.]{any}[-/.](?:{unknown_year}|yy|xx)"),
-        format!(r"{year}[\s-]{MONTH}[\s-]{unknown}"),
-        format!("{unknown}[-/.]{any}[-/.]{year}"),
-        format!("{known}[-/.]{unknown}[-/.]{year}"),
-        format!(r"{MONTH}\.?,?[\s-]+{unknown},?[\s-]+{year}"),
-        format!(r"{unknown}[\s.-]+{MONTH}\.?,?[\s-]+{year}"),
-    ]
-    .join("|")
-}
-
-/// What stands for the date of a version that is not released: alone, and at the
-/// end of a heading, where brackets without an address are text.
-static STATUS: LazyLock<Option<(Regex, Regex)>> = LazyLock::new(|| {
-    let words = "(?:un|not (?:yet )?)released(?: yet)?|tb[da]|pending|planned|upcoming|wip|(?:work )?in (?:progress|development)";
-    let status = format!("(?:{words}|{})", unknown_date());
-    let at_end = format!(r"(?i){SEPARATOR}(?:\\?\[{status}\\?\](?:\[[^\]]*\])?|{status})\)?\]?$");
-    Regex::new(&format!("(?i)^{status}$")).ok().zip(Regex::new(&at_end).ok())
-});
 
 /// What someone writes where no entry is yet.
 static NOTHING: LazyLock<Option<Regex>> = LazyLock::new(|| {
     let nothing = r"(?i)^(?:nothing(?: here)?|none|n/a|tb[da]|no (?:unreleased |new )?changes)(?: (?:so far|yet))?[.!]?$";
     Regex::new(nothing).ok()
-});
-
-/// A date, and one that misses a part.
-static DATES: LazyLock<Option<(Regex, Regex)>> = LazyLock::new(|| {
-    let day = r"\d\d?(?:st|nd|rd|th)?,?\s+";
-    let written = [
-        r"\d{4}[-/.]\d\d?[-/.]\d\d?".to_owned(),
-        r"\d\d?[-/.]\d\d?[-/.]\d{4}".to_owned(),
-        r"\d{4}-\d\d".to_owned(),
-        r"\d\d?/\d\d?/\d\d".to_owned(),
-        format!(r"\d{{4}}[\s-]{MONTH}[\s-]\d\d?"),
-        format!(r"{MONTH}\.?,?[\s-]+(?:{day})?\d{{4}}"),
-    ];
-    let written = Regex::new(&format!(r"(?i)\b(?:{})\b", written.join("|")));
-    written.ok().zip(Regex::new(&format!("(?i){}", unknown_date())).ok())
 });
 
 /// A link, or emphasis, in a heading and what readers see of it.
@@ -106,6 +56,8 @@ pub(super) struct Section {
     anchor: Option<usize>,
     pub(super) html: String,
     pub(super) closed: bool,
+    /// Where the labels of links are in the text.
+    labels: Vec<Range<usize>>,
     /// What a tag has before the version. A heading can have it too.
     tag_prefix: String,
 }
@@ -130,6 +82,7 @@ impl Section {
             anchor: None,
             html: String::new(),
             closed: false,
+            labels: Vec::new(),
             tag_prefix: tag_prefix.to_owned(),
         }
     }
@@ -207,6 +160,7 @@ impl Section {
             Event::Start(Tag::Heading { .. }) => return,
             Event::Start(tag @ (Tag::Link { .. } | Tag::Emphasis | Tag::Strong)) => {
                 let is_link = matches!(tag, Tag::Link { .. });
+                self.labels.extend(is_link.then_some(self.text.len()..usize::MAX));
                 self.marks.push(Mark { range: range.clone(), label: String::new(), is_link });
             }
             Event::Text(text) | Event::Code(text) => {
@@ -214,6 +168,9 @@ impl Section {
                 self.label_marks(text, &range);
             }
             Event::SoftBreak | Event::HardBreak => self.text.push(' '),
+            Event::End(TagEnd::Link) => {
+                self.labels.iter_mut().for_each(|label| label.end = label.end.min(self.text.len()));
+            }
             // With a picture or HTML in it, emphasis is more than a status.
             Event::Start(Tag::Image { .. }) | Event::InlineHtml(_) => {
                 self.label_marks("\u{fffc}", &range);
@@ -270,7 +227,12 @@ impl Section {
         // The prefix can stand before the brackets: `v[1.2.3]`.
         let is_prefix = |text: &str| ["", "v", "V", self.tag_prefix.as_str()].contains(&text);
         let bracketed = title.split_once('[').filter(|(before, _)| is_prefix(before));
-        let bracketed = bracketed.and_then(|(_, rest)| rest.split(']').next());
+        let bracketed = bracketed.map(|(_, rest)| {
+            let (name, after) = rest.split_once(']').unwrap_or((rest, ""));
+            let after = without_date(after.split(ends).next().unwrap_or_default());
+            // Brackets without an address are text: `[1.2.3]-rc.1`.
+            if continues_version(after) { rest } else { name }
+        });
         let token = bracketed.map_or_else(
             || title.split(ends).next().unwrap_or_default(),
             |name| without_word(name.trim()).split(ends).next().unwrap_or_default(),
@@ -282,11 +244,26 @@ impl Section {
         };
         let parts = self.borders.iter().filter(|end| **end > start);
         let parts = parts.filter_map(|end| token.get(..end - start));
-        let is_version = |part: &&str| {
-            let number = self.number(part);
-            number.starts_with(|at: char| at.is_ascii_digit()) && number.contains('.')
-        };
-        parts.filter(is_version).min_by_key(|part| part.len()).unwrap_or(token)
+        parts
+            .filter(|part| self.ends_with(part, token, start))
+            .min_by_key(|part| part.len())
+            .unwrap_or(token)
+    }
+
+    /// Whether the version in this token is only its first part. With more of a version
+    /// behind it, as in `**1.2.3**-rc.1`, it is not.
+    fn ends_with(&self, part: &str, token: &str, start: usize) -> bool {
+        let number = self.number(part);
+        let end = start + part.len();
+        let label = self.labels.iter().find(|label| label.start < end && end < label.end);
+        // A date in a link is a part of the version, as in `[1.2.3-2027-01-01]`.
+        let whole = label.map_or_else(
+            || without_date(token),
+            |label| without_status(token.get(..label.end - start).unwrap_or(token)),
+        );
+        number.starts_with(|at: char| at.is_ascii_digit())
+            && number.contains('.')
+            && !whole.get(part.len()..).is_some_and(continues_version)
     }
 
     /// What follows the prefix of a tag, or a `v`.
@@ -495,22 +472,20 @@ impl Mark {
     }
 }
 
+/// Whether this is more of a version, such as `-rc.1`, and not `-The quick one`.
+fn continues_version(rest: &str) -> bool {
+    let has = |is: fn(&char) -> bool| rest.chars().any(|at| is(&at));
+    rest.starts_with(['-', '+', '.'])
+        && (has(char::is_ascii_digit)
+            || has(char::is_ascii_lowercase) && !has(char::is_ascii_uppercase))
+}
+
 /// What follows `Version` or `Release` in a heading.
 fn without_word(title: &str) -> &str {
     title
         .split_once(' ')
         .filter(|(word, _)| matches!(word.to_lowercase().as_str(), "version" | "release"))
         .map_or(title, |(_, rest)| rest.trim_start())
-}
-
-/// The version of `1.2.3-2027-01-01` or `1.2.3-TBD`, which look like prereleases.
-fn without_date(name: &str) -> &str {
-    let status = || STATUS.as_ref()?.1.find(name).map(|found| found.start());
-    let date = || {
-        let at = name.len().checked_sub("-2027-01-01".len())?;
-        name.get(at..)?.strip_prefix('-').and_then(date_in).map(|_| at)
-    };
-    status().or_else(date).map_or(name, |end| &name[..end])
 }
 
 /// A comment or a link definition without what the list or quote around it puts in
@@ -598,17 +573,4 @@ const fn top_level_heading(event: &Event) -> Option<HeadingLevel> {
         Event::Start(Tag::Heading { level, .. }) => Some(*level),
         _ => None,
     }
-}
-
-pub(super) fn date_in(heading: &str) -> Option<String> {
-    let date = Regex::new(r"\b\d{4}-\d{2}-\d{2}\b").ok()?;
-    date.find(heading).map(|found| found.as_str().to_owned())
-}
-
-/// Whether the heading has a date, also one like `January 1, 2027`, `31.12.2026` or
-/// only `May 2026`, but not one that misses a part.
-pub(super) fn is_dated(heading: &str) -> bool {
-    DATES
-        .as_ref()
-        .is_some_and(|(written, unknown)| written.is_match(&unknown.replace_all(heading, "")))
 }

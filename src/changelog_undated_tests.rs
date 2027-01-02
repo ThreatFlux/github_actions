@@ -205,3 +205,34 @@ fn a_partial_date_makes_way() {
         }
     }
 }
+
+/// Emphasis, code or a link around a part of the version does not end it.
+#[test]
+fn a_partly_formatted_prerelease_is_not_the_release() {
+    for preview in [
+        "[**1.1.0**-rc.1](https://example.com/rc)",
+        "[**1.1.0**-2026-12-31](https://example.com/rc)",
+        "[`1.1.0`-rc.1][rc]",
+        "v[**1.1.0**-rc.1][rc]",
+        "**[_1.1.0_-rc.1][rc]**",
+        "**1.1.0**-rc.1",
+        "_v1.1.0_-rc.1",
+        "`1.1.0`-rc.1",
+        "[1.1.0][rc]-rc.1",
+        "[1.1.0]-rc.1",
+        "[1.1.0]-RC1",
+        "1.1.0**-rc.1**",
+        "**1.1**.0-rc.1",
+        "Version **1.1.0**-rc.1",
+    ] {
+        let rest = "\n\n- Preview.\n\n[rc]: https://example.com/rc\n";
+        for date in [" - 2026-12-31", " (2026-12-31)", "-2026-12-31", ""] {
+            let old = format!("## {preview}{date}{rest}");
+            assert_eq!(
+                date_release(&format!("## [Unreleased]\n\n- Fix.\n\n{old}"), "1.1.0", DATE, NOTES),
+                format!("## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n- Fix.\n\n{old}"),
+                "{preview}{date}"
+            );
+        }
+    }
+}
