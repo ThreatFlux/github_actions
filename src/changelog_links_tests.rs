@@ -190,13 +190,18 @@ fn the_unreleased_link_is_found_in_any_case() {
 /// Someone dated the section but left the links.
 #[test]
 fn a_dated_section_gets_its_comparison() {
-    let source = "## [1.1.0] - 2026-12-31\n\n- Entry.\n\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n";
-    let dated = date_release(source, "1.1.0", DATE, NOTES);
-    assert_eq!(
-        dated,
-        "## [1.1.0] - 2026-12-31\n\n- Entry.\n\n[Unreleased]: https://example.com/compare/v1.1.0...HEAD\n[1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n"
-    );
-    assert_eq!(date_release(&dated, "1.1.0", DATE, NOTES), dated);
+    for label in ["1.1.0", "v1.1.0", "V1.1.0"] {
+        let section = format!("## [{label}] - 2026-12-31\n\n- Entry.\n\n");
+        let source = format!("{section}[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n");
+        let dated = date_release(&source, "1.1.0", DATE, NOTES);
+        assert_eq!(
+            dated,
+            format!(
+                "{section}[Unreleased]: https://example.com/compare/v1.1.0...HEAD\n[{label}]: https://example.com/compare/v1.0.0...v1.1.0\n"
+            )
+        );
+        assert_eq!(date_release(&dated, "1.1.0", DATE, NOTES), dated);
+    }
 }
 
 #[test]

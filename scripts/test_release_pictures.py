@@ -60,7 +60,7 @@ def recorded(**changes):
 
 
 BUILD = "--features cli"
-REQUEST = argparse.Namespace(commands=COMMANDS, build=BUILD, packages="")
+REQUEST = argparse.Namespace(commands=COMMANDS, build=BUILD, packages="", run_id="12-1")
 TARGET = Target("ThreatFlux/example", 7, BASE, HEAD, pictures.request_of(REQUEST))
 
 
@@ -141,6 +141,37 @@ class PicturesTests(unittest.TestCase):
                         log = self.publish(api, captured=result, run_id=run_id)
                         self.assertEqual(bool(api.writes), written)
                         self.assertEqual("A later run already reported" in log, not written)
+
+    def test_the_last_of_three_requests_decides(self):
+        version, usage = {"commands": "demo --version\ndemo serve 'a b'"}, {"commands": "demo --version\ndemo serve 'a b'", "build": "-v"}
+        for captured in (True, False):
+            listed = []
+            # The third wants again what the second replaced.
+            for run_id, request in (("98-1", version), ("99-1", usage), ("100-1", version)):
+                api = FakeGitHub(listed)
+                self.assertIn("needed=true\n", self.plan(api, run_id=run_id, **request))
+                self.publish(api, run_id=run_id, captured=captured or run_id != "99-1", **request)
+                listed = [comment(42, api.writes[-1][2]["body"])]
+            self.assertIn("needed=false\n", self.plan(FakeGitHub(listed), run_id="101-1", **version))
+            # It waited so long that a later one went first.
+            self.assertIn("needed=false\n", self.plan(FakeGitHub(listed), run_id="99-2", **usage))
+
+    def test_plan_skips_a_commit_that_is_no_longer_proposed(self):
+        self.assertIn("needed=false\n", self.plan(FakeGitHub(heads=(OLDER,))))
+        self.assertIn("needed=false\n", self.plan(FakeGitHub(state="closed")))
+
+    def test_a_comment_over_the_limit_says_so(self):
+        # The line about the run counts too.
+        sizes = set()
+        for size in range(3195, 3215):
+            commands = [f"demo {'x' * size}"] * 10
+            entries = [{"command": command, "output": "", "ended": "exit code 0"} for command in commands]
+            api = FakeGitHub()
+            self.publish(api, {"before": entries, "after": entries}, commands="\n".join(commands), build="", run_id="12345678901-1")
+            body = api.writes[-1][2]["body"]
+            self.assertLessEqual(len(body), pictures.MAX_COMMENT)
+            sizes.add(body.startswith(f"{pictures.MARKER} missing"))
+        self.assertEqual(sizes, {True, False})
 
     def test_both_pictures_are_stored_on_their_own_ref_and_shown(self):
         api = FakeGitHub()
@@ -328,12 +359,20 @@ class WorkflowTests(unittest.TestCase):
         step = next(step for step in re.split(r"(?m)^      - name: ", self.capture) if "path: source" in step)
         self.assertIn("continue-on-error: true", step)
 
-    def test_one_pull_request_gets_one_publisher_at_a_time_and_none_is_dropped(self):
+    def test_one_request_for_a_pull_request_at_a_time_and_none_is_dropped(self):
+        before_jobs = (WORKFLOWS / "reusable-release-pictures.yml").read_text(encoding="utf-8").split("\njobs:\n")[0]
         for line in (
             "group: release-pictures-${{ github.repository }}-${{ inputs.pull-request }}",
             "cancel-in-progress: false", "queue: max",
         ):
-            self.assertIn(f"\n      {line}\n", self.publish)
+            self.assertIn(f"\n  {line}\n", before_jobs)
+        # A group of their own would wait for itself.
+        self.assertNotIn("concurrency:", self.capture + self.publish)
+
+    def test_nothing_is_captured_without_the_packages(self):
+        self.assertIn("\n        id: packages\n", self.capture)
+        step = next(step for step in re.split(r"(?m)^      - name: ", self.capture) if "id: capture\n" in step)
+        self.assertIn("&& steps.packages.outcome != 'failure'", step)
 
     def test_inputs_reach_the_shell_through_the_environment(self):
         for job in (self.capture, self.publish):

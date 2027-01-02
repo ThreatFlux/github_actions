@@ -9,8 +9,8 @@ use semver::Version;
 use super::{Release, Untagged, insert, replace, section::definitions};
 
 /// How a link definition can name this version: `1.2.3`, `v1.2.3` or like its tag.
-pub(super) fn labels(version: &str, tag_prefix: &str) -> [String; 3] {
-    [version.to_owned(), format!("v{version}"), format!("{tag_prefix}{version}")]
+pub(super) fn labels(version: &str, tag_prefix: &str) -> [String; 4] {
+    ["", "v", "V", tag_prefix].map(|prefix| format!("{prefix}{version}"))
 }
 
 /// Let the comparisons of this project start at the last tag, if they start at an

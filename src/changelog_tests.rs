@@ -122,13 +122,15 @@ fn a_version_that_looks_like_a_date_is_none() {
 /// Someone chose what 1.1.0 holds, so the rest waits for a later version.
 #[test]
 fn a_section_for_the_version_goes_before_unreleased() {
-    for entries in [LISTED, "- Mine."] {
-        let own = if entries == LISTED { "" } else { "- Mine.\n" };
-        let source = format!("## [Unreleased]\n\n- Later.\n\n## [1.1.0] - TBD\n\n{own}");
-        assert_eq!(
-            date_release(&source, "1.1.0", DATE, NOTES).trim_end(),
-            format!("## [Unreleased]\n\n- Later.\n\n## [1.1.0] - 2027-01-02\n\n{entries}")
-        );
+    for name in ["[1.1.0]", "[Version 1.1.0]", "Release [1.1.0]", "[version v1.1.0](#x)"] {
+        for entries in [LISTED, "- Mine."] {
+            let own = if entries == LISTED { "" } else { "- Mine.\n" };
+            let source = format!("## [Unreleased]\n\n- Later.\n\n## {name} - TBD\n\n{own}");
+            assert_eq!(
+                date_release(&source, "1.1.0", DATE, NOTES).trim_end(),
+                format!("## [Unreleased]\n\n- Later.\n\n## {name} - 2027-01-02\n\n{entries}")
+            );
+        }
     }
 }
 
@@ -165,7 +167,14 @@ fn a_line_that_says_there_is_nothing_is_no_entry() {
         let dated = format!("{source}\n## [1.1.0] - 2027-01-02\n\n{LISTED}\n");
         assert_eq!(date_release(&source, "1.1.0", DATE, NOTES), dated);
     }
-    for entry in ["- None of the old names work.", "- Nothing yet\n- A fix.", "![None](a.png)"] {
+    for entry in [
+        "- None of the old names work.",
+        "- Nothing yet\n- A fix.",
+        "![None](a.png)",
+        "- No API changes.",
+        "- No breaking changes.",
+        "- No notable changes.",
+    ] {
         let source = format!("## [Unreleased]\n\n{entry}\n");
         let dated = format!("## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n{entry}\n");
         assert_eq!(date_release(&source, "1.1.0", DATE, NOTES), dated);

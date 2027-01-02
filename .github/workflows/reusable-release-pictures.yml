@@ -37,6 +37,14 @@ on:
 permissions:
   contents: read
 
+# One request for a pull request at a time, from looking at the comment to writing
+# it: what one finds there is then what the requests before it left.
+concurrency:
+  group: release-pictures-${{ github.repository }}-${{ inputs.pull-request }}
+  cancel-in-progress: false
+  # All of them wait: otherwise an older one could replace the one that is needed.
+  queue: max
+
 jobs:
   # Builds and runs the code of the repository. It gets no secret, and its token
   # can only read and is not in the environment of any step that runs that code.
@@ -71,6 +79,7 @@ jobs:
         run: >-
           python3 -I .release-action/scripts/release_pictures.py plan --repository "$GITHUB_REPOSITORY"
           --pull="$PULL" --head="$HEAD" --commands="$COMMANDS" --build="$BUILD" --packages="$PACKAGES"
+          --run-id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Checkout the release commit with the history and tags
         if: steps.plan.outputs.needed == 'true'
         # Without the sources the capture fails, which the next job reports.
@@ -83,6 +92,7 @@ jobs:
           path: source
           persist-credentials: false
       - name: Install build packages
+        id: packages
         if: steps.plan.outputs.needed == 'true' && inputs.packages != ''
         continue-on-error: true
         env:
@@ -99,7 +109,8 @@ jobs:
       # The next job reports a failure on the pull request.
       - name: Build both commits and run the commands
         id: capture
-        if: steps.plan.outputs.needed == 'true'
+        # Without a package, what the programs print is not what was asked for.
+        if: steps.plan.outputs.needed == 'true' && steps.packages.outcome != 'failure'
         continue-on-error: true
         timeout-minutes: 90
         env:
@@ -131,12 +142,6 @@ jobs:
     if: ${{ !cancelled() && needs.capture.outputs.needed == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # One at a time, so that an older run cannot overwrite the comment of a newer one.
-    concurrency:
-      group: release-pictures-${{ github.repository }}-${{ inputs.pull-request }}
-      cancel-in-progress: false
-      # All of them wait: otherwise an older one could replace the one that is needed.
-      queue: max
     permissions:
       contents: write
       pull-requests: write

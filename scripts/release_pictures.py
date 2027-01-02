@@ -31,7 +31,7 @@ import shlex
 import subprocess  # nosec B404
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 # The workflow runs this isolated (-I), which leaves the script's own folder out.
@@ -62,13 +62,14 @@ class PicturesError(RuntimeError):
 
 @dataclass(frozen=True)
 class Target:
-    """The release pull request, the two commits it compares and the mark of what to show of them."""
+    """The release pull request, the two commits it compares, the mark of what to show of them and the run."""
 
     repository: str
     pull: int
     base: str
     head: str
     request: str = ""
+    run: str = ""
 
     @property
     def where(self) -> str:
@@ -119,15 +120,16 @@ def has_pictures(target: Target, comment: dict | None) -> bool:
     return comment is not None and comment["body"].startswith(done_marker(target))
 
 
-def run_marker(target: Target, run_id: str) -> str:
+def run_marker(target: Target) -> str:
     """Return the line that says which run wrote the comment, as ``<run>-<attempt>``."""
-    return f"{MARKER}-run {target.head} {run_id} -->"
+    return f"{MARKER}-run {target.head} {target.run} -->"
 
 
-def is_superseded(target: Target, run_id: str, comment: dict | None) -> bool:
+def is_superseded(target: Target, comment: dict | None) -> bool:
     """Say whether a later run already reported on this commit. Its request is the newer one."""
-    written = re.search(run_marker(target, r"(\d+)-(\d+)"), comment["body"]) if comment else None
-    return written is not None and [*map(int, written.groups())] > [*map(int, run_id.split("-"))]
+    pattern = run_marker(replace(target, run=r"(\d+)-(\d+)"))
+    written = re.search(pattern, comment["body"]) if comment else None
+    return written is not None and [*map(int, written.groups())] > [*map(int, target.run.split("-"))]
 
 
 def parent_of(repository: str, head: str, api: Api) -> str:
@@ -251,6 +253,7 @@ def pictures_comment(target: Target, commit: str, runs: dict[str, list[dict[str,
     # This address also works in a private repository, for everyone who can read it.
     address = f"https://github.com/{target.repository}/raw/{commit}"
     return f"""{done_marker(target)}
+{run_marker(target)}
 ### Before and after this release
 
 Both commits were built with {code_span(f"cargo build --locked {build}".strip())} in [this run]({run_url}), and the same commands ran in an empty folder without settings or keys.
@@ -279,6 +282,7 @@ A new commit on this pull request gets new pictures.
 def failure_comment(target: Target, reason: str, run_url: str) -> str:
     """Write the comment that says there are no pictures."""
     return f"""{MARKER} missing -->
+{run_marker(target)}
 ### No before and after pictures for this release
 
 **The pictures for {target.head} could not be made:** {reason}. [This run]({run_url}) has the details.
@@ -300,36 +304,39 @@ def write_comment(target: Target, body: str, api: Api) -> bool:
     return True
 
 
+def why_not(target: Target, api: Api) -> str:
+    """Say why this run has nothing to show, or return nothing."""
+    if not is_current(target, api):
+        return f"#{target.pull} no longer proposes {target.head}; its next run makes the pictures"
+    shown = own_comment(target, api)
+    if has_pictures(target, shown):
+        return f"#{target.pull} already has the pictures of {target.head}"
+    if is_superseded(target, shown):
+        return f"A later run already reported on {target.head}"
+    return ""
+
+
 def plan(args: argparse.Namespace, api: Api = github) -> int:
     """Report the two commits and whether pictures are needed."""
     request = request_of(args)
     base = parent_of(args.repository, args.head, api)
-    target = Target(args.repository, args.pull, base, args.head, request)
-    needed = not has_pictures(target, own_comment(target, api))
-    print(f"Pictures for {target.head} on #{target.pull}: {'needed' if needed else 'already there'}")
+    target = Target(args.repository, args.pull, base, args.head, request, args.run_id)
+    reason = why_not(target, api)
+    print(reason or f"#{target.pull} needs the pictures of {target.head}")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-        output.write(f"needed={str(needed).lower()}\nbase={base}\n")
+        output.write(f"needed={str(not reason).lower()}\nbase={base}\n")
     return 0
 
 
 def publish(args: argparse.Namespace, api: Api = github) -> int:
     """Put the pictures, or the reason why there are none, on the pull request."""
-    target = Target(args.repository, args.pull, args.base, args.head, request_of(args))
-    if not is_current(target, api):
-        print(f"#{target.pull} no longer proposes {target.head}; its next run makes the pictures")
-        return 0
-    # Another run for this commit can finish while this one builds. Publishers of
-    # one pull request take turns, so its pictures are already there by now.
-    shown = own_comment(target, api)
-    if has_pictures(target, shown):
-        print(f"#{target.pull} already has the pictures of {target.head}")
-        return 0
-    if is_superseded(target, args.run_id, shown):
-        print(f"A later run already reported on {target.head}")
+    target = Target(args.repository, args.pull, args.base, args.head, request_of(args), args.run_id)
+    if reason := why_not(target, api):
+        print(reason)
         return 0
     try:
         if not args.captured:
-            raise PicturesError("building or running the programs failed")
+            raise PicturesError("installing the packages, or building or running the programs, failed")
         runs = read_capture(args.capture, [shlex.join(command) for command in parse_commands(args.commands)])
         pictures = {side: picture(side, target, runs[side]) for side in SIDES}
         commit = store(target, pictures, args.run_id, api)
@@ -339,8 +346,7 @@ def publish(args: argparse.Namespace, api: Api = github) -> int:
     except (PicturesError, CaptureError, OSError, RecursionError, ValueError) as error:
         failed = str(error)
         body = failure_comment(target, failed, args.run_url)
-    first, rest = body.split("\n", 1)
-    if not write_comment(target, f"{first}\n{run_marker(target, args.run_id)}\n{rest}", api):
+    if not write_comment(target, body, api):
         print(f"#{target.pull} moved on while the pictures were made; its next run makes new ones")
         return 0
     if failed:
@@ -372,12 +378,12 @@ def main() -> int:
         step.add_argument("--pull", type=int, required=True)
         step.add_argument("--head", type=commit_sha, required=True)
         step.add_argument("--commands", required=True, help="commands to run, one per line")
+        step.add_argument("--run-id", required=True, help="this run, as <run>-<attempt>")
         step.add_argument("--build", default="", help="extra arguments for cargo build")
         step.add_argument("--packages", default="", help="packages that the build or the programs need")
     step.add_argument("--base", type=commit_sha, required=True)
     step.add_argument("--captured", action="store_true", help="the capture succeeded")
     step.add_argument("--capture", type=Path, required=True)
-    step.add_argument("--run-id", required=True)
     step.add_argument("--run-url", required=True)
     args = parser.parse_args()
     try:

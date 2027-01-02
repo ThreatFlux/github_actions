@@ -221,10 +221,10 @@ folder of its own. A new commit on the pull request gets new pictures.
 - The pictures are stored in the repository under `refs/release-pictures/`, not
   on a branch. They add nothing to the release commit, start no workflow, and a
   normal clone does not fetch them.
-- The pictures show a command's exit code, also when it is not 0. When the build
-  fails or makes no such program, the comment says that the pictures are missing
-  and links the run. The pull request stays as it is and the run stays
-  green with a warning.
+- The pictures show a command's exit code, also when it is not 0. When a package
+  cannot be installed, or the build fails or makes no such program, the comment
+  says that the pictures are missing and links the run. The pull request stays as
+  it is and the run stays green with a warning.
 - The run ends only after both builds. If the caller has a `concurrency` group,
   as in the [Quick Start](#quick-start), later runs wait that long. Add
   `queue: max` to the group, so that none of them is replaced while it waits.

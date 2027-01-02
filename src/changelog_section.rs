@@ -45,8 +45,7 @@ static STATUS: LazyLock<Option<(Regex, Regex)>> = LazyLock::new(|| {
 
 /// What someone writes where no entry is yet.
 static NOTHING: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    let nothing =
-        r"(?i)^(?:nothing(?: here)?|none|n/a|tb[da]|no (?:\w+ )?changes)(?: (?:so far|yet))?[.!]?$";
+    let nothing = r"(?i)^(?:nothing(?: here)?|none|n/a|tb[da]|no (?:unreleased |new )?changes)(?: (?:so far|yet))?[.!]?$";
     Regex::new(nothing).ok()
 });
 
@@ -182,7 +181,8 @@ impl Section {
     pub(super) fn name(&self) -> &str {
         let token = self.token();
         let start = self.text.find(token).unwrap_or_default();
-        let is_plain = !self.borders.contains(&start) && !self.text[..start].ends_with('[');
+        let is_marked = self.marks.iter().any(|mark| mark.label.contains(token));
+        let is_plain = !is_marked && !self.text[..start].contains('[');
         let is_date = is_plain && !is_dated(&self.text[start + token.len()..]);
         self.number(if is_date { without_date(token) } else { token })
     }
@@ -194,16 +194,13 @@ impl Section {
 
     /// The word of the heading that holds the version, as it is written.
     fn token(&self) -> &str {
-        let title = self.text.trim();
-        let title = match title.split_once(' ') {
-            Some((word, rest)) if matches!(word.to_lowercase().as_str(), "version" | "release") => {
-                rest.trim_start()
-            }
-            _ => title,
-        };
+        let title = without_word(self.text.trim());
         let ends = |at: char| at.is_whitespace() || ":,;()\u{2013}\u{2014}".contains(at);
         let bracketed = title.strip_prefix('[').and_then(|rest| rest.split(']').next());
-        let token = bracketed.unwrap_or_else(|| title.split(ends).next().unwrap_or_default());
+        let token = bracketed.map_or_else(
+            || title.split(ends).next().unwrap_or_default(),
+            |name| without_word(name.trim()),
+        );
         // In `[1.2.3]-2027-01-01`, the link says where the version ends.
         let start = self.text.find(token).filter(|start| self.borders.contains(start));
         let end = start.and_then(|start| {
@@ -319,6 +316,14 @@ impl Mark {
         let brackets = self.is_link && source[self.range.end..].starts_with("[]");
         self.range.end + if brackets { 2 } else { 0 }
     }
+}
+
+/// What follows `Version` or `Release` in a heading.
+fn without_word(title: &str) -> &str {
+    title
+        .split_once(' ')
+        .filter(|(word, _)| matches!(word.to_lowercase().as_str(), "version" | "release"))
+        .map_or(title, |(_, rest)| rest.trim_start())
 }
 
 /// The version of `1.2.3-2027-01-01` or `1.2.3-TBD`, which look like prereleases.
