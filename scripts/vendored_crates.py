@@ -44,10 +44,11 @@ WITHDRAWN = "<!-- vendored-crate-withdrawn -->"
 NUMBER = "0|[1-9][0-9]*"
 # A number in a prerelease has no leading zero either, and no identifier is empty.
 WORD = f"(?:{NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
-SUFFIX = rf"(-{WORD}(?:\.{WORD})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+BUILD = r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+STABLE = re.compile(rf"(?:{NUMBER})(?:\.(?:{NUMBER})){{2}}{BUILD}")
 # Only wildcards can follow a wildcard, and only three numbers can have a suffix.
 COMPARATOR = re.compile(
-    rf"(\^|~|=|>=|<=|>|<)?\s*({NUMBER})(?:\.({NUMBER})(?:\.({NUMBER}){SUFFIX}|\.([*xX]))?|(?:\.([*xX])){{1,2}})?")
+    rf"(\^|~|=|>=|<=|>|<)?\s*({NUMBER})(?:\.({NUMBER})(?:\.({NUMBER})(-{WORD}(?:\.{WORD})*)?{BUILD}|\.([*xX]))?|(?:\.([*xX])){{1,2}})?")
 # What a condition can ask of the release, by the keys it uses.
 CONDITIONS = {
     frozenset({"release"}),
@@ -156,7 +157,7 @@ def checked_entry(root: Path, entry: dict) -> None:
         raise ChainError(f"{name}: needs exactly name, version, path, reason and drop-when")
     if not all(isinstance(entry[key], str) and entry[key].strip() for key in ("name", "version", "path", "reason")):
         raise ChainError(f"{name}: name, version, path and reason must be text")
-    if not NAME.fullmatch(name) or stable(entry["version"]) is None:
+    if not NAME.fullmatch(name) or not STABLE.fullmatch(entry["version"]):
         raise ChainError(f"{name} {entry['version']} is not a crate name and a stable version")
     if not isinstance(entry["drop-when"], list) or not entry["drop-when"]:
         raise ChainError(f"{name}: say in drop-when what an upstream release must have")
@@ -268,7 +269,11 @@ class Registry:
     def stable_releases(self, crate: str, *, required: bool = True) -> dict[Version, dict]:
         """Return the index entry of every stable version that is not yanked."""
         if crate not in self.releases:
-            self.releases[crate] = {version: entry for entry in self.index(index_path(crate))
+            listed = self.index(index_path(crate))
+            # The index finds a name in any case, but dependencies are compared by their exact name.
+            if other := next((entry["name"] for entry in listed if entry["name"] != crate), None):
+                raise ChainError(f"crates.io spells {crate} as {other}")
+            self.releases[crate] = {version: entry for entry in listed
                                     if not entry.get("yanked") and (version := stable(entry["vers"]))}
         if required and not self.releases[crate]:
             raise ChainError(f"crates.io lists no usable stable version of {crate}")
@@ -309,7 +314,6 @@ def source_finding(condition: dict, entry: dict, label: str, registry: Registry)
 
 def allowed_finding(condition: dict, needed: list[dict], label: str, registry: Registry) -> Finding:
     """Ask which version of a dependency Cargo would pick."""
-    # Looked up even when it is not needed, so that a mistyped name fails the run.
     available = registry.stable_releases(condition["dependency"], required=bool(needed))
     text = f"{label} does not use {condition['dependency']}"
     for item in needed:
@@ -332,6 +336,8 @@ def evaluate(condition: dict, crate: str, registry: Registry) -> Finding:
         return Finding(met, f"{label} {'is' if met else 'is not'} {condition['release']}")
     if "file" in condition:
         return source_finding(condition, entry, label, registry)
+    # Looked up even when it is not needed, so that a mistyped name fails the run.
+    registry.stable_releases(condition["dependency"], required=False)
     # A build can leave an optional dependency out, and never has a development one.
     needed = [item for item in entry["deps"]
               if (item.get("package") or item["name"]) == condition["dependency"] and item.get("kind") != "dev"]

@@ -32,7 +32,8 @@ Every condition in `drop-when` has to hold for the newest stable release of the 
 | `{ file = "src/router.rs", contains = "tools_paginated" }` | has this source file, and the regular expression matches in it. |
 | `{ release = ">=6" }` | has a matching version. Use it only when upstream has said which version has the fix. |
 
-Add `crate = "other"` to a condition to ask it of another crate, such as a companion that has to follow.
+Write each name as crates.io spells it. The run fails for a name that crates.io does not list. Add `crate = "other"` to a
+condition to ask it of another crate, such as a companion that has to follow.
 
 - `allows` looks at what the requirement admits, not at its lower bound. A patched release of the dependency can make the copy unnecessary
   without any new release of the crate itself. It takes the newest stable version that the requirement accepts. It doesn't read your

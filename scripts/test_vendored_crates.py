@@ -189,6 +189,16 @@ class CheckTests(unittest.TestCase):
         with self.assertRaisesRegex(vendored.ChainError, "no usable stable version of oauth2"):
             self.result(NO_CHRONO)
 
+    def test_a_mistyped_dependency_is_an_error(self):
+        self.index["oauth2"].append(release("oauth2", "6.0.0", need("time", "^0.4", package="chrono")))
+        for condition in ('absent = true', 'allows = [">=1"]'):
+            self.assertFalse(self.result(f'{{ dependency = "chrono", {condition} }}').ready)
+            with self.assertRaisesRegex(vendored.ChainError, "spells Chrono as chrono"):
+                self.result(f'{{ dependency = "Chrono", {condition} }}')
+            # The real index answers 404 here, which the client reports as an error.
+            with self.assertRaises(KeyError):
+                self.result(f'{{ dependency = "chorno", {condition} }}')
+
     def test_refuses_an_unclear_record(self):
         good = ENTRY.replace("{conditions}", NO_CHRONO)
         for text, message in (
@@ -196,7 +206,8 @@ class CheckTests(unittest.TestCase):
             (good.replace(f"[{NO_CHRONO}]", "[]"), "drop-when"),
             (good.replace("src/oauth", "src/gone"), "remove the entry"),
             (good.replace("src/oauth", "../elsewhere"), "remove the entry"),
-            (good.replace("5.0.0", "main"), "stable version"),
+            *((good.replace("5.0.0", wrong), "stable version")
+              for wrong in ("main", "5.0", "05.0.0", "5.0.0+build.", "5.0.0-rc.1", " 5.0.0")),
             (good.replace('reason = "5.x needs chrono"\n', ""), "needs exactly"),
             (good + good.partition("\n\n")[2], "twice"),
             (good.replace("absent = true", "absent = false"), "absent"),
@@ -210,6 +221,8 @@ class CheckTests(unittest.TestCase):
                 (self.root / vendored.RECORD).write_text(text)
                 with self.assertRaisesRegex(vendored.ChainError, message):
                     vendored.load_record(self.root)
+        (self.root / vendored.RECORD).write_text(good.replace("5.0.0", "5.0.0+build.01"))
+        self.assertEqual(vendored.load_record(self.root)[0]["version"], "5.0.0+build.01")
 
     def test_names_replaced_crates_that_are_not_recorded(self):
         self.record(NO_CHRONO)
