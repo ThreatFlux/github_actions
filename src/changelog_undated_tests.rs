@@ -246,3 +246,16 @@ fn a_partly_formatted_prerelease_is_not_the_release() {
         }
     }
 }
+
+/// Formatting can stand between two digits of a number.
+#[test]
+fn a_partly_formatted_number_is_read_whole() {
+    for version in ["1.1.1**0**", "**1.1.1**0", "1.**1**0.0", "**1**0.1.0", "1.1.0-rc.1**0**"] {
+        let name = version.replace('*', "");
+        for heading in [format!("[{version}](https://example.com/tag)"), version.to_owned()] {
+            let source =
+                format!("## [Unreleased]\n\n- Fix.\n\n## {heading} - 2026-12-31\n\n- Existing.\n");
+            assert_eq!(date_release(&source, &name, DATE, NOTES), source, "{heading}");
+        }
+    }
+}

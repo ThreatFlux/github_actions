@@ -216,7 +216,7 @@ impl Section {
         let is_marked = is_code || self.marks.iter().any(|mark| mark.label.contains(token));
         let is_plain = !is_marked && !self.text[..start].contains('[');
         let is_date = is_plain && !is_dated(&self.text[start + token.len()..]);
-        self.number(if is_date { without_date(token) } else { token })
+        self.number(if is_date { without_date(token) } else { without_status(token) })
     }
 
     /// Whether the heading names exactly this version, also one like `1.1.0-2026-12-31`.
@@ -270,9 +270,11 @@ impl Section {
         let after =
             label.map(|label| self.text.get(start + token.len()..label.end).unwrap_or_default());
         let rest = whole.get(part.len()..).unwrap_or_default();
-        // Formatting can also end inside a word, as in `**1.2.3-r**c.1`.
-        let is_cut = (number.contains('-') || number.ends_with('.'))
-            && rest.starts_with(|at: char| at.is_ascii_alphanumeric());
+        // Formatting can also end inside a number or word, as in `1.2.3**0**` or
+        // `**1.2.3-r**c.1`.
+        let is_whole = !number.contains('-') && !number.ends_with('.');
+        let is_cut = rest
+            .starts_with(|at: char| at.is_ascii_digit() || at.is_ascii_alphabetic() && !is_whole);
         number.starts_with(|at: char| at.is_ascii_digit())
             && number.contains('.')
             && !is_cut
