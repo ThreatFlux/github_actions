@@ -201,12 +201,31 @@ fn first_line_length(text: &str) -> usize {
     text.find('\n').unwrap_or(text.len())
 }
 
-/// The source without the first line like `Nothing yet.` around entries that move: it
-/// says nothing about them.
-fn without_nothing(source: &str, stale: &[&Section], receiver: Option<&Section>) -> Option<String> {
-    let receiver = receiver.filter(|_| !stale.is_empty());
-    let sections = stale.iter().copied().chain(receiver);
-    sections.map(|section| section.without_nothing(source)).find(|cleaned| cleaned != source)
+/// The sections of versions that were never tagged, and the one that gets their
+/// entries if there is one.
+fn parted<'a>(
+    sections: &'a [Section],
+    untagged: &Untagged,
+    next: &str,
+) -> (Vec<&'a Section>, Option<&'a Section>) {
+    let (stale, others): (Vec<_>, Vec<_>) =
+        sections.iter().partition(|section| untagged.holds_section(section));
+    let own = others.iter().find(|section| section.name() == next);
+    let receiver = own.or_else(|| others.iter().find(|section| section.is_unreleased()));
+    (stale, receiver.copied())
+}
+
+/// The source without lines like `Nothing yet.` around entries that move: they say
+/// nothing about them.
+fn without_nothing(source: &str, untagged: &Untagged, release: &Release) -> String {
+    let sections = sections(source, release.tag_prefix);
+    let (mut around, receiver) = parted(&sections, untagged, release.version);
+    if !around.is_empty() {
+        around.extend(receiver);
+    }
+    // The last one comes first, so that the others stay where they are.
+    around.sort_by_key(|section| std::cmp::Reverse(section.heading.start));
+    around.iter().fold(source.to_owned(), |text, section| section.without_nothing(&text))
 }
 
 /// Take back the sections of versions that were never tagged.
@@ -221,17 +240,9 @@ fn without_nothing(source: &str, stale: &[&Section], receiver: Option<&Section>)
 pub(super) fn reopen(source: &str, untagged: &Untagged, release: &Release) -> (String, bool) {
     let &Release { version: next, notes, tag_prefix, .. } = release;
     let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
+    let source = &without_nothing(source, untagged, release);
     let sections = sections(source, tag_prefix);
-    let (mut stale, others): (Vec<_>, Vec<_>) =
-        sections.iter().partition(|section| untagged.holds_section(section));
-    let receiver = others
-        .iter()
-        .find(|section| section.name() == next)
-        .or_else(|| others.iter().find(|section| section.is_unreleased()))
-        .copied();
-    if let Some(cleaned) = without_nothing(source, &stale, receiver) {
-        return reopen(&cleaned, untagged, release);
-    }
+    let (mut stale, receiver) = parted(&sections, untagged, next);
     let described = receiver.is_some_and(Section::has_entries);
     let listed = listed_lines(if described { "" } else { notes });
     let entries = stale.iter().map(|section| written(section.body(source), &listed));

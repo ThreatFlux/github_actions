@@ -160,7 +160,7 @@ impl Section {
         match event {
             Event::Text(text) => {
                 self.words.push_str(text);
-                self.places.push(range);
+                self.places.extend((!is_space).then_some(range));
             }
             Event::Start(Tag::Image { .. }) => self.words.push_str("[image] "),
             // `None` in code is an example.
@@ -306,10 +306,23 @@ impl Section {
         let within = |block: &Range<usize>, part: &Range<usize>| {
             block.start <= part.start && part.end <= block.end
         };
-        let mut kept: Vec<_> = self.hidden.iter().cloned().chain(definitions(source)).collect();
-        kept.sort_by_key(|part| part.start);
-        let says_nothing = |block: &&Range<usize>| self.places.iter().any(|at| within(block, at));
-        self.blocks.iter().filter(says_nothing).rev().fold(source.to_owned(), |text, block| {
+        let mut parts: Vec<_> = self.hidden.iter().cloned().chain(definitions(source)).collect();
+        parts.sort_by_key(|part| (part.start, std::cmp::Reverse(part.end)));
+        let mut kept: Vec<Range<usize>> = Vec::new();
+        for part in parts {
+            // A comment within an anchor stays with that.
+            if !kept.last().is_some_and(|last| within(last, &part)) {
+                kept.push(part);
+            }
+        }
+        // A list can go on with definitions, which are kept, and with the anchor of the
+        // next heading, which is not in this section.
+        let has_definition = source[self.end..].trim_start().starts_with('[');
+        let limit = if has_definition { source.len() } else { self.end };
+        let blocks = self.blocks.iter().map(|block| block.start..block.end.min(limit));
+        let blocks: Vec<_> =
+            blocks.filter(|block| self.places.iter().any(|place| within(block, place))).collect();
+        blocks.iter().rev().fold(source.to_owned(), |text, block| {
             let before = source[..block.start].trim_end_matches([' ', '\t']);
             let parts: String = kept
                 .iter()

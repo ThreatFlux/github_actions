@@ -253,7 +253,12 @@ fn a_partial_date_makes_way() {
 
 #[test]
 fn an_anchor_beside_a_placeholder_stays() {
-    for anchor in ["<a name=\"draft\"></a>", "<a name=\"draft\"> </a>", "<A\tid=\"draft\"></A>"] {
+    for anchor in [
+        "<a name=\"draft\"></a>",
+        "<a name=\"draft\"> </a>",
+        "<A\tid=\"draft\"></A>",
+        "<a name=\"draft\"> <!-- reserved --> </a>",
+    ] {
         let dated = date_release(
             &format!("## [1.1.0]\n\n- None {anchor}\n\n## [1.0.0]\n"),
             "1.1.0",

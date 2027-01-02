@@ -515,3 +515,22 @@ fn a_correction_of_a_dated_section_keeps_the_older_headings() {
     let source = corrected(&source, CORRECTED);
     assert!(source.ends_with(&format!("\n\n{example}\n\n## [0.2.2]\n\n- First.\n")), "{source}");
 }
+
+/// What is left of a placeholder is none, and the anchor of 0.2.2 is not in 0.2.3.
+#[test]
+fn a_correction_removes_a_placeholder_beside_an_anchor_once() {
+    for (placeholder, kept) in [
+        ("- None <a id=\"draft\"> <!-- reserved --> </a>\n\n", ""),
+        ("", "<a name=\"v0.2.2\"> </a>\n"),
+        ("- None\n", "<a name=\"v0.2.2\"></a>\n"),
+        ("None\n", "<a name=\"v0.2.2\"></a>\n"),
+    ] {
+        let old = format!("{kept}## [0.2.2]\n");
+        let source = format!("## [Unreleased]\n\n## [0.2.3]\n\n{placeholder}{old}");
+        assert_eq!(
+            corrected(&source, CORRECTED),
+            format!("## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n{CORRECTED}\n\n{old}"),
+            "{placeholder}"
+        );
+    }
+}
