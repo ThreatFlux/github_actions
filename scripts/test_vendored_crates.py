@@ -139,6 +139,14 @@ class CheckTests(unittest.TestCase):
         self.index["wasmtime"].append(release("wasmtime", "48.0.12"))
         self.assertTrue(self.result(condition).ready)
 
+    def test_a_dependency_that_is_gone_needs_no_stable_release(self):
+        condition = '{ dependency = "wasmtime", allows = [">=48.0.12"] }'
+        self.index["wasmtime"] = [release("wasmtime", "49.0.0-rc.1")]
+        self.assertTrue(self.result(condition).ready)
+        self.index["oauth2"].append(release("oauth2", "6.0.0", need("wasmtime", "^48")))
+        with self.assertRaisesRegex(vendored.ChainError, "no usable stable version of wasmtime"):
+            self.result(condition)
+
     def test_a_companion_crate_has_to_follow(self):
         self.index["oauth2"].append(release("oauth2", "6.0.0"))
         self.index["oauth2-reqwest"] = [release("oauth2-reqwest", "0.1.0", need("oauth2", "^5"))]
@@ -207,15 +215,18 @@ class CheckTests(unittest.TestCase):
             '[target."cfg(unix)".dependencies]\nshort = { package = "long-name", git = "https://example.com/long" }\n'
             '[target."cfg(unix)".build_dependencies]\nunix-builder = { git = "https://example.com/unix-builder" }\n'
             '[target."cfg(unix)".dev_dependencies]\nunix-tester = { git = "https://example.com/unix-tester" }\n'
-            '[patch.crates-io]\noauth2 = { path = "src/oauth" }\nrmcp = { path = "vendor/rmcp" }\nserde = "1"\n')
+            '[patch.crates-io]\noauth2 = { path = "src/oauth" }\nrmcp = { path = "vendor/rmcp" }\nserde = "1"\n'
+            'mirrored = { version = "1", registry = "other" }\n')
         # The copy's own manifest and build output are not this repository's choice.
         (self.root / "src/oauth/Cargo.toml").write_text('[patch.crates-io]\ninner = { path = "." }\n')
+        (self.root / "src/oauth/tests").mkdir()
+        (self.root / "src/oauth/tests/Cargo.toml").write_text("[package")
         (self.root / "target").mkdir()
         (self.root / "target/Cargo.toml").write_text('[patch.crates-io]\nbuilt = { path = "." }\n')
         (self.root / ".cargo").mkdir()
         (self.root / ".cargo/config.toml").write_text('[patch.crates-io]\nconfigured = { path = "vendor/configured" }\n')
         self.assertEqual(self.unrecorded(), [
-            "builder", "configured", "forked", "long-name", "rmcp", "tester", "unix-builder", "unix-tester"])
+            "builder", "configured", "forked", "long-name", "mirrored", "rmcp", "tester", "unix-builder", "unix-tester"])
 
     def unrecorded(self):
         found = vendored.unrecorded(self.root, vendored.load_record(self.root))

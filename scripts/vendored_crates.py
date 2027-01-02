@@ -55,6 +55,9 @@ SKIPPED = {".git", "target", "node_modules"}
 DEPENDENCY_TABLES = (
     ("dependencies", "dependencies"), ("dev-dependencies", "dev_dependencies"), ("build-dependencies", "build_dependencies"))
 
+# Where a patch can take a crate from in place of crates.io.
+SOURCES = {"path", "git", "registry", "registry-index"}
+
 
 @dataclass(frozen=True)
 class Finding:
@@ -223,12 +226,12 @@ def replaced_name(package: str) -> str:
 
 
 def replaced_crates(data: dict) -> Iterator[str]:
-    """Yield each crate that a file takes from a path or from Git in place of crates.io."""
+    """Yield each crate that a file replaces, or takes from Git."""
     for package, spec in data.get("replace", {}).items():
-        if {"path", "git"} & set(spec):
+        if SOURCES & set(spec):
             yield replaced_name(package)
     scopes = [data, data.get("workspace", {}), *data.get("target", {}).values()]
-    tables = [(table, {"path", "git"}) for table in data.get("patch", {}).values()] + [
+    tables = [(table, SOURCES) for table in data.get("patch", {}).values()] + [
         (scope.get(name, scope.get(older, {})), {"git"}) for scope in scopes for name, older in DEPENDENCY_TABLES]
     for table, sources in tables:
         for key, spec in table.items():
@@ -254,12 +257,12 @@ class Registry:
         self.releases: dict[str, dict[Version, dict]] = {}
         self.archives: dict[str, bytes] = {}
 
-    def stable_releases(self, crate: str) -> dict[Version, dict]:
+    def stable_releases(self, crate: str, *, required: bool = True) -> dict[Version, dict]:
         """Return the index entry of every stable version that is not yanked."""
         if crate not in self.releases:
             self.releases[crate] = {version: entry for entry in self.index(index_path(crate))
                                     if not entry.get("yanked") and (version := stable(entry["vers"]))}
-        if not self.releases[crate]:
+        if required and not self.releases[crate]:
             raise ChainError(f"crates.io lists no usable stable version of {crate}")
         return self.releases[crate]
 
@@ -298,7 +301,8 @@ def source_finding(condition: dict, entry: dict, label: str, registry: Registry)
 
 def allowed_finding(condition: dict, needed: list[dict], label: str, registry: Registry) -> Finding:
     """Ask which version of a dependency Cargo would pick."""
-    available = registry.stable_releases(condition["dependency"])
+    # Looked up even when it is not needed, so that a mistyped name fails the run.
+    available = registry.stable_releases(condition["dependency"], required=bool(needed))
     text = f"{label} does not use {condition['dependency']}"
     for item in needed:
         # Cargo picks the newest version that the requirement admits, so a patch

@@ -72,8 +72,8 @@ Each run lists every copy, and what upstream still lacks, in its job summary. An
 The run fails when a lookup fails, when the record is unclear or names a path that is gone, and when a crate without an entry is:
 
 - taken from Git by a manifest, or
-- replaced through `[patch]` or `[replace]`, in a manifest or in the `.cargo/config.toml` or `.cargo/config` that Cargo uses, with the files
-  that it includes.
+- replaced by a path, Git or another registry through `[patch]` or `[replace]`, in a manifest or in
+  the `.cargo/config.toml` or `.cargo/config` that Cargo uses, with the files that it includes.
 
 It reads every manifest in the repository. A `[patch]` or `[replace]` that Cargo ignores, because its manifest is not the workspace root,
 also needs an entry, or can be removed. The `paths` setting of Cargo's configuration is refused, because it does not name the crate.
