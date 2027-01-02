@@ -315,9 +315,10 @@ class CheckTests(unittest.TestCase):
         arguments = ["vendored_crates.py", "check", "--root", str(self.root), "--results", str(results)]
         with (mock.patch("sys.argv", arguments), mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}),
               contextlib.redirect_stdout(io.StringIO())):
-            for slip in ("[crate]", 'crate = ""', "crate = 0", 'crate = ["oauth2"]'):
-                (self.root / ".github/vendored-crates.toml").write_text(f"schema = 1\n{slip}\n")
-                with self.assertRaisesRegex(vendored.ChainError, "own .* table"):
+            for slip in ("schema = 1\n[crate]", 'schema = 1\ncrate = ""', "schema = 1\ncrate = 0", 'schema = 1\ncrate = ["oauth2"]',
+                         "schema = true", "schema = 1.0", 'schema = "1"', ""):
+                (self.root / ".github/vendored-crates.toml").write_text(slip)
+                with self.assertRaisesRegex(vendored.ChainError, "needs"):
                     vendored.main()
             self.assertFalse(output.exists() or results.exists())
             (self.root / ".github/vendored-crates.toml").write_text("schema = 1\n")

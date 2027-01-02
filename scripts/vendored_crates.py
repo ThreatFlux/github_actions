@@ -170,7 +170,8 @@ def checked_entry(root: Path, entry: dict) -> None:
 def load_record(root: Path) -> list[dict]:
     """Read and validate the record of vendored crates."""
     data = read_toml(root / RECORD)
-    if data.get("schema") != 1 or set(data) - {"schema", "crate"}:
+    # True and 1.0 equal 1 in Python, so the text is compared.
+    if repr(data.get("schema")) != "1" or set(data) - {"schema", "crate"}:
         raise ChainError(f"{RECORD} needs schema = 1 and [[crate]] entries only")
     entries = data.get("crate", [])
     # An empty record closes every issue, so a slip must not read as one.
