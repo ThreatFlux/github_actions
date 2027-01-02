@@ -131,30 +131,34 @@ def checked_condition(crate: str, condition: object) -> dict:
     return condition
 
 
+def checked_entry(root: Path, entry: dict) -> None:
+    """Refuse an entry that is unclear or names a copy that is gone."""
+    name = entry.get("name")
+    if set(entry) != {"name", "version", "path", "reason", "drop-when"}:
+        raise ChainError(f"{name}: needs exactly name, version, path, reason and drop-when")
+    if not all(isinstance(entry[key], str) and entry[key].strip() for key in ("name", "version", "path", "reason")):
+        raise ChainError(f"{name}: name, version, path and reason must be text")
+    if not NAME.fullmatch(name) or stable(entry["version"]) is None:
+        raise ChainError(f"{name} {entry['version']} is not a crate name and a stable version")
+    if not isinstance(entry["drop-when"], list) or not entry["drop-when"]:
+        raise ChainError(f"{name}: say in drop-when what an upstream release must have")
+    for condition in entry["drop-when"]:
+        checked_condition(name, condition)
+    path = PurePosixPath(entry["path"])
+    if path.is_absolute() or ".." in path.parts or not (root / path).exists():
+        raise ChainError(f"{name}: {path} is not in the repository; remove the entry if the copy is gone")
+
+
 def load_record(root: Path) -> list[dict]:
     """Read and validate the record of vendored crates."""
     data = tomllib.loads((root / RECORD).read_text(encoding="utf-8"))
     if data.get("schema") != 1 or set(data) - {"schema", "crate"}:
         raise ChainError(f"{RECORD} needs schema = 1 and [[crate]] entries only")
     entries = data.get("crate", [])
-    names = [entry.get("name") for entry in entries]
-    if len(set(names)) != len(names):
-        raise ChainError(f"{RECORD} records a crate twice")
     for entry in entries:
-        name = entry.get("name")
-        if set(entry) != {"name", "version", "path", "reason", "drop-when"}:
-            raise ChainError(f"{name}: needs exactly name, version, path, reason and drop-when")
-        if not all(isinstance(entry[key], str) and entry[key].strip() for key in ("name", "version", "path", "reason")):
-            raise ChainError(f"{name}: name, version, path and reason must be text")
-        if not NAME.fullmatch(name) or stable(entry["version"]) is None:
-            raise ChainError(f"{name} {entry['version']} is not a crate name and a stable version")
-        if not isinstance(entry["drop-when"], list) or not entry["drop-when"]:
-            raise ChainError(f"{name}: say in drop-when what an upstream release must have")
-        for condition in entry["drop-when"]:
-            checked_condition(name, condition)
-        path = PurePosixPath(entry["path"])
-        if path.is_absolute() or ".." in path.parts or not (root / path).exists():
-            raise ChainError(f"{name}: {path} is not in the repository; remove the entry if the copy is gone")
+        checked_entry(root, entry)
+    if len({entry["name"] for entry in entries}) != len(entries):
+        raise ChainError(f"{RECORD} records a crate twice")
     return entries
 
 
@@ -224,6 +228,33 @@ class Registry:
             return member.read().decode("utf-8", "replace") if member else None
 
 
+def source_finding(condition: dict, entry: dict, label: str, registry: Registry) -> Finding:
+    """Look for a pattern in one source file of the release."""
+    text = registry.text(entry, condition["file"])
+    if text is None:
+        # A moved file says nothing about the fix, so a person has to look.
+        return Finding(False, f"{label} has no {condition['file']}; update the record")
+    wanted = "contains" in condition
+    pattern = condition["contains" if wanted else "lacks"]
+    found = re.search(pattern, text, re.MULTILINE) is not None
+    return Finding(found is wanted, f"{condition['file']} in {label} {'has' if found else 'does not have'} `{pattern}`")
+
+
+def allowed_finding(condition: dict, needed: list[dict], label: str, registry: Registry) -> Finding:
+    """Ask which version of a dependency Cargo would pick."""
+    available = registry.stable_releases(condition["dependency"])
+    text = f"{label} does not use {condition['dependency']}"
+    for item in needed:
+        # Cargo picks the newest version that the requirement admits, so a patch
+        # release of the dependency can be enough without a new upstream release.
+        newest = max((version for version in available if satisfies(item["req"], version)), default=None)
+        chosen = available[newest]["vers"] if newest else "no stable version"
+        text = f"{label} needs {condition['dependency']} {item['req']}, which allows {chosen}"
+        if newest is None or not any(satisfies(wanted, newest) for wanted in condition["allows"]):
+            return Finding(False, f"{text}, not {' or '.join(condition['allows'])}")
+    return Finding(True, text)
+
+
 def evaluate(condition: dict, crate: str, registry: Registry) -> Finding:
     """Compare one condition with the newest stable release of its crate."""
     entry = registry.newest(condition.get("crate", crate))
@@ -232,32 +263,14 @@ def evaluate(condition: dict, crate: str, registry: Registry) -> Finding:
         met = satisfies(condition["release"], stable(entry["vers"]))
         return Finding(met, f"{label} {'is' if met else 'is not'} {condition['release']}")
     if "file" in condition:
-        text = registry.text(entry, condition["file"])
-        if text is None:
-            # A moved file says nothing about the fix, so a person has to look.
-            return Finding(False, f"{label} has no {condition['file']}; update the record")
-        wanted = "contains" in condition
-        found = re.search(condition["contains" if wanted else "lacks"], text, re.MULTILINE) is not None
-        pattern = condition["contains" if wanted else "lacks"]
-        return Finding(found is wanted, f"{condition['file']} in {label} {'has' if found else 'does not have'} `{pattern}`")
+        return source_finding(condition, entry, label, registry)
     # A build can leave an optional dependency out, and never has a development one.
     needed = [item for item in entry["deps"]
               if (item.get("package") or item["name"]) == condition["dependency"] and item.get("kind") != "dev"]
-    if "absent" in condition:
-        present = [item for item in needed if not item["optional"]]
-        return Finding(not present, f"{label} {'still needs' if present else 'does not need'} {condition['dependency']}")
-    if not needed:
-        return Finding(True, f"{label} does not use {condition['dependency']}")
-    available = registry.stable_releases(condition["dependency"])
-    for item in needed:
-        # Cargo picks the newest version that the requirement admits, so a patch
-        # release of the dependency can be enough without a new upstream release.
-        admitted = [version for version in available if satisfies(item["req"], version)]
-        chosen = available[max(admitted)]["vers"] if admitted else "no stable version"
-        text = f"{label} needs {condition['dependency']} {item['req']}, which allows {chosen}"
-        if not admitted or not any(satisfies(wanted, max(admitted)) for wanted in condition["allows"]):
-            return Finding(False, f"{text}, not {' or '.join(condition['allows'])}")
-    return Finding(True, text)
+    if "allows" in condition:
+        return allowed_finding(condition, needed, label, registry)
+    present = any(not item["optional"] for item in needed)
+    return Finding(not present, f"{label} {'still needs' if present else 'does not need'} {condition['dependency']}")
 
 
 def compare(entry: dict, registry: Registry) -> Result:
@@ -317,43 +330,49 @@ def own_issues(repository: str, api: Client) -> dict[str, list[dict]]:
         number += 1
 
 
+def announce(result: Result, issue: dict | None, where: str, api: Client) -> str:
+    """Open, edit or reopen the issue of a crate that can go, unless a person closed it for this release."""
+    about = f"for {result.crate} {result.release}"
+    wanted = {"title": title_for(result), "body": body_for(result)}
+    if issue is None:
+        number = json.loads(api.send("POST", where, wanted)[1])["number"]
+        return f"opened #{number} {about}"
+    number, is_open = issue["number"], issue["state"] == "open"
+    told = stable(MARKER.search(issue["body"])[2])
+    if not is_open and WITHDRAWN not in issue["body"] and told and stable(result.release) <= told:
+        return f"#{number} {about} was closed; leaving it"
+    if is_open and all(issue[key].strip() == value.strip() for key, value in wanted.items()):
+        return f"#{number} already says so {about}"
+    api.send("PATCH", f"{where}/{number}", wanted if is_open else {**wanted, "state": "open"})
+    return f"{'updated' if is_open else 'reopened'} #{number} {about}"
+
+
+def close(issue: dict, where: str, api: Client, **changes: str) -> None:
+    """Close one issue of this check."""
+    api.send("PATCH", f"{where}/{issue['number']}", {"state": "closed", **changes})
+
+
 def notify(repository: str, results: list[Result], api: Client) -> list[str]:
-    """Open, edit, reopen or close the issue of each crate, and say what was done."""
-    where, existing, done = f"/repos/{repository}/issues", {}, []
+    """Keep one issue for each crate that can go, and say what was done."""
+    where, done = f"/repos/{repository}/issues", []
+    existing = {}
     for crate, (newest, *older) in own_issues(repository, api).items():
         existing[crate] = newest
         # GitHub lists a new issue with a delay, so a run right after another one can open a second.
-        for issue in older:
-            if issue["state"] == "open":
-                api.send("PATCH", f"{where}/{issue['number']}", {"state": "closed", "state_reason": "not_planned"})
-                done.append(f"closed #{issue['number']}: #{newest['number']} is newer")
+        for issue in (issue for issue in older if issue["state"] == "open"):
+            close(issue, where, api, state_reason="not_planned")
+            done.append(f"closed #{issue['number']}: #{newest['number']} is newer")
     for result in results:
         issue = existing.pop(result.crate, None)
-        wanted = {"title": title_for(result), "body": body_for(result)}
-        if not result.ready:
-            if issue and issue["state"] == "open":
-                body = f"{issue['body'].rstrip()}\n\nClosed: {result.release} does not meet every condition.\n\n{WITHDRAWN}\n"
-                api.send("PATCH", f"{where}/{issue['number']}", {"state": "closed", "state_reason": "not_planned", "body": body})
-                done.append(f"closed #{issue['number']}: {result.crate} {result.release} does not qualify")
-            continue
-        if issue is None:
-            number = json.loads(api.send("POST", where, wanted)[1])["number"]
-            done.append(f"opened #{number} for {result.crate} {result.release}")
-            continue
-        told = stable(MARKER.search(issue["body"])[2])
-        if issue["state"] == "closed" and WITHDRAWN not in issue["body"] and told and stable(result.release) <= told:
-            done.append(f"#{issue['number']} for {result.crate} {result.release} was closed; leaving it")
-        elif issue["state"] == "closed":
-            api.send("PATCH", f"{where}/{issue['number']}", {**wanted, "state": "open"})
-            done.append(f"reopened #{issue['number']} for {result.crate} {result.release}")
-        elif {key: issue[key].strip() for key in wanted} != {key: value.strip() for key, value in wanted.items()}:
-            api.send("PATCH", f"{where}/{issue['number']}", wanted)
-            done.append(f"updated #{issue['number']} for {result.crate} {result.release}")
-        else:
-            done.append(f"#{issue['number']} already says so for {result.crate} {result.release}")
+        if result.ready:
+            done.append(announce(result, issue, where, api))
+        elif issue and issue["state"] == "open":
+            body = f"{issue['body'].rstrip()}\n\nClosed: {result.release} does not meet every condition.\n\n{WITHDRAWN}\n"
+            close(issue, where, api, state_reason="not_planned", body=body)
+            done.append(f"closed #{issue['number']}: {result.crate} {result.release} does not qualify")
     for crate, issue in existing.items():
         if issue["state"] == "open":
-            api.send("PATCH", f"{where}/{issue['number']}", {"state": "closed", "state_reason": "completed"})
+            close(issue, where, api, state_reason="completed")
             done.append(f"closed #{issue['number']}: {crate} is no longer vendored")
     return done
 
