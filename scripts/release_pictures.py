@@ -202,7 +202,7 @@ def picture(side: str, target: Target, runs: list[dict[str, str]]) -> bytes:
     return draw(side, f"{side.upper()}  {target.repository} #{target.pull}  {commit}", lines)
 
 
-def store(target: Target, pictures: dict[str, bytes], run_id: str, api: Api) -> str:
+def store(target: Target, pictures: dict[str, bytes], api: Api) -> str:
     """Store the pictures as one commit without a parent and return that commit."""
     entries = []
     for side, png in pictures.items():
@@ -211,8 +211,9 @@ def store(target: Target, pictures: dict[str, bytes], run_id: str, api: Api) -> 
     tree = api("POST", f"{target.where}/git/trees", {"tree": entries})
     message = f"docs(release): pictures for #{target.pull} at {target.head}"
     commit = api("POST", f"{target.where}/git/commits", {"message": message, "tree": tree["sha"], "parents": []})
-    # A commit that no ref holds can disappear. Each run has its own ref, so none is ever moved.
-    ref = f"refs/release-pictures/{target.pull}/{target.head}/{run_id}"
+    # A commit that no ref holds can disappear. Each one has its own ref, so none is ever
+    # moved, also when several jobs of a run ask for different pictures.
+    ref = f"refs/release-pictures/{target.pull}/{target.head}/{target.run}-{commit['sha']}"
     api("POST", f"{target.where}/git/refs", {"ref": ref, "sha": commit["sha"]})
     return commit["sha"]
 
@@ -353,7 +354,7 @@ def publish(args: argparse.Namespace, api: Api = github) -> int:
             raise PicturesError("installing the packages, or building or running the programs, failed")
         runs = read_capture(args.capture, [shlex.join(command) for command in parse_commands(args.commands)])
         pictures = {side: picture(side, target, runs[side]) for side in SIDES}
-        commit = store(target, pictures, args.run_id, api)
+        commit = store(target, pictures, api)
         body, failed = pictures_comment(target, commit, runs, args.build, args.run_url), ""
         # A later run with a longer number can take its place in the comment.
         if len(body) > MAX_COMMENT - RUN_ROOM:

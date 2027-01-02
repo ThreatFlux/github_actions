@@ -175,6 +175,16 @@ class PicturesTests(unittest.TestCase):
             self.publish(api, captured=captured, run_id="99-2", **usage)
             self.assertEqual(api.writes, [])
 
+    def test_two_jobs_of_a_run_store_their_pictures_apart(self):
+        refs, shown = [], []
+        for number, build in enumerate(("-v", "-q", "-v")):
+            api = FakeGitHub(shown)
+            api.writes = [None] * 10 * number  # So that the commits differ, as on GitHub.
+            self.publish(api, build=build)
+            refs += [payload["ref"] for write in api.writes if write for _, route, payload in [write] if route == "/git/refs"]
+            shown = [comment(42, api.writes[-1][2]["body"])]
+        self.assertEqual(len(set(refs)), 3)
+
     def test_plan_skips_a_commit_that_is_no_longer_proposed(self):
         self.assertIn("needed=false\n", self.plan(FakeGitHub(heads=(OLDER,))))
         self.assertIn("needed=false\n", self.plan(FakeGitHub(state="closed")))
@@ -212,7 +222,7 @@ class PicturesTests(unittest.TestCase):
         # A commit of its own: neither on the release branch nor based on it.
         self.assertEqual(api.writes[3][2]["parents"], [])
         commit = f"{4:040x}"
-        self.assertEqual(api.writes[4][2], {"ref": f"refs/release-pictures/7/{HEAD}/12-1", "sha": commit})
+        self.assertEqual(api.writes[4][2], {"ref": f"refs/release-pictures/7/{HEAD}/12-1-{commit}", "sha": commit})
         body = api.writes[5][2]["body"]
         self.assertTrue(body.startswith(f"<!-- release-pictures {HEAD} {TARGET.request} -->\n"))
         address = f"https://github.com/ThreatFlux/example/raw/{commit}"

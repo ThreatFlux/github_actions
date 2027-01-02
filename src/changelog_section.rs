@@ -150,11 +150,13 @@ impl Section {
 
     fn read_entry(&mut self, event: &Event, range: Range<usize>) {
         match event {
-            Event::Text(text) | Event::Code(text) => {
+            Event::Text(text) => {
                 self.words.push_str(text);
                 self.places.push(range);
             }
             Event::Start(Tag::Image { .. }) => self.words.push_str("[image] "),
+            // `None` in code is an example.
+            Event::Code(_) | Event::Start(Tag::CodeBlock(_)) => self.words.push_str("[code] "),
             Event::End(TagEnd::Item | TagEnd::Paragraph) => self.words.push('\n'),
             Event::Start(Tag::HtmlBlock) => self.hidden.push(range),
             Event::Html(part) => self.html.push_str(part),
