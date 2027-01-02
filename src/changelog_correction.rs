@@ -199,6 +199,14 @@ fn first_line_length(text: &str) -> usize {
     text.find('\n').unwrap_or(text.len())
 }
 
+/// The source without the first line like `Nothing yet.` around entries that move: it
+/// says nothing about them.
+fn without_nothing(source: &str, stale: &[&Section], receiver: Option<&Section>) -> Option<String> {
+    let receiver = receiver.filter(|_| !stale.is_empty());
+    let sections = stale.iter().copied().chain(receiver);
+    sections.map(|section| section.without_nothing(source)).find(|cleaned| cleaned != source)
+}
+
 /// Take back the sections of versions that were never tagged.
 ///
 /// A merged proposal can turn out to have too low a version. Nobody can get that
@@ -219,6 +227,9 @@ pub(super) fn reopen(source: &str, untagged: &Untagged, release: &Release) -> (S
         .find(|section| section.name() == next)
         .or_else(|| others.iter().find(|section| section.is_unreleased()))
         .copied();
+    if let Some(cleaned) = without_nothing(source, &stale, receiver) {
+        return reopen(&cleaned, untagged, release);
+    }
     let described = receiver.is_some_and(Section::has_entries);
     let listed = listed_lines(if described { "" } else { notes });
     let entries = stale.iter().map(|section| written(section.body(source), &listed));

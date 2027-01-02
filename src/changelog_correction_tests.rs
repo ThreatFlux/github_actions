@@ -431,3 +431,22 @@ fn a_correction_moves_versions_that_mention_the_released_one() {
         );
     }
 }
+
+/// `No changes` is no longer true once the entries are there.
+#[test]
+fn a_correction_replaces_a_line_that_says_there_is_nothing() {
+    let untagged = "## [0.2.3] - 2026-12-30\n\n- A fix.\n";
+    let filled = format!("## [1.0.0] - 2027-01-02\n\n{CORRECTED}\n\n### Changed\n\n- A fix.\n");
+    for (start, kept) in [
+        ("## [1.0.0] - TBD\n\n- No changes.\n\n", ""),
+        ("## [1.0.0] - TBD\n\n> Nothing yet.\n\n", ""),
+        ("## [Unreleased]\n\n- None\n\n", "## [Unreleased]\n\n"),
+    ] {
+        let source = corrected(&format!("{start}{untagged}"), CORRECTED);
+        assert_eq!(source.trim_end(), format!("{kept}{filled}").trim_end());
+    }
+    assert_eq!(
+        corrected("## [1.0.0]\n\n- A fix.\n\n## [0.2.3]\n\n- No changes.\n", CORRECTED).trim_end(),
+        "## [1.0.0] - 2027-01-02\n\n- A fix."
+    );
+}

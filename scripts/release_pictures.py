@@ -47,6 +47,7 @@ PAGE_SIZE = 100
 MAX_PAGES = 20
 # GitHub takes 65,536 characters in a comment.
 MAX_COMMENT = 65_536
+RUN_ROOM = 32
 MAX_TRANSCRIPT = 24_000
 LEFT_OUT = "[the rest is left out]"
 MAX_COMMAND_LINES = 8
@@ -354,7 +355,8 @@ def publish(args: argparse.Namespace, api: Api = github) -> int:
         pictures = {side: picture(side, target, runs[side]) for side in SIDES}
         commit = store(target, pictures, args.run_id, api)
         body, failed = pictures_comment(target, commit, runs, args.build, args.run_url), ""
-        if len(body) > MAX_COMMENT:
+        # A later run with a longer number can take its place in the comment.
+        if len(body) > MAX_COMMENT - RUN_ROOM:
             raise PicturesError("the comment with the commands is longer than GitHub allows")
     except (PicturesError, CaptureError, OSError, RecursionError, ValueError) as error:
         failed = str(error)

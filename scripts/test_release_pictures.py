@@ -190,7 +190,14 @@ class PicturesTests(unittest.TestCase):
             body = api.writes[-1][2]["body"]
             self.assertLessEqual(len(body), pictures.MAX_COMMENT)
             sizes.add(body.startswith(f"{pictures.MARKER} missing"))
+            if not body.startswith(f"{pictures.MARKER} missing"):
+                largest = commands, body
         self.assertEqual(sizes, {True, False})
+        commands, body = largest
+        api = FakeGitHub([comment(42, body)])
+        self.publish(api, captured=False, commands="\n".join(commands), build="", run_id="98765432109876-123")
+        self.assertIn("98765432109876-123", api.writes[-1][2]["body"])
+        self.assertLessEqual(len(api.writes[-1][2]["body"]), pictures.MAX_COMMENT)
 
     def test_both_pictures_are_stored_on_their_own_ref_and_shown(self):
         api = FakeGitHub()

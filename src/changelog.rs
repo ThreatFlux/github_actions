@@ -88,8 +88,7 @@ fn date_section(source: &str, release: &Release, correction: Option<bool>) -> St
             (false, _) => section.date_edit(source, date, newline),
         };
         let own = label(&text).or(own);
-        let source =
-            if section.has_entries() { source.to_owned() } else { section.without_nothing(source) };
+        let source = section.without_nothing(source);
         let dated = insert(&source, section.heading.end, &commits(&source, section));
         let dated = replace(&dated, &range, &text);
         return update_compare_links(&dated, release, own.as_deref(), newline);

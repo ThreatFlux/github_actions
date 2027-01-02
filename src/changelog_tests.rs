@@ -191,12 +191,22 @@ fn a_filled_section_no_longer_says_there_is_nothing() {
         ("_TBD_\n\n", comment),
         ("- None\n\n", "[#7]: https://example.com/7\n"),
         ("- None\n\n", "## 1.0.0\n\n- None\n"),
+        ("> No changes.\n>\n> None\n\n", "## 1.0.0\n\n> None\n"),
+        ("", "<a name=\"v1.0.0\"></a>\n## 1.0.0\n\n- First.\n"),
     ] {
         let source = format!("## [1.1.0] - TBD\n\n{nothing}{rest}");
         let dated = date_release(&source, "1.1.0", DATE, NOTES);
         let expected = format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n{rest}");
         assert_eq!(dated.trim_end(), expected.trim_end());
     }
+    let between = "- None\n\n  [#7]: https://example.com/7\n\n- Nothing yet. <!-- here -->\n\n";
+    let old = "## [1.0.0]\n\n- See [#7].\n";
+    assert_eq!(
+        date_release(&format!("## [1.1.0] - TBD\n\n{between}{old}"), "1.1.0", DATE, NOTES),
+        format!(
+            "## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n  [#7]: https://example.com/7\n\n<!-- here -->\n\n{old}"
+        )
+    );
     for kept in ["- No changes.\n- A fix.\n", "- No changes.\n\nSee the guide.\n"] {
         let source = format!("## [1.1.0] - TBD\n\n{kept}");
         assert_eq!(
