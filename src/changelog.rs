@@ -12,21 +12,21 @@ use std::{
 
 use semver::Version;
 
-#[path = "changelog_anchors.rs"]
-mod anchors;
 #[path = "changelog_blocks.rs"]
 mod blocks;
 #[path = "changelog_correction.rs"]
 mod correction;
+#[path = "changelog_html.rs"]
+mod html;
 #[path = "changelog_links.rs"]
 mod links;
 #[path = "changelog_section.rs"]
 mod section;
 
-use anchors::above_anchor;
 use blocks::{definitions, end_of_text, outer_blocks};
 pub use correction::Untagged;
 use correction::reopen;
+use html::{above_anchor, needs_blank_line};
 use links::{labels, update_compare_links};
 use section::{Section, date_in, headings, is_dated, sections, versions};
 
@@ -88,10 +88,12 @@ fn unindented(source: &str, tag_prefix: &str) -> String {
     let mut starts: Vec<usize> = headings.chain(definitions).collect();
     starts.sort_unstable();
     starts.dedup();
+    let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
     starts.iter().rev().fold(source.to_owned(), |text, start| {
         let line = line_start(source, *start);
         let indent = source[line..].len() - source[line..].trim_start_matches([' ', '\t']).len();
-        replace(&text, &(line..line + indent), "")
+        let is_hidden = source[line + indent..].starts_with('#') && needs_blank_line(source, line);
+        replace(&text, &(line..line + indent), if is_hidden { newline } else { "" })
     })
 }
 

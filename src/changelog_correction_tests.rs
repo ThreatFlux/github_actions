@@ -529,6 +529,9 @@ fn a_correction_removes_a_placeholder_beside_an_anchor_once() {
         ("", "<a name=\"v0.2.2\"></a>\n\n"),
         // It names no version, so it belongs to the section it is in.
         ("<a name=\"draft\"></a>\n\n", ""),
+        ("", "<a name=\"v0.2.2\">\n</a>\n\n"),
+        ("<a name=\"draft\" title=\"since 0.2.2\"></a>\n\n", ""),
+        ("<a name=\"draft\"><!-- since 0.2.2 --></a>\n\n", ""),
         // On a line of its own, the first one would hide the heading.
         ("None <a name=\"x\"/>\n<a name=\"y\"/>\n", "<a name=\"v0.2.2\"></a>\n"),
         ("- None\n", "<a name=\"v0.2.2\"></a>\n"),
@@ -540,6 +543,16 @@ fn a_correction_removes_a_placeholder_beside_an_anchor_once() {
             corrected(&source, CORRECTED),
             format!("## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n{CORRECTED}\n\n{old}"),
             "{placeholder}"
+        );
+    }
+    // Without the placeholder above them, these anchors would hide the heading.
+    for anchor in ["<a name=\"v0.2.2\">\n</a>", "<a name=\"v0.2.2\"/>"] {
+        let source = format!("## [Unreleased]\n\n## [0.2.3]\n\nNone\n{anchor}\n## [0.2.2]\n");
+        assert_eq!(
+            corrected(&source, CORRECTED),
+            format!(
+                "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n{CORRECTED}\n\n{anchor}\n\n## [0.2.2]\n"
+            )
         );
     }
 }

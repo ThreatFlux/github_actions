@@ -7,8 +7,8 @@ use regex::Regex;
 use semver::Version;
 
 use super::{
-    anchors::above_anchor,
     blocks::{definitions, end_of_text},
+    html::{above_anchor, is_tag, shows_something},
     line_start, replace, without_blank_lines,
 };
 
@@ -502,30 +502,12 @@ fn without_date(name: &str) -> &str {
     status().or_else(date).map_or(name, |end| &name[..end])
 }
 
-/// Whether this is the tag that starts with `start`, such as `<a`, in any case.
-fn is_tag(html: &str, start: &str) -> bool {
-    let name = html.get(..start.len()).filter(|name| name.eq_ignore_ascii_case(start));
-    name.is_some() && html[start.len()..].starts_with([' ', '\t', '\r', '\n', '>'])
-}
-
 /// A comment or a link definition without what the list or quote around it puts in
 /// front of its other lines.
 pub(super) fn detached(part: &str) -> String {
     let mut lines = part.trim_end().split_inclusive('\n');
     let first = lines.next().unwrap_or_default().to_owned();
     lines.fold(first, |text, line| text + line.trim_start_matches([' ', '\t', '>']))
-}
-
-/// Whether readers see anything of this HTML: text, or a picture.
-fn shows_something(html: &str) -> bool {
-    let (Ok(comment), Ok(tag)) =
-        (Regex::new(r"(?s)<!--.*?(?:-->|$)"), Regex::new(r#"(?s)<(?:"[^"]*"|'[^']*'|[^>"'])*>"#))
-    else {
-        return true;
-    };
-    let html = comment.replace_all(html, "");
-    ["<img", "<picture", "<svg", "<video"].iter().any(|part| html.to_lowercase().contains(part))
-        || !tag.replace_all(&html, "").trim().is_empty()
 }
 
 /// The headings of the document itself, each with its level.
