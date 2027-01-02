@@ -172,12 +172,20 @@ def load_record(root: Path) -> list[dict]:
     return entries
 
 
+def manifests(root: Path) -> list[Path]:
+    """List the files that can replace a crate: the manifests, and Cargo's own configuration."""
+    configurations = {}
+    # Of the two names, Cargo reads only the one without an extension when a directory has both.
+    for name in ("config.toml", "config"):
+        configurations |= {path.parent: path for path in root.rglob(f".cargo/{name}") if path.is_file()}
+    return sorted((*(path for path in root.rglob("Cargo.toml") if path.is_file()), *configurations.values()))
+
+
 def replaced_crates(root: Path) -> Iterator[tuple[str, str]]:
     """Yield each crate that a manifest takes from a path or from Git in place of crates.io."""
-    # Cargo's own configuration can hold a [patch] table too.
-    for manifest in sorted((*root.rglob("Cargo.toml"), *root.rglob(".cargo/config.toml"))):
+    for manifest in manifests(root):
         where = manifest.relative_to(root)
-        if SKIPPED & set(where.parts) or not manifest.is_file():
+        if SKIPPED & set(where.parts):
             continue
         data = tomllib.loads(manifest.read_text(encoding="utf-8"))
         overrides = [*data.get("patch", {}).values(), data.get("replace", {})]

@@ -68,7 +68,8 @@ Each run lists every copy, and what upstream still lacks, in its job summary. An
 - It is closed when the entry leaves the record, or when the newest release no longer qualifies.
 
 The run fails when a lookup fails, when the record is unclear or names a path that is gone, and when a manifest takes a crate from Git, or
-replaces one through `[patch]` or `[replace]`, without an entry for it. A `[patch]` table in `.cargo/config.toml` counts too.
+replaces one through `[patch]` or `[replace]`, without an entry for it. A `[patch]` table in
+`.cargo/config.toml`, or in `.cargo/config` where that exists, counts too.
 
 An issue means that the recorded conditions hold, not that the switch is tested. Build and run the full tests with the published crate. Then
 remove the copy and its entry in the same pull request.

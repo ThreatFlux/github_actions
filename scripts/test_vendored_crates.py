@@ -218,6 +218,20 @@ class CheckTests(unittest.TestCase):
         self.assertEqual([line.split()[0] for line in found], [
             "builder", "configured", "forked", "long-name", "rmcp", "tester", "unix-builder", "unix-tester"])
 
+    def test_reads_the_configuration_that_cargo_uses(self):
+        self.record(NO_CHRONO)
+        active, ignored = self.root / ".cargo/config", self.root / ".cargo/config.toml"
+        active.parent.mkdir()
+        patch = '[patch.crates-io]\n{0} = {{ path = "{0}" }}\n'.format
+        for files, expected in (({ignored: "other"}, ["other"]), ({active: "dep", ignored: "other"}, ["dep"]),
+                                ({active: "dep"}, ["dep"])):
+            for path in (active, ignored):
+                path.unlink(missing_ok=True)
+            for path, crate in files.items():
+                path.write_text(patch(crate))
+            found = vendored.unrecorded(self.root, vendored.load_record(self.root))
+            self.assertEqual([line.split()[0] for line in found], expected)
+
     def test_check_writes_results_and_fails_for_an_unrecorded_crate(self):
         self.record(NO_CHRONO)
         results, output = self.root / "results.json", self.root / "output"
