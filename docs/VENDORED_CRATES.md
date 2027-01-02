@@ -68,10 +68,14 @@ Each run lists every copy, and what upstream still lacks, in its job summary. An
 - It is closed when the entry leaves the record, or when the newest release no longer qualifies.
 
 The run fails when a lookup fails, when the record is unclear or names a path that is gone, and when a manifest takes a crate from Git, or
-replaces one through `[patch]` or `[replace]`, without an entry for it.
+replaces one through `[patch]` or `[replace]`, without an entry for it. A `[patch]` table in `.cargo/config.toml` counts too.
 
 An issue means that the recorded conditions hold, not that the switch is tested. Build and run the full tests with the published crate. Then
-remove the copy and its entry in the same pull request. Remove the workflow with the last entry.
+remove the copy and its entry in the same pull request.
+
+When that was the last entry, leave the file with only `schema = 1` and keep the workflow until it has run once more on the default branch.
+That run closes the open issue, and you can start it by hand. Then remove the workflow and the file. If you remove them at once instead, close
+the issue yourself, because no later run can.
 
 To try a record before it is merged, run the check from a checkout of this repository. It needs Python 3.11 or later and no token:
 

@@ -58,6 +58,15 @@ class RequirementTests(unittest.TestCase):
             ("<=1.2", [(1, 2, 5), (1, 0, 0)], [(1, 3, 0)]),
             (">=48.0.12, <49", [(48, 0, 12)], [(48, 0, 11), (49, 0, 0)]),
             ("^6.0.0-alpha.1", [(6, 0, 0)], [(5, 1, 0)]),
+            # A prerelease comes before its release, and an exact pin on one takes nothing else.
+            ("=1.2.3", [(1, 2, 3)], [(1, 2, 2), (1, 2, 4)]),
+            ("=1.2.3-rc.1", [], [(1, 2, 2), (1, 2, 3), (1, 2, 4)]),
+            (">1.2.3-rc.1", [(1, 2, 3), (1, 2, 4)], [(1, 2, 2)]),
+            (">1.2.3", [(1, 2, 4)], [(1, 2, 3)]),
+            (">=1.2.3-rc.1", [(1, 2, 3)], [(1, 2, 2)]),
+            ("<1.2.3-rc.1", [(1, 2, 2)], [(1, 2, 3)]),
+            ("<=1.2.3-rc.1", [(1, 2, 2)], [(1, 2, 3)]),
+            ("~1.2.3-rc.1", [(1, 2, 3), (1, 2, 9)], [(1, 2, 2), (1, 3, 0)]),
             ("*", [(0, 0, 1), (9, 0, 0)], []),
         ):
             for version in inside:
@@ -66,7 +75,7 @@ class RequirementTests(unittest.TestCase):
                 self.assertFalse(vendored.satisfies(requirement, version), f"{requirement} {version}")
 
     def test_refuses_what_it_cannot_read(self):
-        for requirement in ("", "latest", "1.2.3.4", ">=1 <2"):
+        for requirement in ("", "latest", "1.2.3.4", ">=1 <2", "1.2-rc.1"):
             with self.assertRaises(vendored.ChainError):
                 vendored.satisfies(requirement, (1, 0, 0))
 
@@ -193,14 +202,21 @@ class CheckTests(unittest.TestCase):
         self.record(NO_CHRONO)
         (self.root / "Cargo.toml").write_text(
             '[dependencies]\nlocal = { path = "local" }\nforked = { git = "https://example.com/forked" }\n'
+            '[build_dependencies]\nbuilder = { git = "https://example.com/builder" }\n'
+            '[dev_dependencies]\ntester = { git = "https://example.com/tester" }\n'
             '[target."cfg(unix)".dependencies]\nshort = { package = "long-name", git = "https://example.com/long" }\n'
+            '[target."cfg(unix)".build_dependencies]\nunix-builder = { git = "https://example.com/unix-builder" }\n'
+            '[target."cfg(unix)".dev_dependencies]\nunix-tester = { git = "https://example.com/unix-tester" }\n'
             '[patch.crates-io]\noauth2 = { path = "src/oauth" }\nrmcp = { path = "vendor/rmcp" }\nserde = "1"\n')
         # The copy's own manifest and build output are not this repository's choice.
         (self.root / "src/oauth/Cargo.toml").write_text('[patch.crates-io]\ninner = { path = "." }\n')
         (self.root / "target").mkdir()
         (self.root / "target/Cargo.toml").write_text('[patch.crates-io]\nbuilt = { path = "." }\n')
+        (self.root / ".cargo").mkdir()
+        (self.root / ".cargo/config.toml").write_text('[patch.crates-io]\nconfigured = { path = "vendor/configured" }\n')
         found = vendored.unrecorded(self.root, vendored.load_record(self.root))
-        self.assertEqual([line.split()[0] for line in found], ["forked", "long-name", "rmcp"])
+        self.assertEqual([line.split()[0] for line in found], [
+            "builder", "configured", "forked", "long-name", "rmcp", "tester", "unix-builder", "unix-tester"])
 
     def test_check_writes_results_and_fails_for_an_unrecorded_crate(self):
         self.record(NO_CHRONO)
@@ -217,6 +233,16 @@ class CheckTests(unittest.TestCase):
             self.assertIn("oauth2 5.0.0: still needed", printed.getvalue())
         self.assertEqual(output.read_text(), "compared=true\n" * 2)
         self.assertEqual(vendored.load_results(results)[0].release, "5.1.0")
+
+    def test_an_empty_record_still_lets_the_last_issue_be_closed(self):
+        (self.root / ".github/vendored-crates.toml").write_text("schema = 1\n")
+        results, output = self.root / "results.json", self.root / "output"
+        arguments = ["vendored_crates.py", "check", "--root", str(self.root), "--results", str(results)]
+        with (mock.patch("sys.argv", arguments), mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}),
+              contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(vendored.main(), 0)
+        self.assertEqual(output.read_text(), "compared=true\n")
+        self.assertEqual(vendored.load_results(results), [])
 
 
 class FakeGitHub:

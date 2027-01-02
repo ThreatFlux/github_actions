@@ -41,7 +41,7 @@ RECORD = ".github/vendored-crates.toml"
 BOT = "github-actions[bot]"
 MARKER = re.compile(r"<!-- vendored-crate: ([^@\s]+)@(\S+) -->")
 WITHDRAWN = "<!-- vendored-crate-withdrawn -->"
-COMPARATOR = re.compile(r"(\^|~|=|>=|<=|>|<)?\s*(\d+)(?:\.(\d+|\*))?(?:\.(\d+|\*))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
+COMPARATOR = re.compile(r"(\^|~|=|>=|<=|>|<)?\s*(\d+)(?:\.(\d+|\*))?(?:\.(\d+|\*))?(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
 # What a condition can ask of the release, by the keys it uses.
 CONDITIONS = {
     frozenset({"release"}),
@@ -51,6 +51,8 @@ CONDITIONS = {
     frozenset({"file", "lacks"}),
 }
 SKIPPED = {".git", "target", "node_modules"}
+# Cargo still reads the older names with an underscore.
+DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "dev_dependencies", "build-dependencies", "build_dependencies")
 
 
 @dataclass(frozen=True)
@@ -78,35 +80,43 @@ class Result:
         return all(finding.met for finding in self.findings)
 
 
+def fixed_parts(operator: str, given: list[int]) -> int:
+    """Count the leading version parts that have to stay the same."""
+    if operator == "^":
+        return next((place for place, part in enumerate(given) if part), len(given) - 1) + 1
+    return min(len(given), 2) if operator == "~" else len(given)
+
+
+def admits(comparator: str, version: Version) -> bool:
+    """Apply one comparator of a Cargo version requirement to a stable version."""
+    match = COMPARATOR.fullmatch(comparator.strip())
+    if match is None:
+        raise ChainError(f"cannot read version requirement {comparator.strip()!r}")
+    written, prerelease = match.group(2, 3, 4), match[5] is not None
+    given = [int(part) for part in written if part not in {None, "*"}]
+    if prerelease and len(given) < 3:
+        raise ChainError(f"cannot read version requirement {comparator.strip()!r}: a prerelease needs all three numbers")
+    floor = tuple(given + [0] * (3 - len(given)))
+    operator = match[1] or ("=" if "*" in written else "^")
+    fixed = fixed_parts(operator, given)
+    same = version[:fixed] == floor[:fixed]
+    # 1.2.3-rc.1 comes before 1.2.3, so a stable version never equals a prerelease.
+    equal = same and not prerelease
+    return {
+        "^": same and version >= floor,
+        "~": same and version >= floor,
+        "=": equal,
+        ">=": version >= floor,
+        # `>1.2` leaves out every 1.2.x, and `<=1.2` lets each of them in.
+        ">": version >= floor and not equal,
+        "<": version < floor,
+        "<=": version < floor or equal,
+    }[operator]
+
+
 def satisfies(requirement: str, version: Version) -> bool:
     """Apply a Cargo version requirement, with its comma-separated comparators."""
-    def one(comparator: str) -> bool:
-        match = COMPARATOR.fullmatch(comparator.strip())
-        if match is None:
-            raise ChainError(f"cannot read version requirement {requirement!r}")
-        given = [int(part) for part in match.groups()[1:] if part not in {None, "*"}]
-        floor = tuple(given + [0] * (3 - len(given)))
-        wildcard = "*" in match.groups()
-        operator = match[1] or ("=" if wildcard else "^")
-        if operator == "^":
-            fixed = next((place for place, part in enumerate(given) if part), len(given) - 1) + 1
-        elif operator == "~":
-            fixed = min(len(given), 2)
-        else:
-            fixed = len(given)
-        same = version[:fixed] == floor[:fixed]
-        return {
-            "^": same and version >= floor,
-            "~": same and version >= floor,
-            "=": same,
-            ">=": version >= floor,
-            # `>1.2` leaves out every 1.2.x, and `<=1.2` lets each of them in.
-            ">": version > floor and not same,
-            "<": version < floor,
-            "<=": version < floor or same,
-        }[operator]
-
-    return requirement.strip() == "*" or all(map(one, requirement.split(",")))
+    return requirement.strip() == "*" or all(admits(comparator, version) for comparator in requirement.split(","))
 
 
 def checked_condition(crate: str, condition: object) -> dict:
@@ -164,7 +174,8 @@ def load_record(root: Path) -> list[dict]:
 
 def replaced_crates(root: Path) -> Iterator[tuple[str, str]]:
     """Yield each crate that a manifest takes from a path or from Git in place of crates.io."""
-    for manifest in sorted(root.rglob("Cargo.toml")):
+    # Cargo's own configuration can hold a [patch] table too.
+    for manifest in sorted((*root.rglob("Cargo.toml"), *root.rglob(".cargo/config.toml"))):
         where = manifest.relative_to(root)
         if SKIPPED & set(where.parts) or not manifest.is_file():
             continue
@@ -173,7 +184,7 @@ def replaced_crates(root: Path) -> Iterator[tuple[str, str]]:
         scopes = [data, data.get("workspace", {}), *data.get("target", {}).values()]
         tables = [(table, {"path", "git"}) for table in overrides] + [
             (scope.get(kind, {}), {"git"}) for scope in scopes
-            for kind in ("dependencies", "dev-dependencies", "build-dependencies")]
+            for kind in DEPENDENCY_TABLES]
         for table, sources in tables:
             for key, spec in table.items():
                 if isinstance(spec, dict) and sources & set(spec):
