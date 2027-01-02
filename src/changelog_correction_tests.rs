@@ -323,6 +323,13 @@ fn a_correction_keeps_links_that_only_an_empty_section_defines() {
         corrected(source, CORRECTED).trim_end(),
         "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n- See [#7].\n\n[#7]: https://example.com/7"
     );
+    // A quote around the definition goes, also in front of its second line.
+    let source =
+        "## [Unreleased]\n\n- See [#7].\n\n## [0.2.3]\n\n>\n> [#7]:\n>   https://example.com/7\n";
+    assert_eq!(
+        corrected(source, CORRECTED).trim_end(),
+        "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n- See [#7].\n\n[#7]:\nhttps://example.com/7"
+    );
 }
 
 /// The headings and the links name the version as its tag does.

@@ -263,6 +263,14 @@ const HEADINGS: &[(&str, &str)] = &[
     ("[1.1.0 - TBD](https://example.com/tag)", "[1.1.0 - 2027-01-02](https://example.com/tag)"),
     ("[1.1.0 - TBD][tag]", "[1.1.0 - 2027-01-02][tag]"),
     ("[1.1.0 - _TBD_][tag]", "[1.1.0 - 2027-01-02][tag]"),
+    (
+        "[1.1.0] - [_TBD_] [Release notes](https://example.com/notes)",
+        "[1.1.0] - [_TBD_] [Release notes](https://example.com/notes) - 2027-01-02",
+    ),
+    (
+        "[1.1.0] - [**WIP**](https://example.com/7) - New parser",
+        "[1.1.0] - [**WIP**](https://example.com/7) - New parser - 2027-01-02",
+    ),
     ("1.1.0 - [notes pending][tag]", "1.1.0 - [notes pending][tag] - 2027-01-02"),
     ("**[1.1.0][tag]** [tag][]", "**[1.1.0][tag]** [tag][] - 2027-01-02"),
 ];

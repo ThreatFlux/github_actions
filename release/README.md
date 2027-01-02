@@ -238,7 +238,9 @@ tool opens, call
 yourself. It requires three inputs: `pull-request` with the number, `head` with
 the commit, and `commands` with what `release-pictures` holds above. `build` and
 `packages` are optional. It only runs when a workflow calls it, so call it again
-for each new commit of the pull request. This one needs only `contents: write` and
+for each new commit of the pull request. **Before** is the first parent of `head`,
+so keep the release in a single commit: after a second one, **Before** already has
+the version change. This one needs only `contents: write` and
 `pull-requests: write`.
 
 ## Reusable workflow inputs

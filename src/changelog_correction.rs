@@ -9,7 +9,7 @@ use super::{
     MAINTENANCE_ENTRY, Release, line_start,
     links::{compare_from_tag, without_compare_link},
     replace,
-    section::{Section, definitions, sections},
+    section::{Section, definitions, detached, sections},
     without_blank_lines,
 };
 
@@ -73,7 +73,7 @@ fn written(body: &str, listed: &[&str]) -> String {
     definitions
         .iter()
         .rev()
-        .map(|span| text[span.clone()].trim_end())
+        .map(|span| detached(&text[span.clone()]))
         .collect::<Vec<_>>()
         .join("\n")
 }

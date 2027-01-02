@@ -6,7 +6,14 @@ use super::tests::{DATE, LISTED, NOTES, date_release, release_date, sections};
 #[test]
 fn an_anchor_stays_right_above_its_heading() {
     let new = format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n");
-    for anchor in ["<a name=\"v1.0.0\"></a>", "<a name=\"v1.0.0\"\tid=\"v1.0.0\"></a>"] {
+    for anchor in [
+        "<a name=\"v1.0.0\"></a>",
+        "<a name=\"v1.0.0\"\tid=\"v1.0.0\"></a>",
+        "<a\tname=\"v1.0.0\"></a>",
+        "<A NAME=\"v1.0.0\"></A>",
+        "<a name=\"v1.0.0\"></a><a name=\"first\"></a>",
+        "<a name=\"v1.0.0\"></a>\n<a name=\"first\"></a>",
+    ] {
         let old = format!("{anchor}\n## [v1.0.0] - 2026-01-01\n\n- First.\n");
         for start in ["", "# Changelog\n\n", "<a name=\"unreleased\"></a>\n## [Unreleased]\n\n"] {
             assert_eq!(
@@ -241,5 +248,21 @@ fn a_partial_date_makes_way() {
             let expected = format!("## {dated} - 2027-01-02\n\n{LISTED}\n");
             assert_eq!(date_release(&format!("## {heading}\n"), "1.1.0", DATE, NOTES), expected);
         }
+    }
+}
+
+#[test]
+fn an_anchor_beside_a_placeholder_stays() {
+    for anchor in ["<a name=\"draft\"></a>", "<a name=\"draft\"> </a>", "<A\tid=\"draft\"></A>"] {
+        let dated = date_release(
+            &format!("## [1.1.0]\n\n- None {anchor}\n\n## [1.0.0]\n"),
+            "1.1.0",
+            DATE,
+            NOTES,
+        );
+        assert_eq!(
+            dated,
+            format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n{anchor}\n\n## [1.0.0]\n")
+        );
     }
 }

@@ -96,9 +96,8 @@ pub(super) struct Section {
     /// The blocks outside any other, and the comments and anchors in all of them.
     blocks: Vec<Range<usize>>,
     hidden: Vec<Range<usize>>,
-    /// The end of the last opening `<a …>`, and its length.
-    opened: usize,
-    opening: usize,
+    /// Where the last `<a …>` starts, as long as nothing but space follows it.
+    anchor: Option<usize>,
     pub(super) html: String,
     pub(super) closed: bool,
     /// What a tag has before the version. A heading can have it too.
@@ -121,8 +120,7 @@ impl Section {
             places: Vec::new(),
             blocks: Vec::new(),
             hidden: Vec::new(),
-            opened: 0,
-            opening: 0,
+            anchor: None,
             html: String::new(),
             closed: false,
             tag_prefix: tag_prefix.to_owned(),
@@ -155,6 +153,10 @@ impl Section {
     }
 
     fn read_entry(&mut self, event: &Event, range: Range<usize>) {
+        let is_space = matches!(event, Event::Text(text) if text.trim().is_empty());
+        if !is_space && !matches!(event, Event::InlineHtml(_) | Event::SoftBreak) {
+            self.anchor = None;
+        }
         match event {
             Event::Text(text) => {
                 self.words.push_str(text);
@@ -171,11 +173,11 @@ impl Section {
                 self.html.push_str(part);
                 if part.starts_with("<!--") {
                     self.hidden.push(range);
-                } else if part.as_ref() == "</a>" && self.opened == range.start {
+                } else if is_tag(part, "<a") {
+                    self.anchor = Some(range.start);
+                } else if let Some(start) = self.anchor.take().filter(|_| is_tag(part, "</a")) {
                     // Without anything between its parts, a link is only an anchor.
-                    self.hidden.push(range.start - self.opening..range.end);
-                } else if part.starts_with("<a ") {
-                    (self.opened, self.opening) = (range.end, range.len());
+                    self.hidden.push(start..range.end);
                 }
             }
             _ => {}
@@ -361,13 +363,16 @@ impl Section {
             let after = source.get(end..self.content.end).unwrap_or_default();
             let found = separator.find(&source[self.content.start..mark.range.start])?;
             let is_in = |outer: &Mark| outer.range != mark.range && outer.holds(&mark.range);
-            let is_linked = self.marks.iter().any(|outer| outer.is_link && is_in(outer));
+            let link = self.marks.iter().find(|outer| outer.is_link && is_in(outer));
             // `[1.1.0 - _TBD_]` keeps its bracket, and `1.1.0 - [_TBD_]` does not.
             let has_own = found.as_str().ends_with('[') && after.starts_with(']');
-            let rest = after.trim_start_matches([' ', ')', '*', '_']);
-            let is_last = has_own
-                || rest.trim_end_matches(']').is_empty()
-                || is_linked && rest.starts_with(']');
+            let closing = [' ', ')', '*', '_'];
+            let ends_link = after.trim_start_matches(closing).starts_with(']');
+            // Nothing that readers see may follow it, also behind the link around it.
+            let behind = link.map_or(end, |link| link.whole(source));
+            let behind = source.get(behind..self.content.end).unwrap_or_default();
+            let is_last = (link.is_none() || ends_link)
+                && behind.chars().all(|at| at == ']' || closing.contains(&at));
             let end = end + usize::from(after.starts_with(')') || has_own);
             (is_last && alone.is_match(label)).then_some(self.content.start + found.start()..end)
         })
@@ -453,9 +458,15 @@ fn without_date(name: &str) -> &str {
     status().or_else(date).map_or(name, |end| &name[..end])
 }
 
+/// Whether this is the tag that starts with `start`, such as `<a`, in any case.
+fn is_tag(html: &str, start: &str) -> bool {
+    let name = html.get(..start.len()).filter(|name| name.eq_ignore_ascii_case(start));
+    name.is_some() && html[start.len()..].starts_with([' ', '\t', '\r', '\n', '>'])
+}
+
 /// A comment or a link definition without what the list or quote around it puts in
 /// front of its other lines.
-fn detached(part: &str) -> String {
+pub(super) fn detached(part: &str) -> String {
     let mut lines = part.trim_end().split_inclusive('\n');
     let first = lines.next().unwrap_or_default().to_owned();
     lines.fold(first, |text, line| text + line.trim_start_matches([' ', '\t', '>']))

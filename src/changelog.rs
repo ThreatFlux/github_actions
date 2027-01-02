@@ -7,9 +7,11 @@
 
 use std::{
     ops::Range,
+    sync::LazyLock,
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use regex::Regex;
 use semver::Version;
 
 #[path = "changelog_correction.rs"]
@@ -147,20 +149,26 @@ fn line_start(source: &str, at: usize) -> usize {
     if before.is_empty() || before.ends_with('\n') { before.len() } else { at }
 }
 
+/// A line with nothing but anchors. With more space in front, it is an example in a
+/// block of code.
+static ANCHORS: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)^ {0,3}(?:(?:<a\s[^<>]*>\s*</a\s*>|<a\s[^<>]*/>)\s*)+$").ok()
+});
+
 /// Some tools write `<a name="v1.2.3"></a>` right above a heading, where it has to stay.
 fn above_anchor(source: &str, at: usize) -> usize {
+    let is_anchor = |line: &str| {
+        let is_link = line.to_lowercase().contains("href");
+        !is_link && ANCHORS.as_ref().is_some_and(|anchors| anchors.is_match(line))
+    };
     let before = source[..at].trim_end();
     let gap = source[before.len()..].split('#').next().unwrap_or_default();
-    let line = before.rfind('\n').map_or(0, |end| end + 1);
-    let anchor = before[line..].trim_start();
-    // With more space in front, it is an example in a block of code.
-    let indent = &before[line..before.len() - anchor.len()];
-    let is_anchor = indent.len() < 4
-        && !indent.contains('\t')
-        && anchor.starts_with("<a ")
-        && anchor.ends_with("></a>")
-        && !anchor.contains("href");
-    if is_anchor && gap.trim().is_empty() && gap.matches('\n').count() == 1 { line } else { at }
+    if !gap.trim().is_empty() || gap.matches('\n').count() != 1 {
+        return at;
+    }
+    let lines = before.split_inclusive('\n').rev().take_while(|line| is_anchor(line));
+    let anchors: usize = lines.map(str::len).sum();
+    if anchors == 0 { at } else { before.len() - anchors }
 }
 
 /// Where a section for `version` goes without `Unreleased`: above the newest version

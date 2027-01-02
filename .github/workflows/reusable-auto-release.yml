@@ -102,8 +102,8 @@ on:
       changelog-file:
         description: >-
           Repository-relative changelog that gets a dated section for the new version in the release commit or pull request. The entries under
-          "## [Unreleased]" move into "## [X.Y.Z] - YYYY-MM-DD"; without any, the section lists the commits of the release. Previews do not show this
-          change.
+          "## [Unreleased]" move into "## [X.Y.Z] - YYYY-MM-DD"; without any, the section lists the commits of the release. If the changelog has
+          a section for the version, that one gets the date instead and "## [Unreleased]" stays as it is. Previews do not show this change.
         required: false
         default: ""
         type: string
