@@ -277,3 +277,30 @@ fn an_anchor_beside_a_placeholder_stays() {
         );
     }
 }
+
+/// Behind a blank line, an anchor belongs to the heading whose version it names.
+#[test]
+fn an_anchor_names_the_whole_version() {
+    let new = format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n");
+    for (anchor, heading, is_own) in [
+        ("v1.0.0-beta-preview", "[1.0.0-beta-preview]", true),
+        ("v1.0.0-beta", "[1.0.0-beta-preview]", false),
+        ("v1.0.0-rc.1", "1.0.0", false),
+        ("1.0.0", "1.0.0-rc.1", false),
+        ("100-rc1", "[1.0.0-RC.1]", true),
+        ("100-rc1---2026-01-01", "[1.0.0-RC.1] - 2026-01-01", true),
+        ("sdk2-v1.0.0", "1.0.0-2026-01-01", true),
+        ("v1.0.0+b.5", "1.0.0+b.5", true),
+        ("v1.0.00", "1.0.0", false),
+        ("v11.0.0", "1.0.0", false),
+    ] {
+        let (anchor, old) = (format!("<a id=\"{anchor}\"></a>\n\n"), format!("## {heading}\n"));
+        let source = format!("# Log\n\n{anchor}{old}");
+        let expected = if is_own {
+            format!("# Log\n\n{new}{anchor}{old}")
+        } else {
+            format!("# Log\n\n{anchor}{new}{old}")
+        };
+        assert_eq!(date_release(&source, "1.1.0", DATE, NOTES), expected);
+    }
+}

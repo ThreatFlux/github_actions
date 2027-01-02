@@ -60,22 +60,28 @@ fn values<'a>(tags: &'a str, attributes: &[&str]) -> Vec<&'a str> {
 /// anchors names: `1.2.3`, `v1.2.3`, `1-2-3` or `123`, with or without a date.
 fn name_heading(anchors: &str, text: &str) -> bool {
     static VERSION: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        let version = r"(\d+(?:\.\d+)+(?:-[a-zA-Z][0-9a-zA-Z.]*)?)";
+        let version = r"(\d+(?:\.\d+)+(?:[-+][0-9a-zA-Z.+-]+)?)";
         let underline = r"(?:\n {0,3}(?:-+|=+)\s*(?:\n|$))?";
         Regex::new(&format!(r"^(?:#+[^\n]*?|[^\n#]*?){version}[^\n]*{underline}")).ok()
     });
+    static DATE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"-+\d{4}-\d\d-\d\d$").ok());
+    let undated = |name: &str| {
+        let date = DATE.as_ref().and_then(|date| date.find(name));
+        name[..date.map_or(name.len(), |date| date.start())].to_lowercase()
+    };
     let Some(found) = VERSION.as_ref().and_then(|version| version.captures(text)) else {
         return false;
     };
     let is_heading = text.starts_with('#') || found[0].trim_end().ends_with(['-', '=']);
-    let names = [".", "-", ""].map(|dot| found[1].replace('.', dot));
+    let version = undated(&found[1]);
+    let names =
+        [version.clone(), version.replace(['.', '+'], "-"), version.replace(['.', '+'], "")];
+    // `v10.2.2` ends like 0.2.2 and is another version.
+    let is_prefix =
+        |text: &str| !text.trim_end_matches(['.', '-']).ends_with(|at: char| at.is_ascii_digit());
     let is_name = |value: &&str| {
-        let number = value.trim_start_matches(|at: char| !at.is_ascii_digit());
-        let is_end = |rest: &str| {
-            let date = rest.strip_prefix('-').unwrap_or("0");
-            rest.is_empty() || date.starts_with(|at: char| at == '-' || at.is_ascii_digit())
-        };
-        names.iter().any(|name| number.strip_prefix(name.as_str()).is_some_and(is_end))
+        let value = undated(value);
+        names.iter().any(|name| value.strip_suffix(name.as_str()).is_some_and(is_prefix))
     };
     is_heading && values(anchors, &["id", "name"]).iter().any(is_name)
 }

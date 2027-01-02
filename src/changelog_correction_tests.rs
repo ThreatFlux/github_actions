@@ -530,6 +530,9 @@ fn a_correction_removes_a_placeholder_beside_an_anchor_once() {
         // It names no version, so it belongs to the section it is in.
         ("<a name=\"draft\"></a>\n\n", ""),
         ("", "<a name=\"v0.2.2\">\n</a>\n\n"),
+        ("<a name=\"v0.2.20\"></a>\n\n", ""),
+        ("<a name=\"v10.2.2\"></a>\n\n", ""),
+        ("<a name=\"v0.2.2-rc.1\"></a>\n\n", ""),
         ("<a name=\"draft\" title=\"since 0.2.2\"></a>\n\n", ""),
         ("<a name=\"draft\"><!-- since 0.2.2 --></a>\n\n", ""),
         // On a line of its own, the first one would hide the heading.
