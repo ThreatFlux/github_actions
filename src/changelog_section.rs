@@ -267,17 +267,26 @@ impl Section {
     fn token(&self) -> &str {
         let title = without_word(self.text.trim());
         let ends = |at: char| at.is_whitespace() || ":,;()\u{2013}\u{2014}".contains(at);
-        let bracketed = title.strip_prefix('[').and_then(|rest| rest.split(']').next());
+        // The prefix can stand before the brackets: `v[1.2.3]`.
+        let is_prefix = |text: &str| ["", "v", "V", self.tag_prefix.as_str()].contains(&text);
+        let bracketed = title.split_once('[').filter(|(before, _)| is_prefix(before));
+        let bracketed = bracketed.and_then(|(_, rest)| rest.split(']').next());
         let token = bracketed.map_or_else(
             || title.split(ends).next().unwrap_or_default(),
             |name| without_word(name.trim()).split(ends).next().unwrap_or_default(),
         );
-        // In `[1.2.3]-2027-01-01`, the link says where the version ends.
-        let start = self.text.find(token).filter(|start| self.borders.contains(start));
-        let end = start.and_then(|start| {
-            self.borders.iter().filter(|end| **end > start).map(|end| end - start).min()
-        });
-        end.and_then(|end| token.get(..end)).unwrap_or(token)
+        // In `[1.2.3]-2027-01-01`, the link says where the version ends. In `v[1.2.3]`,
+        // it starts behind the prefix.
+        let Some(start) = self.text.find(token).filter(|start| self.borders.contains(start)) else {
+            return token;
+        };
+        let parts = self.borders.iter().filter(|end| **end > start);
+        let parts = parts.filter_map(|end| token.get(..end - start));
+        let is_version = |part: &&str| {
+            let number = self.number(part);
+            number.starts_with(|at: char| at.is_ascii_digit()) && number.contains('.')
+        };
+        parts.filter(is_version).min_by_key(|part| part.len()).unwrap_or(token)
     }
 
     /// What follows the prefix of a tag, or a `v`.
