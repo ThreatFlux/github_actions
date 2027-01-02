@@ -29,6 +29,13 @@ impl Untagged<'_> {
     pub(super) fn holds(&self, version: &str) -> bool {
         Version::parse(version).is_ok_and(|own| own > *self.released && own <= *self.merged)
     }
+
+    /// `1.1.0-2026-12-31` in a heading can be 1.1.0 with a date, unless it is released.
+    fn holds_section(&self, section: &Section) -> bool {
+        let is_released =
+            !self.released.pre.is_empty() && section.text.contains(&self.released.to_string());
+        self.holds(section.name()) && !is_released
+    }
 }
 
 /// What someone wrote in the `body` of a section, without the lines in `listed`.
@@ -208,7 +215,7 @@ pub(super) fn reopen(source: &str, untagged: &Untagged, release: &Release) -> (S
     let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
     let sections = sections(source, tag_prefix);
     let (mut stale, others): (Vec<_>, Vec<_>) =
-        sections.iter().partition(|section| untagged.holds(section.name()));
+        sections.iter().partition(|section| untagged.holds_section(section));
     let receiver = others
         .iter()
         .find(|section| section.name() == next)
@@ -245,7 +252,7 @@ pub(super) fn reopen(source: &str, untagged: &Untagged, release: &Release) -> (S
     for (range, new) in &edits {
         text = replace(&text, range, new);
     }
-    for section in sections.iter().filter(|section| untagged.holds(section.name())) {
+    for section in sections.iter().filter(|section| untagged.holds_section(section)) {
         text = without_compare_link(&text, section.name(), tag_prefix);
     }
     let list_commits = !described && !entries.is_empty() && !notes.trim().is_empty();

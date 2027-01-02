@@ -18,7 +18,6 @@ from release_pictures import PicturesError, Target
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
 BASE, HEAD, OLDER = "b" * 40, "a" * 40, "c" * 40
-TARGET = Target("ThreatFlux/example", 7, BASE, HEAD)
 COMMANDS = "demo --version\ndemo serve 'a b'\n"
 
 
@@ -60,22 +59,26 @@ def recorded(**changes):
     return {"before": side("1.0.0"), "after": side("1.1.0"), **changes}
 
 
+BUILD = "--features cli"
+TARGET = Target("ThreatFlux/example", 7, BASE, HEAD, pictures.request_of(pictures.parse_commands(COMMANDS), BUILD))
+
+
 class PicturesTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
 
-    def plan(self, api):
+    def plan(self, api, *, commands=COMMANDS, build=BUILD):
         """Run the plan step and return its outputs."""
         output = self.folder / "output"
         output.write_text("")
-        args = argparse.Namespace(repository=TARGET.repository, pull=7, head=HEAD, commands=COMMANDS)
+        args = argparse.Namespace(repository=TARGET.repository, pull=7, head=HEAD, commands=commands, build=build)
         with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), redirect_stdout(io.StringIO()):
             self.assertEqual(pictures.plan(args, api), 0)
         return output.read_text()
 
-    def publish(self, api, runs=None, *, captured=True, commands=COMMANDS, build="--features cli"):
+    def publish(self, api, runs=None, *, captured=True, commands=COMMANDS, build=BUILD):
         """Run the publish step and return its log."""
         capture, log = self.folder / "capture.json", io.StringIO()
         capture.write_text(json.dumps(recorded() if runs is None else runs))
@@ -93,7 +96,7 @@ class PicturesTests(unittest.TestCase):
             self.plan(FakeGitHub(parents=()))
 
     def test_plan_skips_only_pictures_of_this_commit_by_this_workflow(self):
-        done = f"{pictures.MARKER} {HEAD} -->\n"
+        done = f"{pictures.done_marker(TARGET)}\n"
         others = [comment(number, "Nice") for number in range(150)]
         for listed, needed in (
             ([*others, comment(900, done)], "false"),
@@ -104,6 +107,18 @@ class PicturesTests(unittest.TestCase):
         ):
             with self.subTest(needed=needed, last=listed[-1]):
                 self.assertIn(f"needed={needed}\n", self.plan(FakeGitHub(listed)))
+
+    def test_a_corrected_request_gets_new_pictures(self):
+        api = FakeGitHub([comment(42, f"{pictures.done_marker(TARGET)}\n")])
+        for options, needed in (
+            ({"commands": f"# The same ones\n{COMMANDS}"}, "false"),
+            ({"commands": "demo --help"}, "true"),
+            ({"build": "--features cli,net"}, "true"),
+            # The capture reports this one.
+            ({"build": "--features 'cli"}, "true"),
+        ):
+            with self.subTest(**options):
+                self.assertIn(f"needed={needed}\n", self.plan(api, **options))
 
     def test_both_pictures_are_stored_on_their_own_ref_and_shown(self):
         api = FakeGitHub()
@@ -120,7 +135,7 @@ class PicturesTests(unittest.TestCase):
         commit = f"{4:040x}"
         self.assertEqual(api.writes[4][2], {"ref": f"refs/release-pictures/7/{HEAD}/12-1", "sha": commit})
         body = api.writes[5][2]["body"]
-        self.assertTrue(body.startswith(f"<!-- release-pictures {HEAD} -->\n"))
+        self.assertTrue(body.startswith(f"<!-- release-pictures {HEAD} {TARGET.request} -->\n"))
         address = f"https://github.com/ThreatFlux/example/raw/{commit}"
         before, after = body.index(f"**Before** (base {BASE})"), body.index(f"**After** (head {HEAD})")
         self.assertLess(before, body.index(f"]({address}/before.png)"))

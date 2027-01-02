@@ -39,7 +39,7 @@ fn a_release_without_entries_or_commits_still_says_what_it_is() {
     let dated = date_release("# Changelog\n\n## [Unreleased]\n", "1.0.1", DATE, "\n");
     assert_eq!(
         dated,
-        "# Changelog\n\n## [Unreleased]\n\n## [1.0.1] - 2027-01-02\n\n### Changed\n\n- Maintenance release without functional changes.\n"
+        "# Changelog\n\n## [Unreleased]\n\n## [1.0.1] - 2027-01-02\n\n### Changed\n\n- No commit of this release is marked as a feature, a fix or another notable change.\n"
     );
 }
 

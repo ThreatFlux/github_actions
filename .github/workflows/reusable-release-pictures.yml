@@ -66,17 +66,19 @@ jobs:
           PULL: ${{ inputs.pull-request }}
           HEAD: ${{ inputs.head }}
           COMMANDS: ${{ inputs.commands }}
+          BUILD: ${{ inputs.build }}
         run: >-
           python3 -I .release-action/scripts/release_pictures.py plan --repository "$GITHUB_REPOSITORY"
-          --pull="$PULL" --head="$HEAD" --commands="$COMMANDS"
-      - name: Checkout the release commit and its parent
+          --pull="$PULL" --head="$HEAD" --commands="$COMMANDS" --build="$BUILD"
+      - name: Checkout the release commit with the history and tags
         if: steps.plan.outputs.needed == 'true'
         # Without the sources the capture fails, which the next job reports.
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.head }}
-          fetch-depth: 2
+          # Programs can show the last tag or the number of commits in their version.
+          fetch-depth: 0
           path: source
           persist-credentials: false
       - name: Install build packages
@@ -86,7 +88,8 @@ jobs:
           PACKAGES: ${{ inputs.packages }}
         run: |
           set -euo pipefail
-          read -ra packages <<< "$PACKAGES"
+          # Also over several lines. It reports the end of the text as a failure.
+          read -r -d '' -a packages <<< "$PACKAGES" || true
           for package in "${packages[@]}"; do
             [[ "$package" =~ ^[a-z0-9][a-z0-9.+-]+$ ]] || { echo "::error::Not a package name: $package"; exit 1; }
           done

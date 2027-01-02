@@ -137,7 +137,7 @@ impl Section {
         } else if self.last_text.is_none() {
             self.last_text = Some(range.start);
         }
-        if !matches!(event, Event::Text(_)) {
+        if !matches!(event, Event::Text(_) | Event::Start(Tag::Heading { .. })) {
             self.borders.push(self.text.len());
         }
         match event {
@@ -176,19 +176,18 @@ impl Section {
             _ => title,
         };
         let ends = |at: char| at.is_whitespace() || ":,;()\u{2013}\u{2014}".contains(at);
-        let name = title
-            .strip_prefix('[')
-            .map_or_else(
-                || title.split(ends).next().map(without_date),
-                |rest| rest.split(']').next(),
-            )
-            .unwrap_or_default();
+        let bracketed = title.strip_prefix('[').and_then(|rest| rest.split(']').next());
+        let name = bracketed.unwrap_or_else(|| title.split(ends).next().unwrap_or_default());
         // In `[1.2.3]-2027-01-01`, the link says where the version ends.
-        let start = self.text.find(name).filter(|start| self.borders.contains(start));
-        let end = start.and_then(|start| {
-            self.borders.iter().filter(|end| **end > start).map(|end| end - start).min()
-        });
-        let name = end.and_then(|end| name.get(..end)).unwrap_or(name);
+        let start = self.text.find(name).unwrap_or_default();
+        let name = if self.borders.contains(&start) {
+            let end = self.borders.iter().filter(|end| **end > start).map(|end| end - start).min();
+            end.and_then(|end| name.get(..end)).unwrap_or(name)
+        } else if bracketed.is_some() || is_dated(&self.text[start + name.len()..]) {
+            name
+        } else {
+            without_date(name)
+        };
         let number = |prefix: &str| {
             let rest = name.strip_prefix(prefix)?;
             rest.starts_with(|first: char| first.is_ascii_digit()).then_some(rest)

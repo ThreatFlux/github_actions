@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -61,12 +62,13 @@ class PicturesError(RuntimeError):
 
 @dataclass(frozen=True)
 class Target:
-    """The release pull request and the two commits it compares."""
+    """The release pull request, the two commits it compares and the mark of what to show of them."""
 
     repository: str
     pull: int
     base: str
     head: str
+    request: str = ""
 
     @property
     def where(self) -> str:
@@ -103,11 +105,16 @@ def own_comment(target: Target, api: Api) -> dict | None:
 
 def done_marker(target: Target) -> str:
     """Return the first line of the comment that holds the pictures of a commit."""
-    return f"{MARKER} {target.head} -->"
+    return f"{MARKER} {target.head} {target.request} -->"
+
+
+def request_of(commands: list[list[str]], build: str) -> str:
+    """Return a mark of what the pictures show, so that a corrected request gets new ones."""
+    return hashlib.sha256(json.dumps([commands, build.split()]).encode()).hexdigest()[:16]
 
 
 def has_pictures(target: Target, comment: dict | None) -> bool:
-    """Say whether this comment holds the pictures of the commit."""
+    """Say whether this comment holds the requested pictures of the commit."""
     return comment is not None and comment["body"].startswith(done_marker(target))
 
 
@@ -283,9 +290,9 @@ def write_comment(target: Target, body: str, api: Api) -> bool:
 
 def plan(args: argparse.Namespace, api: Api = github) -> int:
     """Report the two commits and whether pictures are needed."""
-    parse_commands(args.commands)
+    request = request_of(parse_commands(args.commands), args.build)
     base = parent_of(args.repository, args.head, api)
-    target = Target(args.repository, args.pull, base, args.head)
+    target = Target(args.repository, args.pull, base, args.head, request)
     needed = not has_pictures(target, own_comment(target, api))
     print(f"Pictures for {target.head} on #{target.pull}: {'needed' if needed else 'already there'}")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
@@ -295,7 +302,8 @@ def plan(args: argparse.Namespace, api: Api = github) -> int:
 
 def publish(args: argparse.Namespace, api: Api = github) -> int:
     """Put the pictures, or the reason why there are none, on the pull request."""
-    target = Target(args.repository, args.pull, args.base, args.head)
+    commands = parse_commands(args.commands)
+    target = Target(args.repository, args.pull, args.base, args.head, request_of(commands, args.build))
     if not is_current(target, api):
         print(f"#{target.pull} no longer proposes {target.head}; its next run makes the pictures")
         return 0
@@ -307,7 +315,7 @@ def publish(args: argparse.Namespace, api: Api = github) -> int:
     try:
         if not args.captured:
             raise PicturesError("building or running the programs failed")
-        runs = read_capture(args.capture, [shlex.join(command) for command in parse_commands(args.commands)])
+        runs = read_capture(args.capture, [shlex.join(command) for command in commands])
         pictures = {side: picture(side, target, runs[side]) for side in SIDES}
         commit = store(target, pictures, args.run_id, api)
         body, failed = pictures_comment(target, commit, runs, args.build, args.run_url), ""
@@ -348,8 +356,8 @@ def main() -> int:
         step.add_argument("--pull", type=int, required=True)
         step.add_argument("--head", type=commit_sha, required=True)
         step.add_argument("--commands", required=True)
+        step.add_argument("--build", default="")
     step.add_argument("--base", type=commit_sha, required=True)
-    step.add_argument("--build", default="")
     step.add_argument("--captured", action="store_true", help="the capture succeeded")
     step.add_argument("--capture", type=Path, required=True)
     step.add_argument("--run-id", required=True)

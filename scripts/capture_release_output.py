@@ -5,10 +5,10 @@ This builds and runs the code of the repository, so it belongs in a job without
 secrets and without a write token. ``release_pictures.py`` draws the result in
 another job.
 
-Each commit is built from a clean copy of the checkout into a target folder of its
-own, so neither build sees what the other one left. Each command runs without a
-shell in empty folders of its own, with an environment that holds nothing of the
-job. A command that keeps running, such as a server, is stopped like with Ctrl+C.
+Each commit is built from a clean copy of the checkout, with target, home and
+temporary folders of its own, so that neither shows what the other one left. Each
+command runs without a shell in empty folders of its own, with an environment that
+holds nothing of the job. A command that keeps running, such as a server, is stopped like with Ctrl+C.
 """
 
 from __future__ import annotations
@@ -26,7 +26,9 @@ import signal
 import subprocess  # nosec B404
 import sys
 import tempfile
+import threading
 from pathlib import Path
+from typing import IO
 
 MAX_COMMANDS = 10
 MAX_OUTPUT = 32 * 1024
@@ -97,39 +99,50 @@ def end_group(process: subprocess.Popen) -> None:
         os.killpg(process.pid, signal.SIGKILL)
 
 
+def keep_start(source: IO[bytes], kept: bytearray) -> None:
+    """Read all output, so that the program never waits, but keep no more than a picture can show."""
+    while chunk := source.read1(65536):
+        kept += chunk[:max(0, MAX_OUTPUT + 1 - len(kept))]
+
+
 def run(arguments: list[str], programs: dict[str, Path], root: Path, seconds: float) -> dict:
     """Run one command in folders of its own below ``root`` and return what it printed."""
     program = programs.get(arguments[0])
     if program is None:
         raise CaptureError(f"the build made no program named {arguments[0]}")
-    home, work = root / "home", root / "work"
-    home.mkdir(parents=True)
-    work.mkdir()
+    home, work, temporary = root / "home", root / "work", root / "tmp"
+    for folder in (home, work, temporary):
+        folder.mkdir(parents=True)
     environment = {
         "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8", "TERM": "dumb",
-        "NO_COLOR": "1", "COLUMNS": "110",
+        "NO_COLOR": "1", "COLUMNS": "110", "TMPDIR": str(temporary),
     }
-    with tempfile.TemporaryFile() as output:
-        # B603: the program is one this repository just built; its own job holds no secret.
-        process = subprocess.Popen(  # nosec B603  # nosemgrep: dangerous-subprocess-use-audit
-            [str(program), *arguments[1:]],  # nosemgrep: dangerous-subprocess-use-tainted-env-args
-            cwd=work, env=environment, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
-        )
-        note = ""
-        try:
-            process.wait(timeout=seconds)
-        except subprocess.TimeoutExpired:
-            note = stop(process, seconds)
-        finally:
-            end_group(process)
-        output.seek(0)
-        raw = output.read(MAX_OUTPUT + 1)
+    # B603: the program is one this repository just built; its own job holds no secret.
+    process = subprocess.Popen(  # nosec B603  # nosemgrep: dangerous-subprocess-use-audit
+        [str(program), *arguments[1:]],  # nosemgrep: dangerous-subprocess-use-tainted-env-args
+        cwd=work, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    raw = bytearray()
+    reader = threading.Thread(target=keep_start, args=(process.stdout, raw), daemon=True)
+    reader.start()
+    note = ""
+    try:
+        process.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        note = stop(process, seconds)
+    finally:
+        end_group(process)
+    # Only a program that left the group can still hold the other end.
+    reader.join(timeout=5)
+    if not reader.is_alive():
+        process.stdout.close()
     code = process.returncode
     names = {number.value: number.name for number in signal.Signals}
     ended = f"exit code {code}" if code >= 0 else f"ended by {names.get(-code, f'signal {-code}')}"
-    shown = {str(work): ".", str(home): "~", str(program.parent): "."}
+    shown = {str(work): ".", str(home): "~", str(temporary): "/tmp", str(program.parent): "."}
     return {
-        "command": shlex.join(arguments), "output": clean(raw, shown), "ended": f"{note}, {ended}" if note else ended,
+        "command": shlex.join(arguments), "output": clean(bytes(raw), shown), "ended": f"{note}, {ended}" if note else ended,
     }
 
 
@@ -166,25 +179,35 @@ def built_programs(messages: str) -> dict[str, Path]:
     return {name: path for name, (_, path) in programs.items()}
 
 
-def build_environment(commit: str) -> dict[str, str]:
-    """Return the environment of a build, without what it says about the run.
+def build_environment(commit: str, folder: Path) -> dict[str, str]:
+    """Return the environment of a build, with folders of its own and without what it says about the run.
 
     Programs can have ``GITHUB_SHA`` in their version. In the job, this variable and
     others like it describe what started the run, which neither build may show.
     """
     kept = {"GITHUB_ACTIONS", "GITHUB_REPOSITORY", "GITHUB_SERVER_URL"}
-    inputs = {"BASE", "HEAD", "COMMANDS", "BUILD"}
+    left_out = {"BASE", "HEAD", "COMMANDS", "BUILD"}
     environment = {
         name: value for name, value in os.environ.items()
-        if name in kept or not (name.startswith("GITHUB_") or name in inputs)
+        if name in kept or not (name.startswith(("GITHUB_", "XDG_")) or name in left_out)
     }
-    return {**environment, "GITHUB_SHA": commit, "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_INCREMENTAL": "0"}
+    # Both builds use the same toolchains and downloaded crates.
+    for name, place in (("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")):
+        environment.setdefault(name, str(Path.home() / place))
+    for name, place in (("HOME", "home"), ("TMPDIR", "tmp")):
+        (folder / place).mkdir()
+        environment[name] = str(folder / place)
+    # A repository can set the build folder apart from the target folder.
+    target = str(folder / "target")
+    return {
+        **environment, "CARGO_TARGET_DIR": target, "CARGO_BUILD_BUILD_DIR": target, "GITHUB_SHA": commit,
+        "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_INCREMENTAL": "0",
+    }
 
 
 def build(source: Path, commit: str, folder: Path, arguments: list[str]) -> dict[str, Path]:
     """Build one commit in a copy of the checkout and return the binaries that this build reports."""
-    environment = build_environment(commit)
-    environment["CARGO_TARGET_DIR"] = str(folder / "target")
+    environment = build_environment(commit, folder)
     checkout = folder / "source"
     shutil.copytree(source, checkout, symlinks=True)
     execute(["git", "checkout", "--quiet", "--force", "--detach", commit], checkout, environment)

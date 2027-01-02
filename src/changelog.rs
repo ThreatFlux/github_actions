@@ -27,7 +27,7 @@ use section::{Section, date_in, definitions, end_of_text, is_dated, sections, ve
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
 /// What the section says when there is neither an entry nor a listed commit.
-const MAINTENANCE_ENTRY: &str = "### Changed\n\n- Maintenance release without functional changes.";
+const MAINTENANCE_ENTRY: &str = "### Changed\n\n- No commit of this release is marked as a feature, a fix or another notable change.";
 
 /// The release that gets a section.
 pub struct Release<'a> {

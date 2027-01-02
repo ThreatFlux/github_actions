@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     changelog,
+    conventional::BumpLevel,
     release::{ReleaseOptions, ReleaseOutcome, ReleaseReport},
 };
 
@@ -67,6 +68,10 @@ fn mock_cargo_files_at_base(server: &mut ServerGuard) -> Vec<Mock> {
 
 /// Accepts the version bump and a changelog whose new section is dated `date`.
 fn mock_proposed_files(server: &mut ServerGuard, date: &str) -> Vec<Mock> {
+    mock_proposed_section(server, &format!("## [0.3.0] - {date}\n\n### Fixed\n\n- A bug."))
+}
+
+fn mock_proposed_section(server: &mut ServerGuard, section: &str) -> Vec<Mock> {
     vec![
         server
             .mock("GET", "/repos/acme/demo/git/commits/basecommitsha")
@@ -83,7 +88,7 @@ fn mock_proposed_files(server: &mut ServerGuard, date: &str) -> Vec<Mock> {
             .mock("POST", "/repos/acme/demo/git/blobs")
             .match_body(Matcher::PartialJsonString(
                 serde_json::json!({
-                    "content": format!("# Changelog\n\n## [Unreleased]\n\n## [0.3.0] - {date}\n\n### Fixed\n\n- A bug.\n\n## [0.2.3] - 2026-01-01\n")
+                    "content": format!("# Changelog\n\n## [Unreleased]\n\n{section}\n\n## [0.2.3] - 2026-01-01\n")
                 })
                 .to_string(),
             ))
@@ -108,12 +113,37 @@ fn propose(server: &ServerGuard, temp_dir: &TempDir) -> ReleaseReport {
 
 #[test]
 fn a_proposal_dates_the_changelog_section_it_releases() {
-    let temp_dir = fixture_repo_with_changelog();
     let mut server = Server::new();
     let _analysis = mock_analysis(&mut server, 2, FEAT_AND_FIX);
-    let _branch = mock_missing_release_branch(&mut server);
-    let _source = mock_changelog_at_base(&mut server, CHANGELOG);
     let files = mock_proposed_files(&mut server, &changelog::today());
+    assert_first_proposal(&mut server, None, CHANGELOG, files);
+}
+
+/// Nothing tells that `Add CSV export` is a feature, so the section claims nothing.
+#[test]
+fn a_forced_proposal_says_when_no_commit_is_listed() {
+    let mut server = Server::new();
+    let commits = r#"{"total_commits":1,"commits":[{"sha":"csvaaaaaaaa","commit":{"message":"Add CSV export"},"parents":[{}]}]}"#;
+    let _analysis = mock_analysis(&mut server, 1, commits);
+    let section = format!(
+        "## [0.3.0] - {}\n\n### Changed\n\n- No commit of this release is marked as a feature, a fix or another notable change.",
+        changelog::today()
+    );
+    let files = mock_proposed_section(&mut server, &section);
+    let source = "# Changelog\n\n## [Unreleased]\n\n## [0.2.3] - 2026-01-01\n";
+    assert_first_proposal(&mut server, Some(BumpLevel::Minor), source, files);
+}
+
+/// Propose 0.3.0 for the first time and expect these `files` in it.
+fn assert_first_proposal(
+    server: &mut ServerGuard,
+    bump: Option<BumpLevel>,
+    source: &str,
+    files: Vec<Mock>,
+) {
+    let temp_dir = fixture_repo_with_changelog();
+    let _branch = mock_missing_release_branch(server);
+    let _source = mock_changelog_at_base(server, source);
     let commit = server
         .mock("POST", "/repos/acme/demo/git/commits")
         .with_status(201)
@@ -132,7 +162,9 @@ fn a_proposal_dates_the_changelog_section_it_releases() {
         .with_body(r#"{"number":88,"html_url":"https://github.com/acme/demo/pull/88"}"#)
         .create();
 
-    let report = propose(&server, &temp_dir);
+    let mut options = proposal_options(&temp_dir);
+    options.bump = bump;
+    let report = publisher(server).release(&options).expect("release report");
 
     assert_eq!(report.outcome, ReleaseOutcome::PullRequestCreated);
     assert!(report.files_updated.iter().any(|file| file.ends_with("CHANGELOG.md")));

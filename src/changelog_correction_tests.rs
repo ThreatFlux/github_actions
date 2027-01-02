@@ -61,7 +61,7 @@ fn a_version_that_was_never_tagged_gives_its_entries_to_the_next_one() {
         ),
         // It is no maintenance release any more.
         (
-            "## [Unreleased]\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n### Changed\n\n- Maintenance release without functional changes.\n\n",
+            "## [Unreleased]\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n### Changed\n\n- No commit of this release is marked as a feature, a fix or another notable change.\n\n",
             "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n- Breaking.\n\n",
         ),
     ]);
@@ -112,7 +112,7 @@ fn a_correction_lists_only_the_commits_when_nobody_wrote_an_entry() {
     for entries in [
         "",
         "### Fixed\n\n<!-- entries go here -->\n",
-        "### Changed\n\n- Maintenance release without functional changes.\n",
+        "### Changed\n\n- No commit of this release is marked as a feature, a fix or another notable change.\n",
         &format!("{list}\n"),
         // The list was put above an empty template.
         &format!("{list}\n\n### Fixed\n\n<!-- entries go here -->\n"),
@@ -318,7 +318,7 @@ fn a_correction_without_unreleased_keeps_the_links_below_the_entries() {
 
 #[test]
 fn a_correction_keeps_links_that_only_an_empty_section_defines() {
-    let source = "## [Unreleased]\n\n- See [#7].\n\n## [0.2.3]\n\n### Changed\n\n[#7]: https://example.com/7\n\n- Maintenance release without functional changes.\n";
+    let source = "## [Unreleased]\n\n- See [#7].\n\n## [0.2.3]\n\n### Changed\n\n[#7]: https://example.com/7\n\n- No commit of this release is marked as a feature, a fix or another notable change.\n";
     assert_eq!(
         corrected(source, CORRECTED).trim_end(),
         "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n- See [#7].\n\n[#7]: https://example.com/7"
@@ -372,5 +372,35 @@ fn a_correction_leaves_a_changelog_without_untagged_versions_to_the_usual_rules(
             last_tag: Some("v0.2.2"),
         };
         assert_eq!(corrected(&source, CORRECTED), date_release(&source, &release));
+    }
+}
+
+/// A prerelease can look like a version with a date.
+#[test]
+fn a_correction_keeps_a_released_prerelease() {
+    let tag = "1.1.0-2026-12-31";
+    let (released, merged) = (Version::parse(tag).expect("version"), Version::new(1, 1, 1));
+    let tag = format!("v{tag}");
+    let untagged = Untagged { released: &released, tag: &tag, merged: &merged };
+    let release = Release {
+        version: "1.2.0",
+        date: DATE,
+        notes: CORRECTED,
+        tag_prefix: "v",
+        last_tag: Some(&tag),
+    };
+    for heading in [
+        "[1.1.0-2026-12-31](https://example.com/tag/v1.1.0-2026-12-31) - 2026-12-31",
+        "[1.1.0-2026-12-31] - 2026-12-31",
+        "1.1.0-2026-12-31 (2026-12-31)",
+        "v1.1.0-2026-12-31",
+        "**1.1.0-2026-12-31**",
+    ] {
+        let shipped = format!("## {heading}\n\n- Shipped preview.\n");
+        let source = format!("## [Unreleased]\n\n- New.\n\n## [1.1.1]\n\n- Fix.\n\n{shipped}");
+        assert_eq!(
+            date_corrected_release(&source, &untagged, &release),
+            format!("## [Unreleased]\n\n## [1.2.0] - 2027-01-02\n\n- New.\n\n- Fix.\n\n{shipped}")
+        );
     }
 }

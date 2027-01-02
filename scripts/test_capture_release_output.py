@@ -77,11 +77,25 @@ class RunTests(unittest.TestCase):
                 self.program(f"os.kill(os.getpid(), {int(number)})")
                 self.assertEqual(run(["demo"], self.programs, self.root / name, 30)["ended"], f"ended by {name}")
 
+    def test_a_program_can_open_its_output_again(self):
+        self.program(
+            "print('first', flush=True)\nwith open('/dev/stdout', 'w') as again: again.write('second\\n')\nprint('third')")
+        self.assertEqual(run(["demo"], self.programs, self.root, 30)["output"], "first\nsecond\nthird")
+
+    def test_endless_output_is_read_but_not_kept(self):
+        self.program("line = b'x' * 99 + b'\\n'\nwhile True: os.write(1, line * 100)")
+        kept = bytearray()
+        with mock.patch.object(capture, "bytearray", return_value=kept, create=True):
+            result = run(["demo"], self.programs, self.root, 1)
+        self.assertEqual(len(kept), capture.MAX_OUTPUT + 1)
+        self.assertTrue(result["output"].endswith(capture.CUT))
+        self.assertIn("stopped with Ctrl+C", result["ended"])
+
     def test_a_program_sees_nothing_of_the_job(self):
         self.program("print(sorted(os.environ), os.getcwd(), os.environ['HOME'], repr(sys.stdin.read()), os.listdir())")
         with mock.patch.dict(os.environ, {"GITHUB_RUN_ID": "1", "GITHUB_ENV": "/x"}):
             output = run(["demo"], self.programs, self.root, 30)["output"]
-        names = ["COLUMNS", "HOME", "LANG", "NO_COLOR", "PATH", "TERM"]
+        names = ["COLUMNS", "HOME", "LANG", "NO_COLOR", "PATH", "TERM", "TMPDIR"]
         self.assertEqual(output.replace("'LC_CTYPE', ", ""), f"{names} . ~ '' []")
 
     def test_a_server_is_stopped_with_an_interrupt(self):
@@ -126,13 +140,14 @@ class RunTests(unittest.TestCase):
 
     def test_every_command_starts_with_empty_folders(self):
         self.program(
-            "home = os.environ['HOME']; print(os.listdir(), os.listdir(home))\n"
-            "open('work.toml', 'w').close(); open(f'{home}/home.toml', 'w').close()"
+            "import tempfile\nfolders = ['.', os.environ['HOME'], tempfile.gettempdir()]\n"
+            "print(*(os.listdir(folder) for folder in folders), folders[2])\n"
+            "for folder in folders: open(f'{folder}/demo.pid', 'w').close()"
         )
         commits = {"before": SHA, "after": "b" * 40}
         with mock.patch.object(capture, "build", return_value=self.programs):
             runs = capture.capture(self.root, commits, [["demo"], ["demo"]], [], 30)
-        self.assertEqual({entry["output"] for entries in runs.values() for entry in entries}, {"[] []"})
+        self.assertEqual({entry["output"] for entries in runs.values() for entry in entries}, {"[] [] [] /tmp"})
         self.assertEqual([len(entries) for entries in runs.values()], [2, 2])
 
 
@@ -175,6 +190,7 @@ class CaptureTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
         self.source = self.root / "source"
+        self.extra = ("", "")
         (self.source / "src/bin").mkdir(parents=True)
         self.git("init", "-q")
         (self.source / "src/bin/demo.rs").write_text(
@@ -192,9 +208,9 @@ class CaptureTests(unittest.TestCase):
     def release(self, version):
         """Commit a version and return the commit."""
         (self.source / "Cargo.toml").write_text(
-            f'[package]\nname = "demo"\nversion = "{version}"\nedition = "2021"\n\n[workspace]\n', encoding="utf-8")
+            f'[package]\nname = "demo"\nversion = "{version}"\nedition = "2021"\n\n[workspace]\n{self.extra[0]}', encoding="utf-8")
         (self.source / "Cargo.lock").write_text(
-            f'version = 4\n\n[[package]]\nname = "demo"\nversion = "{version}"\n', encoding="utf-8")
+            f'version = 4\n\n[[package]]\nname = "demo"\nversion = "{version}"\n{self.extra[1]}', encoding="utf-8")
         self.git("add", ".")
         self.git("commit", "-qm", version)
         return self.git("rev-parse", "HEAD")
@@ -224,21 +240,23 @@ class CaptureTests(unittest.TestCase):
 
     def test_a_build_script_leaves_nothing_for_the_other_commit(self):
         (self.source / ".gitignore").write_text("VERSION\n", encoding="utf-8")
-        (self.source / "build.rs").write_text("""use std::{env, fs, path::Path};
+        (self.source / "build.rs").write_text("""use std::{env, fs, path::PathBuf};
 
 fn main() {
-    let version = env!("CARGO_PKG_VERSION");
-    let target = env::var("CARGO_TARGET_DIR").unwrap();
-    for file in [Path::new("VERSION"), &Path::new(&target).join("VERSION")] {
+    let folder = |name| PathBuf::from(env::var(name).unwrap());
+    let folders = [PathBuf::new(), folder("CARGO_TARGET_DIR"), folder("HOME"), env::temp_dir()];
+    let kept = folders.map(|folder| {
+        let file = folder.join("VERSION");
         if !file.exists() {
-            fs::write(file, version).unwrap();
+            fs::write(&file, env!("CARGO_PKG_VERSION")).unwrap();
         }
-    }
-    println!("cargo:rustc-env=KEPT={}", fs::read_to_string(Path::new(&target).join("VERSION")).unwrap());
+        fs::read_to_string(file).unwrap()
+    });
+    println!("cargo:rustc-env=KEPT={}", kept.join(" "));
 }
 """, encoding="utf-8")
         (self.source / "src/bin/demo.rs").write_text("""fn main() {
-    println!("demo {} {} {}", include_str!("../../VERSION"), env!("KEPT"), env!("CARGO_MANIFEST_DIR"));
+    println!("{} {}", env!("CARGO_MANIFEST_DIR"), env!("KEPT"));
 }
 """, encoding="utf-8")
         self.commits = [self.release(version) for version in ("1.2.0", "1.3.0")]
@@ -247,9 +265,32 @@ fn main() {
         status, log, runs = self.capture("--commands", "demo --version")
         self.assertEqual(status, 0, log)
         before, after = (runs[side][0]["output"].split() for side in ("before", "after"))
-        self.assertEqual([before[:3], after[:3]], [["demo", "1.2.0", "1.2.0"], ["demo", "1.3.0", "1.3.0"]])
-        self.assertEqual(before[3], after[3])
+        self.assertEqual([before[1:], after[1:]], [["1.2.0"] * 4, ["1.3.0"] * 4])
+        self.assertEqual(before[0], after[0])
         self.assertEqual((self.source / "VERSION").read_text(encoding="utf-8"), "0.1.0")
+
+    def test_a_build_folder_of_the_repository_is_not_shared(self):
+        # Nothing in this package changes, so cargo would take it from there.
+        (self.source / "info/src").mkdir(parents=True)
+        (self.source / "info/Cargo.toml").write_text(
+            '[package]\nname = "info"\nversion = "0.1.0"\nedition = "2021"\n', encoding="utf-8")
+        (self.source / "info/src/lib.rs").write_text(
+            'pub const COMMIT: &str = env!("COMMIT");\n', encoding="utf-8")
+        (self.source / "info/build.rs").write_text("""fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rustc-env=COMMIT={}", std::env::var("GITHUB_SHA").unwrap());
+}
+""", encoding="utf-8")
+        (self.source / ".cargo").mkdir()
+        (self.source / ".cargo/config.toml").write_text(
+            f'[build]\nbuild-dir = "{self.root}/shared"\n', encoding="utf-8")
+        (self.source / "src/bin/demo.rs").write_text('fn main() { println!("{}", info::COMMIT); }\n', encoding="utf-8")
+        self.extra = ('[dependencies]\ninfo = { path = "info" }\n',
+                      'dependencies = ["info"]\n\n[[package]]\nname = "info"\nversion = "0.1.0"\n')
+        self.commits = [self.release(version) for version in ("1.2.0", "1.3.0")]
+        status, log, runs = self.capture("--commands", "demo")
+        self.assertEqual(status, 0, log)
+        self.assertEqual([runs[side][0]["output"] for side in ("before", "after")], self.commits)
 
     def test_a_program_shows_the_commit_it_is_built_from(self):
         (self.source / "src/bin/demo.rs").write_text("""fn main() {

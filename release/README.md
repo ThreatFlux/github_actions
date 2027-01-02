@@ -140,6 +140,8 @@ take the release notes from it.
   its heading stay as written. A section that is there, with or without a date,
   decides what the version holds: entries under `## [Unreleased]` stay there for
   a later version. One without date and entries lists the commits.
+- When no commit of the release has a type that the notes list, such as `feat:`
+  or `fix:`, and nobody wrote an entry, the section says so.
 - When a merged version was too low for its changes and never got a tag, the
   entries of its section go to the version that replaces it, and the comparison
   starts at the last tag. If nobody wrote about the later commits, the section
@@ -152,8 +154,8 @@ take the release notes from it.
   list, a code block or a comment. Another version below a smaller heading, such
   as `### 1.0.1`, is no part of the section above it.
 - A `[Unreleased]: …/compare/vA.B.C...HEAD` link moves to the new version, and
-  the version gets its own comparison link, which starts at the last tag. It gets
-  none when its heading already links somewhere, as in `[1.2.3](https://…)`.
+  the version gets its own comparison link, which starts at the last tag. That
+  needs a heading with the version in brackets and no address, as in `[1.2.3]`.
 
 The date is the day, in UTC, on which this version was first proposed on the same
 base commit. When the base branch moves on, the next run proposes the release
@@ -197,11 +199,14 @@ folder of its own. A new commit on the pull request gets new pictures.
 
 - Give one to ten commands. Lines that are empty or start with `#` do not count.
   Any other number, or a line that is no such command, fails the run.
+- Each build and each command has home and temporary folders of its own. What one
+  writes to a fixed path elsewhere, such as `/tmp/my-cli.pid`, the next one sees.
 - Each command starts with the name of a binary that the build makes, not of an
   example or a test. It runs without a shell in empty folders of its own, with
   no settings, keys or input. One that keeps running, such as a server, is
   stopped like with Ctrl+C after ten seconds. Do not give one that puts itself in
-  the background: it can outlive its turn and disturb the next one.
+  the background: it can outlive its turn and disturb the next one. Nor can one
+  run here that needs a dynamic library that the repository builds.
 - Long output is shortened, and a note says so. Every command and how it ended
   stay visible.
 - The programs are built and run in a job of their own. That job has no secret,
