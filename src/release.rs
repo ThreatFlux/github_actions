@@ -751,7 +751,7 @@ impl ReleasePublisher {
             return Ok(None);
         }
         let source = self.file_at_commit(options, changelog, proposal)?;
-        Ok(source.and_then(|source| changelog::release_date(&source, version)))
+        Ok(source.and_then(|source| changelog::release_date(&source, version, &options.tag_prefix)))
     }
 
     /// The text of a file of the checkout as it is at `commit`.

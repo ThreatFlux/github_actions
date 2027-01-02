@@ -7,17 +7,19 @@ use regex::Regex;
 
 use super::without_blank_lines;
 
-/// What a heading can end with instead of a date.
+/// What a heading can end with instead of a date, and what stands before that.
 const STATUS: &str = concat!(
-    r"(?i)[\s(:\\\u{2013}\u{2014}-]+(?:unreleased|tbd|tba|pending|planned|in progress",
-    r"|(?:\d{4}|[yx?]{4})-(?:\d\d|mm|xx|\?\?)-(?:dd|xx|\?\?))\)?$",
+    r"(?:unreleased|tbd|tba|pending|planned|in progress",
+    r"|(?:\d{4}|[yx?]{4})-(?:\d\d|mm|xx|\?\?)-(?:dd|xx|\?\?))",
 );
+const SEPARATOR: &str = r"[\s(:,/|\\\u{2013}\u{2014}-]+";
 
-/// The same in brackets, which can be a link: `[Unreleased]` or `[Unreleased](address)`.
-const LINKED_STATUS: &str = concat!(
-    r"(?i)[\s(:\\\u{2013}\u{2014}-]+\[(?:unreleased|tbd|tba|pending|planned|in progress",
-    r"|(?:\d{4}|[yx?]{4})-(?:\d\d|mm|xx|\?\?)-(?:dd|xx|\?\?))\](?:\[[^\]]*\]|\([^)]*\))?\)?$",
-);
+/// A link, or emphasis, right in a heading and what readers see of it.
+struct Mark {
+    range: Range<usize>,
+    label: String,
+    is_link: bool,
+}
 
 /// One `##` section: its heading, what that says and where its text ends.
 pub(super) struct Section {
@@ -25,7 +27,9 @@ pub(super) struct Section {
     /// The heading as readers see it, and where its source is without the marks.
     pub(super) text: String,
     pub(super) content: Range<usize>,
-    pub(super) has_link: bool,
+    marks: Vec<Mark>,
+    /// Whether there is one inside another mark.
+    has_inner_link: bool,
     /// Where the plain text at the end of the heading starts, outside any mark.
     pub(super) last_text: Option<usize>,
     /// The end of the last block, without link definitions below it.
@@ -33,20 +37,24 @@ pub(super) struct Section {
     pub(super) has_text: bool,
     pub(super) html: String,
     pub(super) closed: bool,
+    /// What a tag has before the version. A heading can have it too.
+    tag_prefix: String,
 }
 
 impl Section {
-    pub(super) const fn new(heading: Range<usize>) -> Self {
+    fn new(heading: Range<usize>, tag_prefix: &str) -> Self {
         Self {
             text: String::new(),
             content: heading.end..heading.start,
-            has_link: false,
+            marks: Vec::new(),
+            has_inner_link: false,
             last_text: None,
             end: heading.end,
             heading,
             has_text: false,
             html: String::new(),
             closed: false,
+            tag_prefix: tag_prefix.to_owned(),
         }
     }
 
@@ -88,8 +96,19 @@ impl Section {
         }
         match event {
             Event::Start(Tag::Heading { .. }) => return,
-            Event::Start(Tag::Link { .. }) => self.has_link = true,
-            Event::Text(text) | Event::Code(text) => self.text.push_str(text),
+            Event::Start(tag @ (Tag::Link { .. } | Tag::Emphasis | Tag::Strong)) if depth == 2 => {
+                let is_link = matches!(tag, Tag::Link { .. });
+                self.marks.push(Mark { range: range.clone(), label: String::new(), is_link });
+            }
+            Event::Start(Tag::Link { .. }) => self.has_inner_link = true,
+            Event::Text(text) | Event::Code(text) => {
+                self.text.push_str(text);
+                if let Some(mark) = self.marks.last_mut()
+                    && mark.range.end >= range.end
+                {
+                    mark.label.push_str(text);
+                }
+            }
             Event::SoftBreak | Event::HardBreak => self.text.push(' '),
             _ => {}
         }
@@ -102,7 +121,9 @@ impl Section {
     pub(super) fn name(&self) -> &str {
         let title = self.text.trim();
         let title = match title.split_once(' ') {
-            Some(("Version" | "Release", rest)) => rest.trim_start(),
+            Some((word, rest)) if matches!(word.to_lowercase().as_str(), "version" | "release") => {
+                rest.trim_start()
+            }
             _ => title,
         };
         let ends = |at: char| at.is_whitespace() || ":,;()\u{2013}\u{2014}".contains(at);
@@ -110,10 +131,27 @@ impl Section {
             .strip_prefix('[')
             .map_or_else(|| title.split(ends).next(), |rest| rest.split(']').next())
             .unwrap_or_default();
-        match name.strip_prefix('v') {
-            Some(rest) if rest.starts_with(|first: char| first.is_ascii_digit()) => rest,
-            _ => name,
-        }
+        let number = |prefix: &str| {
+            let rest = name.strip_prefix(prefix)?;
+            rest.starts_with(|first: char| first.is_ascii_digit()).then_some(rest)
+        };
+        number(&self.tag_prefix).or_else(|| number("v")).unwrap_or(name)
+    }
+
+    /// Whether the heading names a version, and not `1.0 compatibility`.
+    fn is_version(&self) -> bool {
+        let number = |part: &str| !part.is_empty() && part.bytes().all(|at| at.is_ascii_digit());
+        let parts: Vec<&str> = self.name().splitn(3, '.').collect();
+        let (full, short) = match parts[..] {
+            [major, minor, patch] => {
+                let patch = patch.starts_with(|first: char| first.is_ascii_digit());
+                (number(major) && number(minor) && patch, false)
+            }
+            [major, minor] => (false, number(major) && number(minor)),
+            _ => (false, false),
+        };
+        let rest = self.after_name();
+        full || short && (rest.trim_matches([']', ' ']).is_empty() || is_dated(rest))
     }
 
     /// The heading without the version, which can look like a date: `2027.1.0`.
@@ -145,6 +183,18 @@ impl Section {
         format!("{newline}{list}{newline}{gap}")
     }
 
+    /// Where a status at the end of the heading starts that is a link or emphasized,
+    /// such as `[Unreleased]` with an address.
+    fn marked_status(&self, source: &str) -> Option<usize> {
+        let mark = self.marks.last()?;
+        let is_status = Regex::new(&format!("(?i)^{STATUS}$")).ok()?.is_match(&mark.label);
+        let after = source.get(mark.whole(source)..self.content.end).unwrap_or_default();
+        let separator = Regex::new(&format!("{SEPARATOR}$")).ok()?;
+        let found = separator.find(&source[self.content.start..mark.range.start])?;
+        let is_last = matches!(after.trim(), "" | ")");
+        (is_status && is_last).then_some(self.content.start + found.start())
+    }
+
     /// What to replace to give the heading a date. Only a word like `Unreleased`
     /// or `YYYY-MM-DD` at its end makes way; links, emphasis and a title are not touched.
     pub(super) fn date_edit(
@@ -153,26 +203,31 @@ impl Section {
         date: &str,
         newline: &str,
     ) -> (Range<usize>, String) {
-        // The parser leaves the empty brackets of `[1.1.0][]` out.
-        let empty = if source[self.content.end..].starts_with("[]") { 2 } else { 0 };
-        let all = self.content.start..self.content.end + empty;
-        let heading = &source[all.clone()];
-        let status = |pattern: &str, from: usize| {
-            let found = Regex::new(pattern).ok()?.find(heading.get(from..)?)?;
-            Some(self.content.start + from + found.start())
-        };
-        // With a link of its own, `[Unreleased]` is no plain text any more.
-        let end = self
-            .last_text
-            .and_then(|at| status(STATUS, at - self.content.start))
-            .or_else(|| status(LINKED_STATUS, 0))
-            .unwrap_or(all.end);
+        let all = self.content.end.max(self.marks.last().map_or(0, |mark| mark.whole(source)));
+        let marked = self.marked_status(source);
+        // Brackets without an address are text, also in `[Unreleased][]`.
+        let plain = self.last_text.and_then(|at| {
+            let status =
+                format!(r"(?i){SEPARATOR}(?:\\?\[{STATUS}\\?\](?:\[[^\]]*\])?|{STATUS})\)?$");
+            Some(at + Regex::new(&status).ok()?.find(&source[at..all])?.start())
+        });
+        let end = marked.or(plain).unwrap_or(all);
+        let has_link = |mark: &Mark| mark.is_link && mark.range.start < end;
+        let has_link = self.has_inner_link || self.marks.iter().any(has_link);
         let content = &source[self.content.start..end];
         let version = content.trim_start_matches('[').trim_end_matches(']').trim_start_matches('v');
-        if !self.has_link && version == self.name() {
+        if !has_link && version == self.name() {
             return (self.heading.clone(), format!("## [{version}] - {date}{newline}"));
         }
-        (end..all.end, format!(" - {date}"))
+        (end..all, format!(" - {date}"))
+    }
+}
+
+impl Mark {
+    /// Its end. The parser leaves the empty brackets of `[1.1.0][]` out.
+    fn whole(&self, source: &str) -> usize {
+        let brackets = self.is_link && source[self.range.end..].starts_with("[]");
+        self.range.end + if brackets { 2 } else { 0 }
     }
 }
 
@@ -187,9 +242,42 @@ fn shows_something(html: &str) -> bool {
         || !tag.replace_all(&html, "").trim().is_empty()
 }
 
+/// The headings of the document itself, each with its level.
+fn headings(source: &str, tag_prefix: &str) -> Vec<(HeadingLevel, Section)> {
+    let mut headings: Vec<(HeadingLevel, Section)> = Vec::new();
+    let mut depth = 0_usize;
+    let mut inside = false;
+    for (event, range) in Parser::new_ext(source, Options::empty()).into_offset_iter() {
+        if depth == 0 {
+            let level = top_level_heading(&event);
+            inside = level.is_some();
+            headings.extend(level.map(|level| (level, Section::new(range.clone(), tag_prefix))));
+        }
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
+        if let Some((_, heading)) = headings.last_mut().filter(|_| inside && depth > 0) {
+            heading.read_heading(&event, range, depth);
+        }
+    }
+    headings
+}
+
+/// The headings that name a version, whatever their level is.
+pub(super) fn versions(source: &str, tag_prefix: &str) -> Vec<(HeadingLevel, Section)> {
+    let mut headings = headings(source, tag_prefix);
+    headings.retain(|(_, heading)| heading.is_version());
+    headings
+}
+
 /// Read the `##` sections as Markdown, so that headings in code blocks, comments,
-/// quotes and lists do not count.
-pub(super) fn sections(source: &str) -> Vec<Section> {
+/// quotes and lists do not count. Another version under a smaller heading, as some
+/// tools write patch releases, is no part of the section above it.
+pub(super) fn sections(source: &str, tag_prefix: &str) -> Vec<Section> {
+    let versions = versions(source, tag_prefix);
+    let versions: Vec<usize> = versions.iter().map(|(_, heading)| heading.heading.start).collect();
     let mut sections: Vec<Section> = Vec::new();
     // How many blocks and inline marks the events are in, and the level of the
     // outermost one if it is a heading.
@@ -199,7 +287,12 @@ pub(super) fn sections(source: &str) -> Vec<Section> {
         if depth == 0 {
             heading = top_level_heading(&event);
             if heading == Some(HeadingLevel::H2) {
-                sections.push(Section::new(range.clone()));
+                sections.push(Section::new(range.clone(), tag_prefix));
+            } else if heading.is_some()
+                && versions.contains(&range.start)
+                && let Some(section) = sections.last_mut()
+            {
+                section.closed = true;
             }
         }
         match event {
@@ -211,19 +304,29 @@ pub(super) fn sections(source: &str) -> Vec<Section> {
             section.read(&event, range, depth, heading);
         }
     }
-    // A list can include the definitions below it. The last one goes first.
+    // A list can include the definitions below it.
+    let definitions = definitions(source);
+    for section in &mut sections {
+        section.end = end_of_text(source, &definitions, section.heading.end..section.end);
+    }
+    sections
+}
+
+/// Where the link definitions are. The last one comes first.
+pub(super) fn definitions(source: &str) -> Vec<Range<usize>> {
     let parser = Parser::new_ext(source, Options::empty());
     let mut definitions: Vec<_> =
         parser.reference_definitions().iter().map(|(_, link)| link.span.clone()).collect();
     definitions.sort_by_key(|span| std::cmp::Reverse(span.start));
-    for section in &mut sections {
-        for span in definitions.iter().filter(|span| span.start >= section.heading.end) {
-            if span.end <= section.end && source[span.end..section.end].trim().is_empty() {
-                section.end = span.start;
-            }
-        }
-    }
-    sections
+    definitions
+}
+
+/// The end of this part without the link definitions at its end.
+pub(super) fn end_of_text(source: &str, definitions: &[Range<usize>], part: Range<usize>) -> usize {
+    definitions.iter().filter(|span| span.start >= part.start).fold(part.end, |end, span| {
+        let is_last = span.end <= end && source[span.end..end].trim().is_empty();
+        if is_last { span.start } else { end }
+    })
 }
 
 const fn top_level_heading(event: &Event) -> Option<HeadingLevel> {
@@ -238,12 +341,13 @@ pub(super) fn date_in(heading: &str) -> Option<String> {
     date.find(heading).map(|found| found.as_str().to_owned())
 }
 
-/// Whether the heading has a date, also one like `January 1, 2027` or `2027/01/01`.
+/// Whether the heading has a date, also one like `January 1, 2027` or `31.12.2026`.
 pub(super) fn is_dated(heading: &str) -> bool {
     let written = Regex::new(concat!(
-        r"(?i)\b\d{4}[/.]\d\d?[/.]\d\d?\b",
-        r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+",
-        r"(?:\d\d?(?:st|nd|rd|th)?,?\s+)?\d{4}\b",
+        r"(?i)\b(?:\d{4}[-/.]\d\d?[-/.]\d\d?|\d\d?[-/.]\d\d?[-/.]\d{4}|\d{4}-\d\d",
+        r"|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?",
+        r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?[\s-]+",
+        r"(?:\d\d?(?:st|nd|rd|th)?,?\s+)?\d{4})\b",
     ));
-    date_in(heading).is_some() || written.is_ok_and(|written| written.is_match(heading))
+    written.is_ok_and(|written| written.is_match(heading))
 }

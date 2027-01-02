@@ -10,8 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use regex::Regex;
+use semver::Version;
 
 #[path = "changelog_correction.rs"]
 mod correction;
@@ -22,8 +21,8 @@ mod section;
 
 pub use correction::Untagged;
 use correction::reopen;
-use links::update_compare_links;
-use section::{Section, date_in, is_dated, sections};
+use links::{labels, update_compare_links};
+use section::{Section, date_in, definitions, end_of_text, is_dated, sections, versions};
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
@@ -62,23 +61,27 @@ pub fn date_corrected_release(source: &str, untagged: &Untagged, release: &Relea
 fn date_section(source: &str, release: &Release, correction: Option<bool>) -> String {
     let &Release { version, date, notes, tag_prefix, .. } = release;
     let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
-    let sections = sections(source);
+    let sections = sections(source, tag_prefix);
     let commits = |section: &Section| {
         let silent = section.has_entries() && correction != Some(true);
         if silent { String::new() } else { section.list_below(source, &listed(notes, newline)) }
     };
     if let Some(section) = sections.iter().find(|section| section.name() == version) {
+        // Brackets without a link of their own can use a comparison to link to.
+        let label = |text: &str| {
+            let mut labels = labels(version, tag_prefix).into_iter();
+            labels.find(|label| text.contains(&format!("[{label}]")))
+        };
+        let own = label(&section.text);
         let (range, text) = match (is_dated(section.after_name()), correction) {
-            (true, None) => return source.to_owned(),
+            (true, None) => return update_compare_links(source, release, own.as_deref(), newline),
             (true, _) => (section.heading.start..section.heading.start, String::new()),
             (false, _) => section.date_edit(source, date, newline),
         };
-        // Brackets without a link of their own can use a comparison to link to.
-        let brackets = format!("[{version}]");
-        let own = text.contains(&brackets) || section.text.contains(&brackets);
+        let own = label(&text).or(own);
         let dated = insert(source, section.heading.end, &commits(section));
         let dated = replace(&dated, &range, &text);
-        return update_compare_links(&dated, release, own, newline);
+        return update_compare_links(&dated, release, own.as_deref(), newline);
     }
 
     let heading = format!("## [{version}] - {date}{newline}");
@@ -91,10 +94,8 @@ fn date_section(source: &str, release: &Release, correction: Option<bool>) -> St
         }
         _ => {
             let entries = listed(notes, newline);
-            let at = unreleased.map_or_else(
-                || first_version(source, tag_prefix).unwrap_or(source.len()),
-                |section| section.end,
-            );
+            let at = unreleased
+                .map_or_else(|| place_for(version, source, tag_prefix), |section| section.end);
             let before = source[..at].trim_end();
             let after = source[at..].trim_start();
             let gap = if before.is_empty() { String::new() } else { newline.repeat(2) };
@@ -102,38 +103,21 @@ fn date_section(source: &str, release: &Release, correction: Option<bool>) -> St
             format!("{before}{gap}{heading}{newline}{entries}{newline}{rest}")
         }
     };
-    update_compare_links(&dated, release, true, newline)
+    update_compare_links(&dated, release, Some(version), newline)
 }
 
-/// Where the first heading of a version starts, whatever its level is. What an
-/// introduction says under headings of its own stays above the new section.
-fn first_version(source: &str, tag_prefix: &str) -> Option<usize> {
-    let number = Regex::new(r"^\d+\.\d+").ok()?;
-    let mut depth = 0_usize;
-    let mut current: Option<Section> = None;
-    for (event, range) in Parser::new_ext(source, Options::empty()).into_offset_iter() {
-        match event {
-            Event::Start(Tag::Heading { .. }) if depth == 0 => current = Some(Section::new(range)),
-            Event::End(TagEnd::Heading(_)) if depth == 1 => {
-                let heading = current.take()?;
-                let name = heading.name();
-                if number.is_match(name.strip_prefix(tag_prefix).unwrap_or(name)) {
-                    return Some(heading.heading.start);
-                }
-            }
-            _ => {
-                if let Some(heading) = &mut current {
-                    heading.read_heading(&event, range, depth);
-                }
-            }
-        }
-        match event {
-            Event::Start(_) => depth += 1,
-            Event::End(_) => depth -= 1,
-            _ => {}
-        }
-    }
-    None
+/// Where a section for `version` goes without `Unreleased`: above the newest version
+/// before it, whatever the level of that heading is. An introduction with headings
+/// of its own and the sections of later versions stay above it.
+fn place_for(version: &str, source: &str, tag_prefix: &str) -> usize {
+    let later = |name: &str| {
+        Version::parse(name).ok().zip(Version::parse(version).ok()).is_some_and(|(a, b)| a > b)
+    };
+    let versions = versions(source, tag_prefix);
+    versions.iter().find(|(_, heading)| !later(heading.name())).map_or_else(
+        || end_of_text(source, &definitions(source), 0..source.len()),
+        |(_, heading)| heading.heading.start,
+    )
 }
 
 /// The commits of a release, for a section without entries.
@@ -143,8 +127,8 @@ fn listed(notes: &str, newline: &str) -> String {
 }
 
 /// The date in the heading of the section for `version`.
-pub fn release_date(source: &str, version: &str) -> Option<String> {
-    sections(source)
+pub fn release_date(source: &str, version: &str, tag_prefix: &str) -> Option<String> {
+    sections(source, tag_prefix)
         .iter()
         .find(|section| section.name() == version)
         .and_then(|section| date_in(section.after_name()))

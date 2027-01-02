@@ -9,7 +9,7 @@ use super::{
     MAINTENANCE_ENTRY, Release,
     links::{compare_from_tag, without_compare_link},
     replace,
-    section::{Section, sections},
+    section::{Section, definitions, sections},
     without_blank_lines,
 };
 
@@ -60,11 +60,22 @@ fn written(body: &str, listed: &[&str]) -> String {
     }
     kept.truncate(heading.filter(|_| emptied).unwrap_or(kept.len()));
     let text = without_blank_lines(&kept.concat()).to_owned();
-    let shown = sections(&format!("## Entries\n\n{text}")).iter().any(Section::has_entries);
+    if shows(&text) {
+        return text;
+    }
     // Other sections can use a link that is defined in this one.
-    let parser = Parser::new_ext(&text, Options::empty());
-    let defines = parser.reference_definitions().iter().next().is_some();
-    if shown || defines { text } else { String::new() }
+    let definitions = definitions(&text);
+    definitions
+        .iter()
+        .rev()
+        .map(|span| text[span.clone()].trim_end())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whether readers see an entry in this part of a section.
+fn shows(text: &str) -> bool {
+    sections(&format!("## Entries\n\n{text}"), "").iter().any(Section::has_entries)
 }
 
 /// Where the headings and the `listed` items of a section start. Lines that only
@@ -109,8 +120,10 @@ fn paragraphs(entries: &[String], before: &str, newline: &str) -> String {
     for entries in entries {
         let headings = |text: &str| Lines::find(text, &[]).headings;
         let last = headings(&above).last().map(|&start| above[start..].lines().next());
-        let title = last.is_some_and(|last| last.map(str::trim_end) != Some(CHANGED))
-            && headings(entries).first() != Some(&0);
+        let changed = last.map(|last| last.map(|last| last.trim_end_matches(['#', ' ', '\r'])));
+        // Comments and link definitions can stand above the first subheading too.
+        let first = headings(entries).first().copied().unwrap_or(entries.len());
+        let title = changed.is_some_and(|last| last != Some(CHANGED)) && shows(&entries[..first]);
         let separator = if title {
             format!("{CHANGED}{blank}")
         } else if joins_block(&above, entries) {
@@ -193,7 +206,7 @@ fn first_line_length(text: &str) -> usize {
 pub(super) fn reopen(source: &str, untagged: &Untagged, release: &Release) -> (String, bool) {
     let &Release { version: next, notes, tag_prefix, .. } = release;
     let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
-    let sections = sections(source);
+    let sections = sections(source, tag_prefix);
     let (mut stale, others): (Vec<_>, Vec<_>) =
         sections.iter().partition(|section| untagged.holds(section.name()));
     let receiver = others
@@ -236,5 +249,5 @@ pub(super) fn reopen(source: &str, untagged: &Untagged, release: &Release) -> (S
         text = without_compare_link(&text, section.name(), tag_prefix);
     }
     let list_commits = !described && !entries.is_empty() && !notes.trim().is_empty();
-    (compare_from_tag(&text, untagged, release), list_commits)
+    (compare_from_tag(&text, untagged, tag_prefix), list_commits)
 }

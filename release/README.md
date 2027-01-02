@@ -134,8 +134,11 @@ take the release notes from it.
   that older versions already released before you set this input.
 - Without any entry, the section lists the commits of the release, as the
   release notes do. Empty subheadings and comments are not entries.
-- A section for the version that already has a date stays as it is. One without
-  a date gets it, and links and emphasis in its heading stay as written.
+- A section for the version that already has a date keeps it and its text. One
+  without a date gets it in place of a word like `TBD`, and links and emphasis in
+  its heading stay as written. A section that is there, with or without a date,
+  decides what the version holds: entries under `## [Unreleased]` stay there for
+  a later version. One without date and entries lists the commits.
 - When a merged version was too low for its changes and never got a tag, the
   entries of its section go to the version that replaces it, and the comparison
   starts at the last tag. If nobody wrote about the later commits, the section
@@ -143,9 +146,10 @@ take the release notes from it.
   `### Changed` where they would be read as part of another one. All this also
   completes a section for that version that already has a date, which it keeps.
 - Without an `Unreleased` section, the new one goes above the heading of the
-  newest version, whatever the level of that heading is.
+  newest earlier version, whatever the level of that heading is.
 - Only `##` headings of the document itself are sections, not those in a quote, a
-  list, a code block or a comment.
+  list, a code block or a comment. Another version below a smaller heading, such
+  as `### 1.0.1`, is no part of the section above it.
 - A `[Unreleased]: …/compare/vA.B.C...HEAD` link moves to the new version, and
   the version gets its own comparison link, which starts at the last tag.
 

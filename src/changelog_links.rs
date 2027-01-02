@@ -6,26 +6,25 @@ use pulldown_cmark::{Options, Parser};
 use regex::Regex;
 use semver::Version;
 
-use super::{Release, Untagged, replace};
+use super::{Release, Untagged, replace, section::definitions};
 
-/// Let the comparisons of `Unreleased` and the new version start at the last tag,
-/// if they start at an untagged version.
-pub(super) fn compare_from_tag(source: &str, untagged: &Untagged, release: &Release) -> String {
+/// How a link definition can name this version: `1.2.3`, `v1.2.3` or like its tag.
+pub(super) fn labels(version: &str, tag_prefix: &str) -> [String; 3] {
+    [version.to_owned(), format!("v{version}"), format!("{tag_prefix}{version}")]
+}
+
+/// Let the comparisons of this project start at the last tag, if they start at an
+/// untagged version.
+pub(super) fn compare_from_tag(source: &str, untagged: &Untagged, tag_prefix: &str) -> String {
     let Some(link) = UnreleasedLink::find(source) else { return source.to_owned() };
-    let parser = Parser::new_ext(source, Options::empty());
-    let to = format!("{}{}", release.tag_prefix, release.version);
-    let mut edits: Vec<Range<usize>> = [("unreleased", "HEAD"), (release.version, to.as_str())]
-        .iter()
-        .filter_map(|(name, to)| {
-            let span = &parser.reference_definitions().get(name)?.span;
-            let from = link.start_of_own(&source[span.clone()], to)?;
-            let version = source[span.clone()][from.clone()].strip_prefix(release.tag_prefix)?;
-            let range = span.start + from.start..span.start + from.end;
-            untagged.holds(version).then_some(range)
-        })
-        .collect();
-    edits.sort_by_key(|range| std::cmp::Reverse(range.start));
-    edits.iter().fold(source.to_owned(), |text, range| replace(&text, range, untagged.tag))
+    // The last one comes first, so that the others stay where they are.
+    definitions(source).iter().fold(source.to_owned(), |text, span| {
+        let Some((from, _)) = link.compared(&source[span.clone()]) else { return text };
+        let range = span.start + from.start..span.start + from.end;
+        let version = source[range.clone()].strip_prefix(tag_prefix);
+        let is_untagged = version.is_some_and(|version| untagged.holds(version));
+        if is_untagged { replace(&text, &range, untagged.tag) } else { text }
+    })
 }
 
 /// The definition `[Unreleased]: …/compare/v1.2.2...HEAD`, not one in a code block.
@@ -50,59 +49,62 @@ impl<'a> UnreleasedLink<'a> {
         Some(Self { name: part("name")?, url: part("url")?, from: part("from")?, range })
     }
 
-    /// Where a link says at which tag its comparison starts, if it is one of this
-    /// project that ends at `to`. One of another project can have the same versions.
-    fn start_of_own(&self, link: &str, to: &str) -> Option<Range<usize>> {
-        let start = link.find(self.url)? + self.url.len();
-        let length = link[start..].trim_end().strip_suffix(to)?.strip_suffix("...")?.len();
-        link[..start - self.url.len()].trim_end().ends_with("]:").then_some(start..start + length)
+    /// Where a definition says at which tag its comparison starts, and where it ends,
+    /// if it is one of this project. Another project can have the same versions.
+    fn compared<'b>(&self, link: &'b str) -> Option<(Range<usize>, &'b str)> {
+        let address = link.find(self.url)?;
+        let start = address + self.url.len();
+        let (from, to) = link[start..].trim_end().split_once("...")?;
+        link[..address].trim_end().ends_with("]:").then_some((start..start + from.len(), to))
     }
 }
 
-/// Point the `[Unreleased]` link at the new version, and with `own` add the
-/// comparison for that version below it. Any other link is left alone.
+/// Point the `[Unreleased]` link at the new version, and add the
+/// comparison for that version below it if its heading has this `label` in brackets.
+/// Any other link is left alone.
 pub(super) fn update_compare_links(
     source: &str,
     release: &Release,
-    own: bool,
+    label: Option<&str>,
     newline: &str,
 ) -> String {
     let &Release { version, tag_prefix, last_tag, .. } = release;
     let Some(link) = UnreleasedLink::find(source) else { return source.to_owned() };
     let UnreleasedLink { range, name, url, from } = &link;
     let to = format!("{tag_prefix}{version}");
-    if *from == to {
-        return source.to_owned();
-    }
     // A link that nobody moved since an older release would compare too much.
     let number = |tag: &str| Version::parse(tag.strip_prefix(tag_prefix)?).ok();
     let older =
         |last: &&str| number(from).zip(number(last)).is_some_and(|(from, last)| from < last);
-    let from = last_tag.filter(older).unwrap_or(from);
+    // One that is there already says nothing about the version before.
+    let from = last_tag.filter(older).or_else(|| (*from != to).then_some(from)).or(last_tag);
     let parser = Parser::new_ext(source, Options::empty());
-    let own = if own && parser.reference_definitions().get(version).is_none() {
+    let missing = label.filter(|label| parser.reference_definitions().get(label).is_none());
+    let from = from.filter(|from| **from != to);
+    let own = missing.zip(from).map_or_else(String::new, |(label, from)| {
         // What stands before the link, such as the mark of a quote, goes on.
         let before = source[..range.start].rsplit('\n').next().unwrap_or_default();
-        format!("{newline}{before}[{version}]: {url}{from}...{to}")
-    } else {
-        String::new()
-    };
+        format!("{newline}{before}[{label}]: {url}{from}...{to}")
+    });
     replace(source, range, &format!("[{name}]: {url}{to}...HEAD{own}"))
 }
 
 /// Remove the comparison for a version that does not exist, if it has a line of its own.
 pub(super) fn without_compare_link(source: &str, version: &str, tag_prefix: &str) -> String {
-    let parser = Parser::new_ext(source, Options::empty());
-    let definition = parser.reference_definitions().get(version);
-    let Some((unreleased, link)) = UnreleasedLink::find(source).zip(definition) else {
-        return source.to_owned();
-    };
-    let start = link.span.start;
-    let own_line = source[..start].is_empty() || source[..start].ends_with('\n');
     let to = format!("{tag_prefix}{version}");
-    if !own_line || unreleased.start_of_own(&source[link.span.clone()], &to).is_none() {
-        return source.to_owned();
-    }
-    let end = source[start..].find('\n').map_or(source.len(), |length| start + length + 1);
-    replace(source, &(start..end.max(link.span.end)), "")
+    labels(version, tag_prefix).iter().fold(source.to_owned(), |source, label| {
+        let parser = Parser::new_ext(&source, Options::empty());
+        let span = parser.reference_definitions().get(label).map(|link| link.span.clone());
+        let Some((unreleased, span)) = UnreleasedLink::find(&source).zip(span) else {
+            return source;
+        };
+        let own_line = span.start == 0 || source[..span.start].ends_with('\n');
+        let compared = unreleased.compared(&source[span.clone()]);
+        if !own_line || compared.is_none_or(|(_, end)| end != to) {
+            return source;
+        }
+        let end = source[span.start..].find('\n');
+        let end = end.map_or(source.len(), |length| span.start + length + 1).max(span.end);
+        replace(&source, &(span.start..end), "")
+    })
 }

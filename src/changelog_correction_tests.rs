@@ -168,7 +168,7 @@ fn a_correction_keeps_indented_code_as_it_is() {
         let expected = format!("## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n{moved}\n\n");
         assert_corrected(&[(&source, &expected)]);
         let source = corrected(&format!("{source}{OLD}"), CORRECTED);
-        assert!(sections(&source).iter().all(|section| section.name() != "2.0.0"), "{source}");
+        assert!(sections(&source, "v").iter().all(|section| section.name() != "2.0.0"), "{source}");
         // A heading in a list item is no section, but readers would see it.
         let mut blocks = Parser::new_ext(&source, Options::empty())
             .filter(|event| matches!(event, Event::Start(_) | Event::Text(_)));
@@ -259,6 +259,12 @@ fn a_correction_gives_entries_a_subheading_where_others_have_one() {
         ),
         ("### Changed\n\n- New.", "- A fix.", "### Changed\n\n- New.\n\n- A fix."),
         ("- New.", "- A fix.", "- New.\n\n- A fix."),
+        // A comment is no entry.
+        (
+            "### Fixed\n\n- New.",
+            "<!-- generated -->\n### Security\n\n- Old.",
+            "### Fixed\n\n- New.\n\n<!-- generated -->\n### Security\n\n- Old.",
+        ),
     ] {
         assert_corrected(&[(
             &format!("## [Unreleased]\n\n{own}\n\n## [0.2.3]\n\n{old}\n\n"),
@@ -278,7 +284,8 @@ fn a_correction_keeps_what_follows_apart_without_blank_lines() {
                 "## [Unreleased]\n{own}## [0.2.3]\n{old}## [0.2.2]\n- First.\n\n{LINKS_FROM_0_2_3}"
             );
             let source = corrected(&source, CORRECTED);
-            let names: Vec<_> = sections(&source).iter().map(|own| own.name().to_owned()).collect();
+            let names: Vec<_> =
+                sections(&source, "v").iter().map(|own| own.name().to_owned()).collect();
             assert_eq!(names, ["Unreleased", "1.0.0", "0.2.2"], "{source}");
             assert!(source.ends_with(&format!("- First.\n\n{LINKS_FROM_1_0_0}")), "{source}");
             let links = Parser::new_ext(&source, Options::empty());
@@ -312,9 +319,33 @@ fn a_correction_without_unreleased_keeps_the_links_below_the_entries() {
 #[test]
 fn a_correction_keeps_links_that_only_an_empty_section_defines() {
     let source = "## [Unreleased]\n\n- See [#7].\n\n## [0.2.3]\n\n### Changed\n\n[#7]: https://example.com/7\n\n- Maintenance release without functional changes.\n";
-    let source = corrected(source, CORRECTED);
-    assert!(source.contains("\n[#7]: https://example.com/7\n"), "{source}");
-    assert!(!source.contains("Maintenance"), "{source}");
+    assert_eq!(
+        corrected(source, CORRECTED).trim_end(),
+        "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n- See [#7].\n\n[#7]: https://example.com/7"
+    );
+}
+
+/// The headings and the links name the version as its tag does.
+#[test]
+fn a_correction_knows_versions_with_the_tag_prefix() {
+    for (prefix, label) in [("v", "v"), ("cli-v", "cli-v"), ("cli-v", "v")] {
+        let link = |name: &str, from: &str, to: &str| {
+            format!("[{name}]: https://example.com/compare/{prefix}{from}...{to}\n")
+        };
+        let (old, new) = (format!("{prefix}0.2.3"), format!("{prefix}1.0.0"));
+        let source = format!(
+            "## [Unreleased]\n\n## [{label}1.0.0] The one - TBD\n\n- New.\n\n## [{label}0.2.3] - 2026-12-30\n\n- Old.\n\n{}{}{}",
+            link("Unreleased", "0.2.3", "HEAD"),
+            link(&format!("{label}1.0.0"), "0.2.3", &new),
+            link(&format!("{label}0.2.3"), "0.2.2", &old),
+        );
+        let expected = format!(
+            "## [Unreleased]\n\n## [{label}1.0.0] The one - 2027-01-02\n\n- New.\n\n- Old.\n\n{}{}",
+            link("Unreleased", "1.0.0", "HEAD"),
+            link(&format!("{label}1.0.0"), "0.2.2", &new),
+        );
+        assert_eq!(corrected_with(prefix, &source, CORRECTED), expected);
+    }
 }
 
 #[test]

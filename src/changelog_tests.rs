@@ -1,8 +1,16 @@
-use super::{Release, Section, civil_date, release_date, sections, today};
+use super::{Release, Section, civil_date, today};
 
 const DATE: &str = "2027-01-02";
 const NOTES: &str = "\n### Features\n\n- feat: add thing (abc1234)\n";
 const LISTED: &str = "### Features\n\n- feat: add thing (abc1234)";
+
+fn sections(source: &str) -> Vec<Section> {
+    super::sections(source, "v")
+}
+
+fn release_date(source: &str, version: &str) -> Option<String> {
+    super::release_date(source, version, "v")
+}
 
 fn date_release(source: &str, version: &str, date: &str, notes: &str) -> String {
     super::date_release(source, &Release { version, date, notes, tag_prefix: "v", last_tag: None })
@@ -59,9 +67,19 @@ fn a_dated_section_is_left_alone_and_an_undated_one_gets_the_date() {
         assert_eq!(date_release(&source, "1.0.1", DATE, NOTES), source);
         assert_eq!(release_date(&source, "1.0.1").as_deref(), Some("2026-12-31"));
     }
-    for written in
-        ["(January 1, 2027)", "- 1 Jan 2027", "- December 8th, 2026", "- May 2026", "- 2026/12/08"]
-    {
+    for written in [
+        "(January 1, 2027)",
+        "- 1 Jan 2027",
+        "- December 8th, 2026",
+        "- May 2026",
+        "- 2026/12/08",
+        "- 31 December, 2026",
+        "- 31-Dec-2026",
+        "- 31.12.2026",
+        "(12/31/2026)",
+        "- 2026-1-5",
+        "- 2026-12",
+    ] {
         let source = format!("## [Unreleased]\n\n- Later.\n\n## 1.0.1 {written}\n\n- Fixed.\n");
         assert_eq!(date_release(&source, "1.0.1", DATE, NOTES), source);
     }
@@ -148,6 +166,19 @@ fn a_version_that_looks_like_a_date_is_none() {
     );
 }
 
+/// Someone chose what 1.1.0 holds, so the rest waits for a later version.
+#[test]
+fn a_section_for_the_version_goes_before_unreleased() {
+    for entries in [LISTED, "- Mine."] {
+        let own = if entries == LISTED { "" } else { "- Mine.\n" };
+        let source = format!("## [Unreleased]\n\n- Later.\n\n## [1.1.0] - TBD\n\n{own}");
+        assert_eq!(
+            date_release(&source, "1.1.0", DATE, NOTES).trim_end(),
+            format!("## [Unreleased]\n\n- Later.\n\n## [1.1.0] - 2027-01-02\n\n{entries}")
+        );
+    }
+}
+
 #[test]
 fn a_status_that_is_a_link_makes_way_for_the_date() {
     let link = "[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n";
@@ -160,19 +191,28 @@ fn a_status_that_is_a_link_makes_way_for_the_date() {
             "[1.1.0](https://example.com/tag)",
         ),
         ("1.1.0 **Fast** - [unreleased]", "1.1.0 **Fast**"),
+        ("[1.1.0] - [TBD](https://example.com/plan_(draft)/details)", "[1.1.0]"),
+        ("v1.1.0 - [Unreleased]", "[1.1.0]"),
         // Here it is not what stands for the date.
         ("[1.1.0][unreleased]", "[1.1.0][unreleased]"),
     ] {
         let source = format!("## {heading}\n\n- Entry.\n\n{link}");
         let source = date_release(&source, "1.1.0", DATE, NOTES);
         assert!(source.starts_with(&format!("## {dated} - 2027-01-02\n\n- Entry.\n")), "{source}");
+        assert!(source.contains("\n[Unreleased]: https://example.com/compare/v1.1.0...HEAD\n"));
+        if dated == "[1.1.0]" {
+            let own = "\n[1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n";
+            assert!(source.ends_with(own), "{source}");
+        }
     }
 }
 
 /// Nobody moved the link when 1.0.0 was released.
 #[test]
 fn a_comparison_starts_at_the_last_tag() {
-    for (from, start) in [("v0.9.0", "v1.0.0"), ("v1.0.0", "v1.0.0"), ("main", "main")] {
+    for (from, start) in
+        [("v0.9.0", "v1.0.0"), ("v1.0.0", "v1.0.0"), ("main", "main"), ("v1.1.0", "v1.0.0")]
+    {
         let source =
             format!("## [Unreleased]\n\n[Unreleased]: https://example.com/compare/{from}...HEAD\n");
         let release = Release {
@@ -190,6 +230,59 @@ fn a_comparison_starts_at_the_last_tag() {
     }
 }
 
+/// A heading can name the version as its tag does.
+#[test]
+fn a_heading_with_the_tag_prefix_names_the_version() {
+    let release = Release {
+        version: "1.1.0",
+        date: DATE,
+        notes: NOTES,
+        tag_prefix: "cli-v",
+        last_tag: Some("cli-v1.0.0"),
+    };
+    let link = |from: &str| format!("[Unreleased]: https://example.com/compare/{from}...HEAD\n");
+    for (heading, label) in
+        [("cli-v1.1.0", ""), ("[cli-v1.1.0]", "cli-v1.1.0"), ("[v1.1.0] New", "v1.1.0")]
+    {
+        let source = format!("## {heading} - TBD\n\n- Entry.\n\n{}", link("cli-v1.0.0"));
+        let own = format!("[{label}]: https://example.com/compare/cli-v1.0.0...cli-v1.1.0\n");
+        let own = if label.is_empty() { "" } else { &own };
+        let dated = super::date_release(&source, &release);
+        let links = link("cli-v1.1.0");
+        assert_eq!(dated, format!("## {heading} - 2027-01-02\n\n- Entry.\n\n{links}{own}"));
+        assert_eq!(super::release_date(&dated, "1.1.0", "cli-v").as_deref(), Some(DATE));
+    }
+}
+
+/// Some tools write a patch release under a smaller heading.
+#[test]
+fn a_version_under_a_smaller_heading_is_no_entry() {
+    let old = "### [1.0.1](https://example.com/c) (2026-12-08)\n\n- Old fix.\n\n## 1.0.0 (2026-01-01)\n\n- First.\n";
+    let dated = format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n{old}");
+    assert_eq!(
+        date_release(&format!("## [Unreleased]\n\n{old}"), "1.1.0", DATE, NOTES),
+        format!("## [Unreleased]\n\n{dated}")
+    );
+    assert_eq!(date_release(&format!("## [1.1.0] - TBD\n\n{old}"), "1.1.0", DATE, NOTES), dated);
+    let entries = "### 2.0 compatibility\n\n- Entry.\n";
+    assert_eq!(
+        date_release(&format!("## [Unreleased]\n\n{entries}"), "1.1.0", DATE, NOTES),
+        format!("## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n{entries}")
+    );
+}
+
+/// Someone dated the section but left the links.
+#[test]
+fn a_dated_section_gets_its_comparison() {
+    let source = "## [1.1.0] - 2026-12-31\n\n- Entry.\n\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n";
+    let dated = date_release(source, "1.1.0", DATE, NOTES);
+    assert_eq!(
+        dated,
+        "## [1.1.0] - 2026-12-31\n\n- Entry.\n\n[Unreleased]: https://example.com/compare/v1.1.0...HEAD\n[1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n"
+    );
+    assert_eq!(date_release(&dated, "1.1.0", DATE, NOTES), dated);
+}
+
 /// Without `Unreleased`, the section goes above the newest version.
 #[test]
 fn a_new_section_goes_above_the_versions_at_any_level() {
@@ -203,6 +296,9 @@ fn a_new_section_goes_above_the_versions_at_any_level() {
         ("---\ntitle: Changelog\n---\n\n", "## 1.0.0 (2026-01-01)\n\n- First.\n"),
         ("", "1.0.1 / 2026-12-08\n==================\n\n* Fix.\n"),
         ("# [Unreleased]\n\n## Added\n\n", "# [0.9] - 2026-12-08\n"),
+        ("## 1.0 compatibility\n\nText.\n\n", "## 1.0.0\n"),
+        ("## [2.0.0] - Planned\n\n- Future API.\n\n", "## 1.0.0\n"),
+        ("## [2.0.0] - Planned\n\n- Future API.\n\n", "[x]: https://example.com\n"),
     ] {
         assert_eq!(
             date_release(&format!("{above}{versions}"), "1.1.0", DATE, NOTES),
@@ -252,6 +348,10 @@ const HEADINGS: &[(&str, &str)] = &[
     ("[1.1.0] The quick one", "[1.1.0] The quick one - 2027-01-02"),
     ("<a id=\"new\"></a>1.1.0", "<a id=\"new\"></a>1.1.0 - 2027-01-02"),
     ("v1.1.0 - TBD ##", "[1.1.0] - 2027-01-02"),
+    (
+        "[1.1.0](https://example.com/notes-[Pending])",
+        "[1.1.0](https://example.com/notes-[Pending]) - 2027-01-02",
+    ),
     ("[1.1.0] - YYYY-MM-DD", "[1.1.0] - 2027-01-02"),
     ("[1.1.0] - 2026-xx-xx", "[1.1.0] - 2027-01-02"),
     (
@@ -261,6 +361,13 @@ const HEADINGS: &[(&str, &str)] = &[
     ("[1.1.0] - In progress", "[1.1.0] - 2027-01-02"),
     ("[1.1.0] - [Unreleased]", "[1.1.0] - 2027-01-02"),
     ("[1.1.0] - Maybe", "[1.1.0] - Maybe - 2027-01-02"),
+    ("[1.1.0] - Maybe 2027", "[1.1.0] - Maybe 2027 - 2027-01-02"),
+    ("[1.1.0] The Marathon 2027", "[1.1.0] The Marathon 2027 - 2027-01-02"),
+    ("1.1.0 / TBD", "[1.1.0] - 2027-01-02"),
+    ("1.1.0, TBD", "[1.1.0] - 2027-01-02"),
+    ("[1.1.0] - _Unreleased_", "[1.1.0] - 2027-01-02"),
+    ("[1.1.0](https://example.com/tag) (**TBD**)", "[1.1.0](https://example.com/tag) - 2027-01-02"),
+    (r"[1.1.0] - \[Unreleased\]", "[1.1.0] - 2027-01-02"),
     ("[v1.1.0]", "[1.1.0] - 2027-01-02"),
     ("**[1.1.0][tag]** [tag][]", "**[1.1.0][tag]** [tag][] - 2027-01-02"),
 ];
