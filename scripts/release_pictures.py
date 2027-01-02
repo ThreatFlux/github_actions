@@ -37,7 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from capture_release_output import COMMIT, MAX_COMMANDS, MAX_OUTPUT, CaptureError, parse_commands  # noqa: E402
-from terminal_picture import Line, draw  # noqa: E402
+from terminal_picture import MAX_LINES, Line, draw, wrap  # noqa: E402
 
 MARKER = "<!-- release-pictures"
 # The account behind the workflow's own token. A marker in anyone else's comment is ignored.
@@ -47,6 +47,8 @@ MAX_PAGES = 20
 # GitHub takes 65,536 characters in a comment.
 MAX_COMMENT = 65_536
 MAX_TRANSCRIPT = 24_000
+LEFT_OUT = "[the rest is left out]"
+MAX_COMMAND_LINES = 8
 MAX_CAPTURE_FILE = 8 * 1024 * 1024
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 SIDES = ("before", "after")
@@ -144,15 +146,36 @@ def read_capture(path: Path, commands: list[str]) -> dict[str, list[dict[str, st
     return runs
 
 
+def shares(sizes: list[int], room: int) -> list[int]:
+    """Divide the room among outputs of these sizes. What a short one leaves goes to the longer ones."""
+    given = [0] * len(sizes)
+    for done, index in enumerate(sorted(range(len(sizes)), key=sizes.__getitem__)):
+        given[index] = min(sizes[index], max(room, 0) // (len(sizes) - done))
+        room -= given[index]
+    return given
+
+
+def command_lines(command: str) -> list[Line]:
+    """Return the lines of a command. Ten long ones have to fit with how they ended."""
+    lines = wrap(Line(f"$ {command}", "command"))
+    if len(lines) <= MAX_COMMAND_LINES:
+        return lines
+    return [*lines[: MAX_COMMAND_LINES - 1], Line("[the whole command is in the text below]", "note")]
+
+
 def picture(side: str, target: Target, runs: list[dict[str, str]]) -> bytes:
-    """Draw all commands of one side."""
+    """Draw all commands of one side. Long output is shortened, never a command or how it ended."""
+    frames = [(command_lines(run["command"]), wrap(Line(f"[{run['ended']}]", "note"))) for run in runs]
+    outputs = [[part for text in run["output"].splitlines() for part in wrap(Line(text))] for run in runs]
+    # Each command can also need an empty line and the note about what is left out.
+    room = MAX_LINES - sum(len(command) + len(ended) + 2 for command, ended in frames)
     lines: list[Line] = []
-    for run in runs:
-        if lines:
-            lines.append(Line(""))
-        lines.append(Line(f"$ {run['command']}", "command"))
-        lines += [Line(text) for text in run["output"].splitlines()]
-        lines.append(Line(f"[{run['ended']}]", "note"))
+    for (command, ended), output, shown in zip(frames, outputs, shares([*map(len, outputs)], room), strict=True):
+        lines += [Line("")] if lines else []
+        lines += [*command, *output[:shown]]
+        if shown < len(output):
+            lines.append(Line(f"[{len(output) - shown} more lines are left out of the picture]", "note"))
+        lines += ended
     commit = f"base {target.base[:12]}" if side == "before" else f"head {target.head[:12]}"
     return draw(side, f"{side.upper()}  {target.repository} #{target.pull}  {commit}", lines)
 
@@ -185,13 +208,21 @@ def code_span(text: str) -> str:
 
 def transcript(side: str, runs: list[dict[str, str]]) -> str:
     """Return the same output as text, for anyone who cannot see the picture."""
-    text = "\n\n".join(
-        "\n".join(filter(None, (f"$ {run['command']}", run["output"], f"[{run['ended']}]"))) for run in runs
-    )
+    def write(outputs: list[str]) -> str:
+        return "\n\n".join(
+            "\n".join(filter(None, (f"$ {run['command']}", output, f"[{run['ended']}]")))
+            for run, output in zip(runs, outputs, strict=True)
+        )
+
+    outputs = [run["output"] for run in runs]
     # A fence has to be longer than any run of backticks in the text, and counts twice.
-    limit = max(MAX_TRANSCRIPT - 2 * len(fence_for(text)), MAX_TRANSCRIPT // 3)
-    if len(text) > limit:
-        text = f"{text[:limit]}\n[the rest is left out]"
+    limit = max(MAX_TRANSCRIPT - 2 * len(fence_for(write(outputs))), MAX_TRANSCRIPT // 3)
+    # Every command and how it ended stay. Only the output is shortened.
+    room = limit - len(write([LEFT_OUT] * len(runs))) - len(runs)
+    text = write([
+        output if shown == len(output) else f"{output[:shown]}\n{LEFT_OUT}".lstrip("\n")
+        for output, shown in zip(outputs, shares([*map(len, outputs)], room), strict=True)
+    ])
     fence = fence_for(text)
     return f"{side.capitalize()}:\n\n{fence}text\n{text}\n{fence}"
 
@@ -282,7 +313,7 @@ def publish(args: argparse.Namespace, api: Api = github) -> int:
         body, failed = pictures_comment(target, commit, runs, args.build, args.run_url), ""
         if len(body) > MAX_COMMENT:
             raise PicturesError("the comment with the commands is longer than GitHub allows")
-    except (PicturesError, CaptureError, OSError, ValueError) as error:
+    except (PicturesError, CaptureError, OSError, RecursionError, ValueError) as error:
         failed = str(error)
         body = failure_comment(target, failed, args.run_url)
     if not write_comment(target, body, api):
@@ -326,7 +357,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         return plan(args) if args.step == "plan" else publish(args)
-    except (PicturesError, CaptureError, OSError, ValueError) as error:
+    except (PicturesError, CaptureError, OSError, RecursionError, ValueError) as error:
         print(f"::error::{error}")
         return 1
 

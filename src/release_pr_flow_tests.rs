@@ -379,7 +379,14 @@ fn a_corrected_proposal_lists_the_commits_of_the_whole_range_again() {
         "## [Unreleased]\n",
         "## [Unreleased]\n\n## [0.2.3] - TBD\n\n### Fixed\n\n<!-- entries go here -->\n",
     ] {
-        let base = changelog::date_release(source, "0.2.3", "2026-12-30", entries);
+        let old = changelog::Release {
+            version: "0.2.3",
+            date: "2026-12-30",
+            notes: entries,
+            tag_prefix: "v",
+            last_tag: Some("v0.2.2"),
+        };
+        let base = changelog::date_release(source, &old);
         assert!(base.contains("- fix(testkit): stop log capture racing (fixbbbb)"), "{base}");
         assert_corrected_changelog(
             &base,

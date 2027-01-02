@@ -16,7 +16,7 @@ from pathlib import Path
 
 GLYPHS = (
     "".join(map(chr, range(0x20, 0x7F))) + "".join(map(chr, (*range(0xA1, 0xAD), *range(0xAE, 0x100))))
-    + "…–—‘’“”•→←↑↓✓✔✗✘⚠─│┌┐└┘├┤┬┴┼═║╔╗╚╝╠╣█▉▊▋▌▍▎▏░▒▓▶►●○◆■□�≤≥≠"
+    + "…–—‘’“”•→←↑↓✓✔✗✘⚠─│┌┐└┘├┤┬┴┼═║╔╗╚╝╠╣█▉▊▋▌▍▎▏░▒▓▶►●○◆■□�≤≥≠╭╮╯╰━┃┏┓┗┛┣┫┳┻╋╦╩╬╞╡╪╌┆▀▄▐▪▸◇★❯➜✖⏎"
 )
 SHEET = Path(__file__).resolve().with_name("terminal_font.png")
 SIGNATURE = b"\x89PNG\r\n\x1a\n"

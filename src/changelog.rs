@@ -10,7 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag};
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use semver::Version;
 
@@ -19,8 +19,8 @@ const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 /// What the section says when there is neither an entry nor a listed commit.
 const MAINTENANCE_ENTRY: &str = "### Changed\n\n- Maintenance release without functional changes.";
 
-/// What stands before the two tags in a link to a comparison.
-const COMPARE: &str = "/compare/";
+/// The subheading for entries that had none.
+const CHANGED: &str = "### Changed";
 
 /// One `##` section: its heading, what that says and where its text ends.
 struct Section {
@@ -143,10 +143,12 @@ impl Section {
     }
 
     /// What to replace to give the heading a date. Only a word like `Unreleased`
-    /// at its end makes way; links, emphasis and a title are not touched.
+    /// or `YYYY-MM-DD` at its end makes way; links, emphasis and a title are not touched.
     fn date_edit(&self, source: &str, date: &str, newline: &str) -> (Range<usize>, String) {
-        let status =
-            Regex::new(r"(?i)[\s(:\\\u{2013}\u{2014}-]+(?:unreleased|tbd|tba|pending|planned)\)?$");
+        let status = Regex::new(concat!(
+            r"(?i)[\s(:\\\u{2013}\u{2014}-]+\[?(?:unreleased|tbd|tba|pending|planned|in progress",
+            r"|(?:\d{4}|[yx?]{4})-(?:\d\d|mm|xx|\?\?)-(?:dd|xx|\?\?))\]?\)?$",
+        ));
         let end = self
             .last_text
             .zip(status.ok())
@@ -161,37 +163,37 @@ impl Section {
     }
 }
 
-/// Return `source` with a section for `version` dated `date`.
+/// The release that gets a section.
+pub struct Release<'a> {
+    pub version: &'a str,
+    pub date: &'a str,
+    /// The commits of the release as Markdown.
+    pub notes: &'a str,
+    /// What its tag has before the version.
+    pub tag_prefix: &'a str,
+    /// The tag of the last release.
+    pub last_tag: Option<&'a str>,
+}
+
+/// Return `source` with a dated section for the version of `release`.
 ///
 /// A section for the version that someone already dated stays as it is, and one
 /// without a date gets it. Otherwise the entries under `Unreleased` move into a
-/// new section. Without such entries the section lists `notes`, the commits of
-/// the release as Markdown.
-pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> String {
-    date_section(source, version, date, notes, None)
+/// new section. Without such entries the section lists the commits.
+pub fn date_release(source: &str, release: &Release) -> String {
+    date_section(source, release, None)
 }
 
 /// Like `date_release`, for a version that replaces the `untagged` ones.
-pub fn date_corrected_release(
-    source: &str,
-    untagged: &Untagged,
-    version: &str,
-    date: &str,
-    notes: &str,
-) -> String {
-    let (source, list_commits) = reopen(source, untagged, version, notes);
-    date_section(&source, version, date, notes, Some(list_commits))
+pub fn date_corrected_release(source: &str, untagged: &Untagged, release: &Release) -> String {
+    let (source, list_commits) = reopen(source, untagged, release);
+    date_section(&source, release, Some(list_commits))
 }
 
 /// A `correction` also completes a section that has a date. With `Some(true)` the
 /// section lists the commits above the entries it has.
-fn date_section(
-    source: &str,
-    version: &str,
-    date: &str,
-    notes: &str,
-    correction: Option<bool>,
-) -> String {
+fn date_section(source: &str, release: &Release, correction: Option<bool>) -> String {
+    let &Release { version, date, notes, tag_prefix, .. } = release;
     let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
     let sections = sections(source);
     let commits = |section: &Section| {
@@ -199,17 +201,17 @@ fn date_section(
         if silent { String::new() } else { section.list_below(source, &listed(notes, newline)) }
     };
     if let Some(section) = sections.iter().find(|section| section.name() == version) {
-        let (range, text) = match (date_in(&section.text), correction) {
-            (Some(_), None) => return source.to_owned(),
-            (Some(_), _) => (section.heading.start..section.heading.start, String::new()),
-            (None, _) => section.date_edit(source, date, newline),
+        let (range, text) = match (is_dated(&section.text), correction) {
+            (true, None) => return source.to_owned(),
+            (true, _) => (section.heading.start..section.heading.start, String::new()),
+            (false, _) => section.date_edit(source, date, newline),
         };
         // Brackets without a link of their own can use a comparison to link to.
         let brackets = format!("[{version}]");
         let own = text.contains(&brackets) || section.text.contains(&brackets);
         let dated = insert(source, section.heading.end, &commits(section));
         let dated = replace(&dated, &range, &text);
-        return update_compare_links(&dated, version, own, newline);
+        return update_compare_links(&dated, release, own, newline);
     }
 
     let heading = format!("## [{version}] - {date}{newline}");
@@ -223,7 +225,7 @@ fn date_section(
         _ => {
             let entries = listed(notes, newline);
             let at = unreleased.map_or_else(
-                || sections.first().map_or(source.len(), |section| section.heading.start),
+                || first_version(source, tag_prefix).unwrap_or(source.len()),
                 |section| section.end,
             );
             let before = source[..at].trim_end();
@@ -233,7 +235,38 @@ fn date_section(
             format!("{before}{gap}{heading}{newline}{entries}{newline}{rest}")
         }
     };
-    update_compare_links(&dated, version, true, newline)
+    update_compare_links(&dated, release, true, newline)
+}
+
+/// Where the first heading of a version starts, whatever its level is. What an
+/// introduction says under headings of its own stays above the new section.
+fn first_version(source: &str, tag_prefix: &str) -> Option<usize> {
+    let number = Regex::new(r"^\d+\.\d+").ok()?;
+    let mut depth = 0_usize;
+    let mut current: Option<Section> = None;
+    for (event, range) in Parser::new_ext(source, Options::empty()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { .. }) if depth == 0 => current = Some(Section::new(range)),
+            Event::End(TagEnd::Heading(_)) if depth == 1 => {
+                let heading = current.take()?;
+                let name = heading.name();
+                if number.is_match(name.strip_prefix(tag_prefix).unwrap_or(name)) {
+                    return Some(heading.heading.start);
+                }
+            }
+            _ => {
+                if let Some(heading) = &mut current {
+                    heading.read_heading(&event, range, depth);
+                }
+            }
+        }
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The versions that were merged after the last tag and never got one.
@@ -253,21 +286,24 @@ impl Untagged<'_> {
 
 /// What someone wrote in the `body` of a section, without the lines in `listed`.
 ///
-/// A release that had no entries lists its commits. Each of those lines names a
-/// commit, so the same line in the notes of the next version says the same. Any
-/// other line stays, whatever it looks like. Empty if readers see nothing of it.
+/// A release that had no entries lists its commits. Each of those items names a
+/// commit, so the same item in the notes of the next version says the same. Any
+/// other text stays, whatever it looks like. Empty if readers see nothing of it.
 fn written(body: &str, listed: &[&str]) -> String {
-    let lines: Vec<&str> = body.lines().collect();
+    let lines = Lines::find(body, listed);
     let mut kept: Vec<&str> = Vec::new();
     // Where the last heading is, as long as nothing else is kept below it.
     let mut heading = Some(0);
     let mut emptied = false;
-    for (at, line) in lines.iter().enumerate() {
-        if line.starts_with('#') {
+    let mut at = 0;
+    for line in body.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        if lines.headings.contains(&start) {
             kept.truncate(heading.filter(|_| emptied).unwrap_or(kept.len()));
             heading = Some(kept.len());
             emptied = false;
-        } else if listed.contains(&line.trim_end()) && !is_continued(&lines[at + 1..]) {
+        } else if lines.listed.contains(&start) {
             emptied = true;
             continue;
         } else if !line.trim().is_empty() {
@@ -276,10 +312,12 @@ fn written(body: &str, listed: &[&str]) -> String {
         kept.push(line);
     }
     kept.truncate(heading.filter(|_| emptied).unwrap_or(kept.len()));
-    let newline = if body.contains("\r\n") { "\r\n" } else { "\n" };
-    let text = without_blank_lines(&kept.join(newline)).to_owned();
+    let text = without_blank_lines(&kept.concat()).to_owned();
     let shown = sections(&format!("## Entries\n\n{text}")).iter().any(Section::has_entries);
-    if shown { text } else { String::new() }
+    // Other sections can use a link that is defined in this one.
+    let parser = Parser::new_ext(&text, Options::empty());
+    let defines = parser.reference_definitions().iter().next().is_some();
+    if shown || defines { text } else { String::new() }
 }
 
 /// The text without the blank lines around it. Indentation stays: it makes code.
@@ -289,27 +327,86 @@ fn without_blank_lines(text: &str) -> &str {
     text[line..].trim_end()
 }
 
-/// Whether the lines after a list item add to it.
-fn is_continued(after: &[&str]) -> bool {
-    let lazy = after.first().is_some_and(|next| !next.is_empty() && !next.starts_with(['-', '#']));
-    let next = after.iter().find(|line| !line.trim().is_empty());
-    lazy || next.is_some_and(|next| next.starts_with([' ', '\t']))
+/// Where the headings and the `listed` items of a section start. Lines that only
+/// look like them, in a code block for example, are neither.
+struct Lines {
+    headings: Vec<usize>,
+    listed: Vec<usize>,
 }
 
-/// All `entries`, each after a blank line, to stand below `before`.
-fn paragraphs<'a>(entries: &'a [String], mut before: &'a str, newline: &str) -> String {
-    let blank = newline.repeat(2);
-    let mut text = String::new();
-    for entries in entries {
-        text.push_str(&blank);
-        if joins_block(before, entries) {
-            text.push_str("<!-- -->");
-            text.push_str(&blank);
+impl Lines {
+    fn find(body: &str, listed: &[&str]) -> Self {
+        let mut lines = Self { headings: Vec::new(), listed: Vec::new() };
+        let mut depth = 0_usize;
+        for (event, range) in Parser::new_ext(body, Options::empty()).into_offset_iter() {
+            // An item with anything more in it has more than this line.
+            let is_listed = || listed.contains(&body[range.clone()].trim_end());
+            match event {
+                Event::Start(Tag::Heading { .. }) if depth == 0 => lines.headings.push(range.start),
+                Event::Start(Tag::Item) if depth == 1 && is_listed() => {
+                    lines.listed.push(range.start);
+                }
+                Event::Start(Tag::Paragraph) if depth == 0 && is_listed() => {
+                    lines.listed.push(range.start);
+                }
+                _ => {}
+            }
+            match event {
+                Event::Start(_) => depth += 1,
+                Event::End(_) => depth -= 1,
+                _ => {}
+            }
         }
-        text.push_str(entries);
-        before = entries;
+        lines
     }
-    text
+}
+
+/// All `entries`, each after a blank line, to stand below `before`. Those without
+/// a subheading get one where they would be read as part of another.
+fn paragraphs(entries: &[String], before: &str, newline: &str) -> String {
+    let blank = newline.repeat(2);
+    let mut above = before.to_owned();
+    for entries in entries {
+        let headings = |text: &str| Lines::find(text, &[]).headings;
+        let last = headings(&above).last().map(|&start| above[start..].lines().next());
+        let title = last.is_some_and(|last| last.map(str::trim_end) != Some(CHANGED))
+            && headings(entries).first() != Some(&0);
+        let separator = if title {
+            format!("{CHANGED}{blank}")
+        } else if joins_block(&above, entries) {
+            format!("<!-- -->{blank}")
+        } else {
+            String::new()
+        };
+        above = format!("{above}{blank}{separator}{entries}");
+    }
+    above.split_off(before.len())
+}
+
+/// The edits that remove these sections.
+fn without_sections(
+    source: &str,
+    sections: &[&Section],
+    newline: &str,
+) -> Vec<(Range<usize>, String)> {
+    let mut edits = Vec::new();
+    let mut removed = 0;
+    for section in sections {
+        let Range { start, .. } = section.heading;
+        let end = source.len() - source[section.end..].trim_start().len();
+        // What comes next needs a blank line, or it goes on with the text above.
+        let above = source[..start].trim_end().len();
+        let gap = removed != start && end < source.len() && gap_below(source, above).is_some();
+        edits.push((start..end, if gap { newline.to_owned() } else { String::new() }));
+        removed = end;
+    }
+    edits
+}
+
+/// Where the text after `end` goes on, if there is no blank line before it.
+fn gap_below(source: &str, end: usize) -> Option<usize> {
+    let next = source.len() - source[end..].trim_start().len();
+    (end > 0 && next < source.len() && source[end..next].matches('\n').count() < 2).then_some(next)
 }
 
 /// Whether indented `entries` would belong to what stands above them, such as
@@ -347,7 +444,8 @@ fn first_line_length(text: &str) -> usize {
 ///
 /// Also says whether the section has to list the commits beside these entries:
 /// when nobody wrote about the commits that came after them.
-fn reopen(source: &str, untagged: &Untagged, next: &str, notes: &str) -> (String, bool) {
+fn reopen(source: &str, untagged: &Untagged, release: &Release) -> (String, bool) {
+    let &Release { version: next, notes, tag_prefix, .. } = release;
     let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
     let sections = sections(source);
     let (mut stale, others): (Vec<_>, Vec<_>) =
@@ -366,6 +464,7 @@ fn reopen(source: &str, untagged: &Untagged, next: &str, notes: &str) -> (String
         .collect();
     let entries = stale.iter().map(|section| written(section.body(source), &listed));
     let entries: Vec<String> = entries.filter(|entries| !entries.is_empty()).collect();
+    let starts: Vec<usize> = stale.iter().map(|section| section.heading.start).collect();
     let mut edits = Vec::new();
     if !entries.is_empty() {
         let before = if described { receiver.map_or("", |own| own.body(source)) } else { notes };
@@ -374,7 +473,8 @@ fn reopen(source: &str, untagged: &Untagged, next: &str, notes: &str) -> (String
             // Empty subheadings that are there stay empty.
             let end = if described { receiver.end } else { receiver.heading.end };
             let end = source[..end].trim_end().len();
-            edits.push((end..end, moved));
+            let gap = gap_below(source, end).filter(|next| !starts.contains(next));
+            edits.push((end..end, moved + gap.map_or("", |_| newline)));
         } else {
             // The first of them becomes the section of `next`.
             let first = stale.remove(0);
@@ -382,50 +482,37 @@ fn reopen(source: &str, untagged: &Untagged, next: &str, notes: &str) -> (String
             edits.push((first.heading.start..end, format!("## [{next}]{moved}")));
         }
     }
-    for section in &stale {
-        let blank = source[section.end..].len() - source[section.end..].trim_start().len();
-        edits.push((section.heading.start..section.end + blank, String::new()));
-    }
+    edits.extend(without_sections(source, &stale, newline));
     edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
     let mut text = source.to_owned();
     for (range, new) in &edits {
         text = replace(&text, range, new);
     }
     for section in sections.iter().filter(|section| untagged.holds(section.name())) {
-        text = without_compare_link(&text, section.name());
+        text = without_compare_link(&text, section.name(), tag_prefix);
     }
     let list_commits = !described && !entries.is_empty() && !notes.trim().is_empty();
-    (compare_from_tag(&text, untagged, next), list_commits)
+    (compare_from_tag(&text, untagged, release), list_commits)
 }
 
-/// Let the comparisons of `Unreleased` and `next` start at the last tag, if they
-/// start at an untagged version. Those of other projects are not this release's.
-fn compare_from_tag(source: &str, untagged: &Untagged, next: &str) -> String {
+/// Let the comparisons of `Unreleased` and the new version start at the last tag,
+/// if they start at an untagged version.
+fn compare_from_tag(source: &str, untagged: &Untagged, release: &Release) -> String {
+    let Some(link) = UnreleasedLink::find(source) else { return source.to_owned() };
     let parser = Parser::new_ext(source, Options::empty());
-    let mut edits: Vec<Range<usize>> = ["unreleased", next]
+    let to = format!("{}{}", release.tag_prefix, release.version);
+    let mut edits: Vec<Range<usize>> = [("unreleased", "HEAD"), (release.version, to.as_str())]
         .iter()
-        .filter_map(|name| {
+        .filter_map(|(name, to)| {
             let span = &parser.reference_definitions().get(name)?.span;
-            let (from, to) = compared(&source[span.clone()])?;
-            let own = if *name == next { split_tag(to).1 == next } else { to == "HEAD" };
-            let start = span.start + source[span.clone()].rfind(COMPARE)? + COMPARE.len();
-            (own && untagged.holds(split_tag(from).1)).then_some(start..start + from.len())
+            let from = link.start_of_own(&source[span.clone()], to)?;
+            let version = source[span.clone()][from.clone()].strip_prefix(release.tag_prefix)?;
+            let range = span.start + from.start..span.start + from.end;
+            untagged.holds(version).then_some(range)
         })
         .collect();
     edits.sort_by_key(|range| std::cmp::Reverse(range.start));
     edits.iter().fold(source.to_owned(), |text, range| replace(&text, range, untagged.tag))
-}
-
-/// What a link to a comparison compares: `v1.0.0` and `v1.1.0`.
-fn compared(link: &str) -> Option<(&str, &str)> {
-    let (_, tags) = link.trim_end().rsplit_once(COMPARE)?;
-    tags.split_once("...")
-}
-
-/// `v` and `1.2.2` of `v1.2.2`. A prefix can have digits of its own, as in `sdk2-v1.2.2`.
-fn split_tag(tag: &str) -> (&str, &str) {
-    let number = Regex::new(r"\d+\.\d+\.\d+").ok().and_then(|number| number.find(tag));
-    number.map_or((tag, ""), |number| tag.split_at(number.start()))
 }
 
 /// The commits of a release, for a section without entries.
@@ -527,6 +614,16 @@ fn date_in(heading: &str) -> Option<String> {
     date.find(heading).map(|found| found.as_str().to_owned())
 }
 
+/// Whether the heading has a date, also one like `January 1, 2027` or `2027/01/01`.
+fn is_dated(heading: &str) -> bool {
+    let written = Regex::new(concat!(
+        r"(?i)\b\d{4}[/.]\d\d?[/.]\d\d?\b",
+        r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+",
+        r"(?:\d\d?(?:st|nd|rd|th)?,?\s+)?\d{4}\b",
+    ));
+    date_in(heading).is_some() || written.is_ok_and(|written| written.is_match(heading))
+}
+
 /// The definition `[Unreleased]: …/compare/v1.2.2...HEAD`, not one in a code block.
 struct UnreleasedLink<'a> {
     range: Range<usize>,
@@ -549,24 +646,30 @@ impl<'a> UnreleasedLink<'a> {
         Some(Self { name: part("name")?, url: part("url")?, from: part("from")?, range })
     }
 
-    /// What the tags have before the version.
-    fn prefix(&self) -> &'a str {
-        match split_tag(self.from) {
-            (prefix, version) if !version.is_empty() => prefix,
-            _ => "",
-        }
+    /// Where a link says at which tag its comparison starts, if it is one of this
+    /// project that ends at `to`. One of another project can have the same versions.
+    fn start_of_own(&self, link: &str, to: &str) -> Option<Range<usize>> {
+        let start = link.find(self.url)? + self.url.len();
+        let length = link[start..].trim_end().strip_suffix(to)?.strip_suffix("...")?.len();
+        link[..start - self.url.len()].trim_end().ends_with("]:").then_some(start..start + length)
     }
 }
 
 /// Point the `[Unreleased]` link at the new version, and with `own` add the
 /// comparison for that version below it. Any other link is left alone.
-fn update_compare_links(source: &str, version: &str, own: bool, newline: &str) -> String {
+fn update_compare_links(source: &str, release: &Release, own: bool, newline: &str) -> String {
+    let &Release { version, tag_prefix, last_tag, .. } = release;
     let Some(link) = UnreleasedLink::find(source) else { return source.to_owned() };
     let UnreleasedLink { range, name, url, from } = &link;
-    let to = format!("{}{version}", link.prefix());
+    let to = format!("{tag_prefix}{version}");
     if *from == to {
         return source.to_owned();
     }
+    // A link that nobody moved since an older release would compare too much.
+    let number = |tag: &str| Version::parse(tag.strip_prefix(tag_prefix)?).ok();
+    let older =
+        |last: &&str| number(from).zip(number(last)).is_some_and(|(from, last)| from < last);
+    let from = last_tag.filter(older).unwrap_or(from);
     let parser = Parser::new_ext(source, Options::empty());
     let own = if own && parser.reference_definitions().get(version).is_none() {
         // What stands before the link, such as the mark of a quote, goes on.
@@ -579,14 +682,16 @@ fn update_compare_links(source: &str, version: &str, own: bool, newline: &str) -
 }
 
 /// Remove the comparison for a version that does not exist, if it has a line of its own.
-fn without_compare_link(source: &str, version: &str) -> String {
+fn without_compare_link(source: &str, version: &str, tag_prefix: &str) -> String {
     let parser = Parser::new_ext(source, Options::empty());
-    let Some(link) = parser.reference_definitions().get(version) else { return source.to_owned() };
+    let definition = parser.reference_definitions().get(version);
+    let Some((unreleased, link)) = UnreleasedLink::find(source).zip(definition) else {
+        return source.to_owned();
+    };
     let start = link.span.start;
-    let compared = compared(&source[link.span.clone()]);
-    let own_comparison = compared.is_some_and(|(_, to)| split_tag(to).1 == version);
     let own_line = source[..start].is_empty() || source[..start].ends_with('\n');
-    if !own_line || !own_comparison {
+    let to = format!("{tag_prefix}{version}");
+    if !own_line || unreleased.start_of_own(&source[link.span.clone()], &to).is_none() {
         return source.to_owned();
     }
     let end = source[start..].find('\n').map_or(source.len(), |length| start + length + 1);

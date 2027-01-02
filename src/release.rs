@@ -282,6 +282,7 @@ struct ChangelogSection<'a> {
     base: &'a str,
     /// The head of an earlier proposal for this release.
     proposal: Option<&'a str>,
+    last_tag: Option<&'a str>,
 }
 
 /// The refs a release pull request is built from.
@@ -649,9 +650,10 @@ impl ReleasePublisher {
             let notes = report.notes.as_deref().unwrap_or_default();
             let base = &analysis.head_sha;
             let proposal = release_branch_head.as_deref();
-            let section = ChangelogSection { version: &next, notes, base, proposal };
+            let last_tag = analysis.last_tag.as_deref();
+            let section = ChangelogSection { version: &next, notes, base, proposal, last_tag };
             // A version that was merged and never tagged does not stand.
-            let last = analysis.last_released.as_ref().zip(analysis.last_tag.as_deref());
+            let last = analysis.last_released.as_ref().zip(last_tag);
             let untagged =
                 last.filter(|_| analysis.manifest_unreleased()).map(|(released, tag)| {
                     changelog::Untagged { released, tag, merged: &analysis.current }
@@ -713,7 +715,7 @@ impl ReleasePublisher {
         section: &ChangelogSection,
         untagged: Option<&changelog::Untagged>,
     ) -> Result<FileUpdate> {
-        let &ChangelogSection { version, notes, base, proposal } = section;
+        let &ChangelogSection { version, notes, base, proposal, last_tag } = section;
         let mut updates = extra_file_updates(&options.repo_root, &[changelog.to_path_buf()], &[])?;
         let mut update = updates.pop().context("the changelog was not read")?;
         let proposed = match proposal {
@@ -725,10 +727,12 @@ impl ReleasePublisher {
             format!("'{}' is not a regular file at {base}", changelog.display())
         })?;
         // The notes open with a heading that names the release.
-        let entries = notes.split_once('\n').map_or("", |(_, entries)| entries);
+        let notes = notes.split_once('\n').map_or("", |(_, entries)| entries);
+        let tag_prefix = &options.tag_prefix;
+        let release = changelog::Release { version, date: &date, notes, tag_prefix, last_tag };
         update.updated_content = untagged.map_or_else(
-            || changelog::date_release(&source, version, &date, entries),
-            |old| changelog::date_corrected_release(&source, old, version, &date, entries),
+            || changelog::date_release(&source, &release),
+            |untagged| changelog::date_corrected_release(&source, untagged, &release),
         );
         Ok(update)
     }

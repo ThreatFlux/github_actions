@@ -2,13 +2,16 @@ use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 use semver::Version;
 
 use super::{
-    Section, Untagged, civil_date, date_corrected_release, date_release, release_date, sections,
-    today,
+    Release, Section, Untagged, civil_date, date_corrected_release, release_date, sections, today,
 };
 
 const DATE: &str = "2027-01-02";
 const NOTES: &str = "\n### Features\n\n- feat: add thing (abc1234)\n";
 const LISTED: &str = "### Features\n\n- feat: add thing (abc1234)";
+
+fn date_release(source: &str, version: &str, date: &str, notes: &str) -> String {
+    super::date_release(source, &Release { version, date, notes, tag_prefix: "v", last_tag: None })
+}
 
 #[test]
 fn entries_under_unreleased_move_into_the_dated_section() {
@@ -60,6 +63,12 @@ fn a_dated_section_is_left_alone_and_an_undated_one_gets_the_date() {
         let source = format!("## [Unreleased]\n\n- Later.\n\n{heading}\n\n- Fixed.\n");
         assert_eq!(date_release(&source, "1.0.1", DATE, NOTES), source);
         assert_eq!(release_date(&source, "1.0.1").as_deref(), Some("2026-12-31"));
+    }
+    for written in
+        ["(January 1, 2027)", "- 1 Jan 2027", "- December 8th, 2026", "- May 2026", "- 2026/12/08"]
+    {
+        let source = format!("## [Unreleased]\n\n- Later.\n\n## 1.0.1 {written}\n\n- Fixed.\n");
+        assert_eq!(date_release(&source, "1.0.1", DATE, NOTES), source);
     }
     let undated = "## [Unreleased]\n\n## [1.0.1]\n\n- Fixed.\n";
     assert_eq!(release_date(undated, "1.0.1"), None);
@@ -113,12 +122,64 @@ fn a_section_that_only_gets_its_date_keeps_the_link_in_its_heading() {
 }
 
 #[test]
-fn compare_links_keep_the_tag_prefix() {
-    let source =
-        "## [Unreleased]\n\n[Unreleased]: https://example.com/compare/sdk2-v1.0.0...HEAD\n";
-    assert!(date_release(source, "1.1.0", DATE, NOTES).ends_with(
-        "\n[Unreleased]: https://example.com/compare/sdk2-v1.1.0...HEAD\n[1.1.0]: https://example.com/compare/sdk2-v1.0.0...sdk2-v1.1.0\n"
-    ));
+fn compare_links_get_the_configured_tag_prefix() {
+    // `sdk2` and `1.1.0` cannot be told apart in `sdk21.1.0`.
+    for tag_prefix in ["sdk2-v", "sdk2", ""] {
+        let release =
+            Release { version: "1.1.0", date: DATE, notes: NOTES, tag_prefix, last_tag: None };
+        let source = format!(
+            "## [Unreleased]\n\n[Unreleased]: https://example.com/compare/{tag_prefix}1.0.0...HEAD\n"
+        );
+        let dated = super::date_release(&source, &release);
+        assert!(
+            dated.ends_with(&format!(
+                "\n[Unreleased]: https://example.com/compare/{tag_prefix}1.1.0...HEAD\n[1.1.0]: https://example.com/compare/{tag_prefix}1.0.0...{tag_prefix}1.1.0\n"
+            )),
+            "{dated}"
+        );
+    }
+}
+
+/// Nobody moved the link when 1.0.0 was released.
+#[test]
+fn a_comparison_starts_at_the_last_tag() {
+    for (from, start) in [("v0.9.0", "v1.0.0"), ("v1.0.0", "v1.0.0"), ("main", "main")] {
+        let source =
+            format!("## [Unreleased]\n\n[Unreleased]: https://example.com/compare/{from}...HEAD\n");
+        let release = Release {
+            version: "1.1.0",
+            date: DATE,
+            notes: NOTES,
+            tag_prefix: "v",
+            last_tag: Some("v1.0.0"),
+        };
+        let dated = super::date_release(&source, &release);
+        assert!(
+            dated.ends_with(&format!("[1.1.0]: https://example.com/compare/{start}...v1.1.0\n")),
+            "{dated}"
+        );
+    }
+}
+
+/// Without `Unreleased`, the section goes above the newest version.
+#[test]
+fn a_new_section_goes_above_the_versions_at_any_level() {
+    for (above, versions) in [
+        ("# Changelog\n\n## About this file\n\nText.\n\n", "## [1.0.0] - 2026-01-01\n\n- First.\n"),
+        ("", "# 1.0.1 (2026-12-08)\n\nText.\n\n## Fixed\n\n- Old fix.\n"),
+        (
+            "# Changelog\n\n",
+            "### [1.0.1](https://example.com) (2026-12-08)\n\n* Fix.\n\n## 1.0.0\n",
+        ),
+        ("---\ntitle: Changelog\n---\n\n", "## 1.0.0 (2026-01-01)\n\n- First.\n"),
+        ("", "1.0.1 / 2026-12-08\n==================\n\n* Fix.\n"),
+        ("# [Unreleased]\n\n## Added\n\n", "# [0.9] - 2026-12-08\n"),
+    ] {
+        assert_eq!(
+            date_release(&format!("{above}{versions}"), "1.1.0", DATE, NOTES),
+            format!("{above}## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n{versions}")
+        );
+    }
 }
 
 /// Headings without a date, and how they look with one.
@@ -162,6 +223,15 @@ const HEADINGS: &[(&str, &str)] = &[
     ("[1.1.0] The quick one", "[1.1.0] The quick one - 2027-01-02"),
     ("<a id=\"new\"></a>1.1.0", "<a id=\"new\"></a>1.1.0 - 2027-01-02"),
     ("v1.1.0 - TBD ##", "[1.1.0] - 2027-01-02"),
+    ("[1.1.0] - YYYY-MM-DD", "[1.1.0] - 2027-01-02"),
+    ("[1.1.0] - 2026-xx-xx", "[1.1.0] - 2027-01-02"),
+    (
+        "[1.1.0](https://example.com/tag) (????-??-??)",
+        "[1.1.0](https://example.com/tag) - 2027-01-02",
+    ),
+    ("[1.1.0] - In progress", "[1.1.0] - 2027-01-02"),
+    ("[1.1.0] - [Unreleased]", "[1.1.0] - 2027-01-02"),
+    ("[1.1.0] - Maybe", "[1.1.0] - Maybe - 2027-01-02"),
     ("[v1.1.0]", "[1.1.0] - 2027-01-02"),
 ];
 
@@ -227,13 +297,15 @@ const LINK_FROM_0_2_2: &str = "[Unreleased]: https://example.com/compare/v0.2.2.
 
 /// 0.2.3 was merged and never tagged. 1.0.0 takes its place.
 fn corrected(source: &str, notes: &str) -> String {
-    corrected_after("v0.2.2", source, notes)
+    corrected_with("v", source, notes)
 }
 
-fn corrected_after(tag: &str, source: &str, notes: &str) -> String {
+fn corrected_with(tag_prefix: &str, source: &str, notes: &str) -> String {
     let (released, merged) = (Version::new(0, 2, 2), Version::new(0, 3, 0));
-    let untagged = Untagged { released: &released, tag, merged: &merged };
-    date_corrected_release(source, &untagged, "1.0.0", DATE, notes)
+    let tag = format!("{tag_prefix}0.2.2");
+    let untagged = Untagged { released: &released, tag: &tag, merged: &merged };
+    let release = Release { version: "1.0.0", date: DATE, notes, tag_prefix, last_tag: Some(&tag) };
+    date_corrected_release(source, &untagged, &release)
 }
 
 const CORRECTED: &str =
@@ -287,21 +359,21 @@ fn a_correction_lists_the_commits_above_what_someone_wrote() {
     assert_corrected(&[
         (
             "## [Unreleased]\n\n## [0.3.0] - 2026-12-31\n\n- More.\n\n## [0.2.3]\n\n- A fix.\n\n",
-            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n- More.\n\n- A fix.\n\n",
+            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n### Changed\n\n- More.\n\n- A fix.\n\n",
         ),
         // Without `Unreleased` the version takes over the first heading.
         (
             "# Changelog\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n",
-            "# Changelog\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n- A fix.\n\n",
+            "# Changelog\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n### Changed\n\n- A fix.\n\n",
         ),
         (
             "## [2.0.0] - Planned\n\n- Future API.\n\n## [0.3.0]\n\n- More.\n\n## [0.2.3] - 2026-12-30\n\n- A fix.\n\n",
-            "## [2.0.0] - Planned\n\n- Future API.\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n- More.\n\n- A fix.\n\n",
+            "## [2.0.0] - Planned\n\n- Future API.\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n### Changed\n\n- More.\n\n- A fix.\n\n",
         ),
         // Empty subheadings do not take in what had none.
         (
             "## [Unreleased]\n### Added\n\n### Fixed\n\n## [0.2.3]\n\n- A fix.\n\n",
-            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n- A fix.\n### Added\n\n### Fixed\n\n",
+            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n### Changed\n\n- A fix.\n\n### Added\n\n### Fixed\n\n",
         ),
         // Entries that name a commit are still someone's words, under any title.
         (
@@ -342,7 +414,9 @@ fn a_correction_lists_only_the_commits_when_nobody_wrote_an_entry() {
 #[test]
 fn a_correction_completes_a_section_that_has_a_date() {
     let list = "### Bug Fixes\n- fix: a bug (abc1234)";
-    for (entries, rest) in [(list, ""), ("- A fix.", "\n\n- A fix."), ("### Fixed", "")] {
+    for (entries, rest) in
+        [(list, ""), ("- A fix.", "\n\n### Changed\n\n- A fix."), ("### Fixed", "")]
+    {
         assert_corrected(&[
             (
                 &format!(
@@ -374,7 +448,7 @@ fn a_correction_keeps_indented_code_as_it_is() {
         // The second line belongs to the item, although it is not indented.
         ("\n- Breaking.\nNew API.\n", format!("- Breaking.\nNew API.\n\n<!-- -->\n\n{example}")),
         ("\n- Breaking.\n\nNew API.\n", format!("- Breaking.\n\nNew API.\n\n{example}")),
-        ("", format!("LIST\n\n<!-- -->\n\n{example}")),
+        ("", format!("LIST\n\n### Changed\n\n{example}")),
     ] {
         let source = format!("## [Unreleased]\n{own}\n## [0.2.3] - 2026-12-30\n\n{example}\n\n");
         let expected = format!("## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n{moved}\n\n");
@@ -397,28 +471,121 @@ fn a_correction_keeps_indented_code_as_it_is() {
     }
 }
 
+/// Another project can have the same versions, and the same labels for them.
 #[test]
 fn a_correction_leaves_the_links_of_other_projects_alone() {
-    let upstream = "[upstream]: https://example.com/lib/compare/v0.2.3...v0.2.4\n[0.3.0]: https://example.com/lib/compare/v0.2.3...v0.2.4\n";
+    let upstream = "[upstream]: https://example.com/lib/compare/v0.2.3...v0.2.4\n[0.3.0]: https://example.com/lib/compare/v0.2.3...v0.3.0\n";
     let source = format!(
-        "## [Unreleased]\n\n- New.\n\n## [0.2.3]\n\n- See [upstream].\n\n## [0.3.0]\n\n- More.\n\n{OLD}{LINKS_FROM_0_2_3}{upstream}"
+        "## [Unreleased]\n\n- New.\n\n## [0.2.3]\n\n- See [upstream] and [0.3.0].\n\n## [0.3.0]\n\n- More.\n\n{OLD}{LINKS_FROM_0_2_3}{upstream}"
     );
     assert_eq!(
         corrected(&source, CORRECTED),
         format!(
-            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n- New.\n\n- See [upstream].\n\n- More.\n\n{OLD}{LINKS_FROM_1_0_0}{upstream}"
+            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n- New.\n\n- See [upstream] and [0.3.0].\n\n- More.\n\n{OLD}{LINKS_FROM_1_0_0}{upstream}"
         )
     );
+    let own = LINKS_FROM_1_0_0.replace("compare/v0.2.2", "compare/v0.2.3");
+    for label in ["1.0.0", "Unreleased"] {
+        let foreign = own.replace(
+            &format!("[{label}]: https://example.com"),
+            &format!("[{label}]: https://example.com/lib"),
+        );
+        let source = format!("## [1.0.0] - 2026-12-31\n\n- New.\n\n{OLD}{foreign}");
+        assert_eq!(corrected(&source, CORRECTED), source);
+    }
 }
 
 #[test]
-fn a_correction_knows_tags_with_a_digit_in_their_prefix() {
-    let links =
-        |text: &str| text.replace("compare/v", "compare/sdk2-v").replace("...v", "...sdk2-v");
-    let source =
-        format!("## [Unreleased]\n\n## [0.2.3]\n\n- A fix.\n\n{OLD}{}", links(LINKS_FROM_0_2_3));
-    let source = corrected_after("sdk2-v0.2.2", &source, CORRECTED);
-    assert!(source.ends_with(&format!("{OLD}{}", links(LINKS_FROM_1_0_0))), "{source}");
+fn a_correction_uses_the_configured_tag_prefix() {
+    for prefix in ["sdk2-v", "sdk2"] {
+        let links = |text: &str| {
+            text.replace("compare/v", &format!("compare/{prefix}"))
+                .replace("...v", &format!("...{prefix}"))
+        };
+        let links_before = links(LINKS_FROM_0_2_3);
+        let source = format!("## [Unreleased]\n\n## [0.2.3]\n\n- A fix.\n\n{OLD}{links_before}");
+        let source = corrected_with(prefix, &source, CORRECTED);
+        assert!(source.ends_with(&format!("{OLD}{}", links(LINKS_FROM_1_0_0))), "{source}");
+    }
+}
+
+/// Only an item of the list names a commit. In an example it is text.
+#[test]
+fn a_correction_keeps_examples_that_hold_a_listed_line() {
+    for example in [
+        "```md\n- fix: a bug (abc1234)\n\n```",
+        "```md\n### Bug Fixes\n- fix: a bug (abc1234)\n```\n\nDone.",
+        "~~~\n\n- fix: a bug (abc1234)\n~~~",
+        "> - fix: a bug (abc1234)",
+        "- Like this:\n\n  - fix: a bug (abc1234)",
+        "<pre>\n- fix: a bug (abc1234)\n</pre>",
+    ] {
+        assert_corrected(&[(
+            &format!("## [Unreleased]\n\n## [0.2.3]\n\n{example}\n\n"),
+            &format!(
+                "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\nLIST\n\n### Changed\n\n{example}\n\n"
+            ),
+        )]);
+    }
+}
+
+/// Entries without a subheading would be read as part of the last one above.
+#[test]
+fn a_correction_gives_entries_a_subheading_where_others_have_one() {
+    for (own, old, moved) in [
+        (
+            "### Security\n\n- Hole.",
+            "- A fix.",
+            "### Security\n\n- Hole.\n\n### Changed\n\n- A fix.",
+        ),
+        (
+            "### Security\n\n- Hole.",
+            "### Fixed\n\n- A fix.",
+            "### Security\n\n- Hole.\n\n### Fixed\n\n- A fix.",
+        ),
+        ("### Changed\n\n- New.", "- A fix.", "### Changed\n\n- New.\n\n- A fix."),
+        ("- New.", "- A fix.", "- New.\n\n- A fix."),
+    ] {
+        assert_corrected(&[(
+            &format!("## [Unreleased]\n\n{own}\n\n## [0.2.3]\n\n{old}\n\n"),
+            &format!("## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n{moved}\n\n"),
+        )]);
+    }
+}
+
+/// Headings need no blank line above them, but what follows a list does.
+#[test]
+fn a_correction_keeps_what_follows_apart_without_blank_lines() {
+    for own in ["- New.\n", ""] {
+        for old in
+            ["- A fix [#7].\n\n[#7]: https://example.com/7\n", "<details>\nA fix.\n</details>\n\n"]
+        {
+            let source = format!(
+                "## [Unreleased]\n{own}## [0.2.3]\n{old}## [0.2.2]\n- First.\n\n{LINKS_FROM_0_2_3}"
+            );
+            let source = corrected(&source, CORRECTED);
+            let names: Vec<_> = sections(&source).iter().map(|own| own.name().to_owned()).collect();
+            assert_eq!(names, ["Unreleased", "1.0.0", "0.2.2"], "{source}");
+            assert!(source.ends_with(&format!("- First.\n\n{LINKS_FROM_1_0_0}")), "{source}");
+            let links = Parser::new_ext(&source, Options::empty());
+            assert_eq!(
+                links.reference_definitions().get("#7").is_some(),
+                old.contains("#7"),
+                "{source}"
+            );
+        }
+    }
+    let source = format!("## [Unreleased]\n- New.\n## [0.2.3]\n- A fix.\n\n{LINKS_FROM_0_2_3}");
+    let source = corrected(&source, CORRECTED);
+    assert!(source.ends_with(&format!("- New.\n\n- A fix.\n\n{LINKS_FROM_1_0_0}")), "{source}");
+}
+
+#[test]
+fn a_correction_keeps_links_that_only_an_empty_section_defines() {
+    let source = "## [Unreleased]\n\n- See [#7].\n\n## [0.2.3]\n\n### Changed\n\n[#7]: https://example.com/7\n\n- Maintenance release without functional changes.\n";
+    let source = corrected(source, CORRECTED);
+    assert!(source.contains("\n[#7]: https://example.com/7\n"), "{source}");
+    assert!(!source.contains("Maintenance"), "{source}");
 }
 
 #[test]

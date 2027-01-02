@@ -35,8 +35,8 @@ BUILD_TIMEOUT = 40 * 60
 RUN_SECONDS = 10.0
 COMMIT = re.compile(r"[0-9a-f]{40}")
 PROGRAM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
-# Colors, cursor movement and window titles, and then any other control character.
-ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+# Colors, cursor movement, window titles and character sets, and then any other control character.
+ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[ -/]*[0-~])")
 # The last ones are invisible: joiners, emoji variants and changes of the text direction.
 CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufe00-\ufe0f\ufeff]")
 
@@ -91,7 +91,7 @@ def stop(process: subprocess.Popen, seconds: float) -> str:
 
 
 def end_group(process: subprocess.Popen) -> None:
-    """Kill whatever the program left running, so that it cannot disturb the next one."""
+    """Kill what the program left running in its group, so that it cannot disturb the next one."""
     with contextlib.suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGKILL)
 
@@ -124,7 +124,8 @@ def run(arguments: list[str], programs: dict[str, Path], root: Path, seconds: fl
         output.seek(0)
         raw = output.read(MAX_OUTPUT + 1)
     code = process.returncode
-    ended = f"exit code {code}" if code >= 0 else f"ended by {signal.Signals(-code).name}"
+    names = {number.value: number.name for number in signal.Signals}
+    ended = f"exit code {code}" if code >= 0 else f"ended by {names.get(-code, f'signal {-code}')}"
     shown = {str(work): ".", str(home): "~", str(program.parent): "."}
     return {
         "command": shlex.join(arguments), "output": clean(raw, shown), "ended": f"{note}, {ended}" if note else ended,

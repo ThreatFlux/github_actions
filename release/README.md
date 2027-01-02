@@ -139,12 +139,15 @@ take the release notes from it.
 - When a merged version was too low for its changes and never got a tag, the
   entries of its section go to the version that replaces it, and the comparison
   starts at the last tag. If nobody wrote about the later commits, the section
-  lists all commits above these entries. This also completes a section for that
-  version that already has a date, which it keeps.
-- Only headings of the document itself count, not those in a quote, a list, a
-  code block or a comment.
+  lists all commits above these entries. Entries without a subheading get
+  `### Changed` where they would be read as part of another one. All this also
+  completes a section for that version that already has a date, which it keeps.
+- Without an `Unreleased` section, the new one goes above the heading of the
+  newest version, whatever the level of that heading is.
+- Only `##` headings of the document itself are sections, not those in a quote, a
+  list, a code block or a comment.
 - A `[Unreleased]: …/compare/vA.B.C...HEAD` link moves to the new version, and
-  the version gets its own comparison link.
+  the version gets its own comparison link, which starts at the last tag.
 
 The date is the day, in UTC, on which the version was first proposed on the
 current base branch. The run fails when the file is missing. The reusable
@@ -188,7 +191,10 @@ and the exact commits. A new commit on the pull request gets new pictures.
 - Each command starts with the name of a binary that the build makes, not of an
   example or a test. It runs without a shell in empty folders of its own, with
   no settings, keys or input. One that keeps running, such as a server, is
-  stopped like with Ctrl+C after ten seconds.
+  stopped like with Ctrl+C after ten seconds. Do not give one that puts itself in
+  the background: it can outlive its turn and disturb the next one.
+- Long output is shortened, and a note says so. Every command and how it ended
+  stay visible.
 - The programs are built and run in a job of their own. That job has no secret,
   and no step that runs repository code sees its read-only token. A second job
   with a write token draws the recorded text and never runs repository code.
@@ -199,6 +205,9 @@ and the exact commits. A new commit on the pull request gets new pictures.
   fails or makes no such program, the comment says that the pictures are missing
   and links the run. The pull request stays as it is and the run stays
   green with a warning.
+- The run ends only after both builds. If the caller has a `concurrency` group,
+  as in the [Quick Start](#quick-start), later runs wait that long. Add
+  `queue: max` to the group, so that none of them is replaced while it waits.
 
 The release job of that workflow asks for all three permissions, also without
 `dispatch-workflows`. To add pictures to a release pull request that another

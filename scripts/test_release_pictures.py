@@ -181,6 +181,55 @@ class PicturesTests(unittest.TestCase):
         runs[0]["output"] = "x" * 60_000
         self.assertLess(len(pictures.transcript("before", runs)), 25_000)
 
+    def test_long_output_hides_no_other_command_and_no_result(self):
+        long, serve = "\n".join(["x" * 100] * 250), recorded()["before"][1]
+        for outputs in ([long, "ready"], ["ready", long], [long, long], [long] * 10):
+            runs = [{**serve, "command": f"demo {number}", "output": output} for number, output in enumerate(outputs)]
+            with self.subTest(lengths=[*map(len, outputs)]):
+                text = pictures.transcript("before", runs)
+                self.assertLess(len(text), 25_000)
+                with mock.patch.object(pictures, "draw") as draw:
+                    pictures.picture("before", TARGET, runs)
+                lines = [line.text for line in draw.call_args.args[2]]
+                self.assertLessEqual(len(lines), pictures.MAX_LINES)
+                for shown in (text.splitlines(), lines):
+                    self.assertEqual([line for line in shown if line.startswith("$ ")], [f"$ {run['command']}" for run in runs])
+                    self.assertEqual(shown.count("[exit code 1]"), len(runs))
+                    self.assertEqual(shown.count("ready"), outputs.count("ready"))
+                    self.assertEqual(sum("left out" in line for line in shown), outputs.count(long))
+                    # Each of them still shows a part of its output.
+                    self.assertGreaterEqual(shown.count("x" * 100), 5 * outputs.count(long))
+
+    def test_ten_long_commands_all_show_how_they_ended(self):
+        runs = [{"command": f"demo {'y' * 1900}", "output": "ready\n" * 40, "ended": "exit code 3"}] * 10
+        with mock.patch.object(pictures, "draw") as draw:
+            pictures.picture("before", TARGET, runs)
+        lines = [line.text for line in draw.call_args.args[2]]
+        self.assertLessEqual(len(lines), pictures.MAX_LINES)
+        self.assertEqual(lines.count("[exit code 3]"), 10)
+        self.assertEqual(lines.count("[the whole command is in the text below]"), 10)
+
+    def test_a_file_that_is_nested_too_deep_is_reported(self):
+        (self.folder / "deep.json").write_text("[" * 200_000)
+        with self.assertRaises((RecursionError, ValueError)):
+            pictures.read_capture(self.folder / "deep.json", ["demo"])
+        api, log = FakeGitHub(), io.StringIO()
+        args = argparse.Namespace(
+            repository=TARGET.repository, pull=7, base=BASE, head=HEAD, commands=COMMANDS, build="", captured=True,
+            capture=self.folder / "deep.json", run_id="12-1", run_url="https://github.com/ThreatFlux/example/actions/runs/12",
+        )
+        with redirect_stdout(log):
+            self.assertEqual(pictures.publish(args, api), 0)
+        self.assertIn("::warning::", log.getvalue())
+        self.assertIn(f"{pictures.MARKER} missing", api.writes[-1][2]["body"])
+
+    def test_room_that_short_output_leaves_goes_to_the_longer_one(self):
+        for sizes, room, given in (
+            ([5, 100, 1], 50, [5, 44, 1]), ([100, 100], 50, [25, 25]), ([1, 2], 50, [1, 2]), ([3, 9], -4, [0, 0]), ([], 5, []),
+        ):
+            with self.subTest(sizes=sizes, room=room):
+                self.assertEqual(pictures.shares(sizes, room), given)
+
     def test_arguments_with_markdown_hide_no_picture(self):
         for argument in ("']'", "'](x)'", "'`a``'", "'<!--'", "'![x]('", r"'\'"):
             with self.subTest(argument):

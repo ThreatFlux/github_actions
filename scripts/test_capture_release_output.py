@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shutil
+import signal
 
 # B404: git runs as a fixed argv list on a fixture repository.
 import subprocess  # nosec B404
@@ -37,6 +38,9 @@ class CleanTests(unittest.TestCase):
         raw = b"\x1b[1;32mok\x1b[0m\tdone\r\n\x1b]0;title\x07next\n10%\r100%\n\x00bell\x07 \xe2\x80\xae\xff\n\n"
         self.assertEqual(clean(raw, {}), "ok      done\nnext\n100%\nbell �")
 
+    def test_character_sets_and_device_strings_go_too(self):
+        self.assertEqual(clean(b"\x1b(Ba\x1b7b\x1b8 \x1bP1$r0m\x1b\\c \x1b#8d\x1bce", {}), "ab c de")
+
     def test_folders_are_not_shown_and_long_output_is_cut(self):
         self.assertEqual(clean(b"at /srv/x/work/a.toml", {"/srv/x/work": "."}), "at ./a.toml")
         self.assertTrue(clean(b"x" * 100_000, {}).endswith("[the rest of the output is left out]"))
@@ -66,6 +70,12 @@ class RunTests(unittest.TestCase):
         self.assertEqual(run(["demo", "a b"], self.programs, self.root, 30), {
             "command": "demo 'a b'", "output": "['a b']\nno", "ended": "exit code 3",
         })
+
+    def test_a_signal_ends_a_program_with_or_without_a_name(self):
+        for number, name in ((signal.SIGTERM, "SIGTERM"), (signal.SIGRTMIN + 2, f"signal {signal.SIGRTMIN + 2}")):
+            with self.subTest(name=name):
+                self.program(f"os.kill(os.getpid(), {int(number)})")
+                self.assertEqual(run(["demo"], self.programs, self.root / name, 30)["ended"], f"ended by {name}")
 
     def test_a_program_sees_nothing_of_the_job(self):
         self.program("print(sorted(os.environ), os.getcwd(), os.environ['HOME'], repr(sys.stdin.read()), os.listdir())")
