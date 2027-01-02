@@ -63,6 +63,20 @@ fn a_correction_keeps_an_anchor_that_is_named_like_the_tag() {
     }
 }
 
+/// The address of a link in the heading can lead to another version.
+#[test]
+fn a_correction_keeps_an_anchor_above_a_linked_heading() {
+    for heading in [
+        "## [0.2.2](https://example.com/compare/v0.2.1...v0.2.2)",
+        "## **[v0.2.2](https://example.com/compare/v0.2.1...v0.2.2)** (2026-01-01)",
+        "[0.2.2](https://example.com/compare/v0.2.1...v0.2.2)\n---",
+    ] {
+        let old = format!("<a name=\"v0.2.2\"></a>\n\n{heading}\n");
+        let source = format!("## [Unreleased]\n\n## [0.2.3]\n\n{old}");
+        assert!(corrected(&source, CORRECTED).ends_with(&old), "{heading}");
+    }
+}
+
 /// Changelogs of `git-chglog` and others have an anchor above each heading.
 #[test]
 fn an_anchor_stays_right_above_its_heading() {

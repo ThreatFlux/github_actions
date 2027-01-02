@@ -60,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking for users of the Rust library:** `ReleaseOptions` has the new public field `changelog_file`, so code that builds one with a struct literal no longer compiles. Add `changelog_file: None` to keep the old behavior. The command, the action and the workflows are not affected
 - `release --create-pr` keeps the commit of an open proposal when nothing changed since. A second run on the same base, for example after CI and then Security finish, made a new commit, which dismissed approvals and started the checks again
 - `auto-release.yml` and `reusable-auto-release.yml` call the root action with `command: release` instead of the `release/` sub-action
 

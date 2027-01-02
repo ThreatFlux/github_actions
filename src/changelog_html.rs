@@ -5,6 +5,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::section::headings;
+
 /// Whether this is the tag that starts with `start`, such as `<a`, in any case.
 pub(super) fn is_tag(html: &str, start: &str) -> bool {
     let name = html.get(..start.len()).filter(|name| name.eq_ignore_ascii_case(start));
@@ -60,24 +62,18 @@ fn values<'a>(tags: &'a str, attributes: &[&str]) -> Vec<&'a str> {
 /// anchors names: `1.2.3`, `v1.2.3`, `1-2-3` or `123`, with or without a date, or
 /// its tag.
 fn name_heading(anchors: &str, text: &str, tag_prefix: &str) -> bool {
-    static VERSION: LazyLock<Option<Regex>> =
-        LazyLock::new(|| Regex::new(r"\d+(?:\.\d+)+(?:[-+][0-9a-zA-Z.+-]+)?").ok());
     static DATE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"-+\d{4}-\d\d-\d\d$").ok());
     let undated = |name: &str| {
         let date = DATE.as_ref().and_then(|date| date.find(name));
         name[..date.map_or(name.len(), |date| date.start())].to_owned()
     };
-    let mut lines = text.lines();
-    let heading = lines.next().unwrap_or_default();
-    let is_underline = |line: &str| {
-        let line = line.trim();
-        !line.is_empty() && ["-", "="].iter().any(|mark| line.replace(mark, "").is_empty())
-    };
-    let is_heading = heading.starts_with('#') || lines.next().is_some_and(is_underline);
-    // A prefix can have a number of its own.
-    let tagged = heading.split_once(tag_prefix).map(|(_, rest)| rest);
-    let tagged = tagged.filter(|rest| rest.starts_with(|at: char| at.is_ascii_digit()));
-    let Some(version) = VERSION.as_ref().and_then(|any| any.find(tagged.unwrap_or(heading))) else {
+    // The heading as readers see it: a link in it can lead to other versions.
+    let lines = text.split_inclusive('\n').take_while(|line| !line.trim().is_empty());
+    let paragraph = &text[..lines.map(str::len).sum()];
+    let headings = headings(paragraph, tag_prefix);
+    let version = headings.first().map(|(_, heading)| heading.name());
+    let Some(version) = version.filter(|name| name.starts_with(|at: char| at.is_ascii_digit()))
+    else {
         return false;
     };
     // In an address, GitHub leaves out the dots, and other tools replace them.
@@ -85,7 +81,7 @@ fn name_heading(anchors: &str, text: &str, tag_prefix: &str) -> bool {
         let name = name.to_lowercase();
         [name.replace(['.', '+'], "-"), name.replace(['.', '+'], ""), name]
     };
-    let (names, tag_prefixes) = (spelled(&undated(version.as_str())), spelled(tag_prefix));
+    let (names, tag_prefixes) = (spelled(&undated(version)), spelled(tag_prefix));
     // `v10.2.2` ends like 0.2.2 and is another version.
     let is_prefix = |text: &str| {
         let word = text.trim_end_matches(['.', '-']);
@@ -96,7 +92,7 @@ fn name_heading(anchors: &str, text: &str, tag_prefix: &str) -> bool {
         let value = undated(value).to_lowercase();
         names.iter().any(|name| value.strip_suffix(name.as_str()).is_some_and(is_prefix))
     };
-    is_heading && values(anchors, &["id", "name"]).iter().any(is_name)
+    values(anchors, &["id", "name"]).iter().any(is_name)
 }
 
 /// The anchors in the paragraph above the heading at or below `at`.
