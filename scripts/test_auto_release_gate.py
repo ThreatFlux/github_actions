@@ -122,18 +122,24 @@ class AutoReleaseGateTests(unittest.TestCase):
             return output.read_text(encoding="utf-8")
 
     def test_proposal_on_the_current_base_is_reused(self):
-        pulls = [{"head": {"sha": "f" * 40}, "base": {"sha": SHA}}]
-        self.assertIn("reuse=true", self.proposal_reuse(pulls))
+        pulls = [{"number": 7, "head": {"sha": "f" * 40}, "base": {"sha": SHA}}]
+        outputs = self.proposal_reuse(pulls)
+        self.assertIn("reuse=true\n", outputs)
+        # A rerun creates no proposal, so these are what its missing pictures go by.
+        self.assertIn(f"number=7\nhead={'f' * 40}\n", outputs)
+        source = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("steps.propose.outputs.release-pr-number || steps.proposal.outputs.number", source)
+        self.assertIn("steps.propose.outputs.commit || steps.proposal.outputs.head", source)
 
     def test_reopened_proposal_on_a_stale_base_returns_to_the_publisher(self):
         # A failed replacement advanced the branch onto this main commit and
         # reopened the old pull request, which GitHub still records against
         # an older base. The same-commit retry must run the publisher again.
-        pulls = [{"head": {"sha": "f" * 40}, "base": {"sha": "e" * 40}}]
+        pulls = [{"number": 7, "head": {"sha": "f" * 40}, "base": {"sha": "e" * 40}}]
         self.assertNotIn("reuse=true", self.proposal_reuse(pulls))
 
     def test_no_open_proposal_or_a_requested_bump_is_not_reused(self):
-        current = [{"head": {"sha": "f" * 40}, "base": {"sha": SHA}}]
+        current = [{"number": 7, "head": {"sha": "f" * 40}, "base": {"sha": SHA}}]
         self.assertNotIn("reuse=true", self.proposal_reuse([]))
         self.assertNotIn("reuse=true", self.proposal_reuse(current, bump="minor"))
 

@@ -23,7 +23,7 @@
 
 Releases are driven by [Conventional Commits](https://www.conventionalcommits.org/). The [self-release workflow](../README.md#release-flow) advances after CI, Security, and Docker pass for the exact `main` commit.
 
-1. Review and merge the version-bump PR for `Cargo.toml` and `Cargo.lock`. Chore- and docs-only changes do not normally warrant a bump.
+1. Review and merge the version-bump PR for `Cargo.toml` and `Cargo.lock`. A comment on it shows `--version` before and after. Chore- and docs-only changes do not normally warrant a bump.
 2. Review and merge the PR pinning both container action Dockerfiles to the signed runtime built for that version.
 3. After validation on `main`, automation creates the `v*` tag and GitHub Release, moves the major alias forward, and promotes the verified runtime digest.
    If the alias can't move forward, the release still succeeds and the run shows a warning. The [recovery steps](../release/README.md#recover-a-tag-without-a-release) say when it is safe to move it by hand.

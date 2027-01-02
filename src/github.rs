@@ -102,6 +102,14 @@ pub struct CommitInfo {
     pub is_merge: bool,
 }
 
+#[derive(Debug)]
+pub(crate) struct CommitFacts {
+    pub(crate) tree: String,
+    /// A root commit has none.
+    pub(crate) first_parent: Option<String>,
+    pub(crate) message: String,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct CommitRange {
     pub commits: Vec<CommitInfo>,
@@ -130,7 +138,11 @@ struct ReferenceObject {
 
 #[derive(Debug, Deserialize)]
 struct CommitTreeResponse {
+    #[serde(default)]
+    message: String,
     tree: CommitTreeObject,
+    #[serde(default)]
+    parents: Vec<CommitTreeObject>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -703,6 +715,16 @@ impl GitHubClient {
         repository: &str,
         commit_sha: &str,
     ) -> Result<String> {
+        Ok(self.commit_facts(owner, repository, commit_sha)?.tree)
+    }
+
+    /// The tree, first parent and message of a commit.
+    pub(crate) fn commit_facts(
+        &self,
+        owner: &str,
+        repository: &str,
+        commit_sha: &str,
+    ) -> Result<CommitFacts> {
         let response = self.get_with_retry(
             &format!("/repos/{owner}/{repository}/git/commits/{commit_sha}"),
             || format!("fetch commit tree for {owner}/{repository}@{commit_sha}"),
@@ -710,7 +732,11 @@ impl GitHubClient {
         let commit = response.json::<CommitTreeResponse>().with_context(|| {
             format!("failed to decode commit tree for {owner}/{repository}@{commit_sha}")
         })?;
-        Ok(commit.tree.sha)
+        Ok(CommitFacts {
+            tree: commit.tree.sha,
+            first_parent: commit.parents.into_iter().next().map(|parent| parent.sha),
+            message: commit.message,
+        })
     }
 
     pub fn create_branch(

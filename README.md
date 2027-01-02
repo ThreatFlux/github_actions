@@ -117,6 +117,7 @@ Options for `release`, which also takes `--repo`, `--token`, `--owner`, `--repo-
 - `--phase`: `all` (default), `bump` to commit the version bump without tagging it, or `tag` to release the version the manifest already holds
 - `--draft-release`: leave a new release unpublished for separately verified native assets; defaults to `false`
 - `--expected-head`: optional exact branch commit that passed validation; by default, fail before release analysis or writes if the branch head differs. The one exception is `--allow-advanced-base` with `--create-pr`, under the conditions listed there
+- `--changelog-file`: changelog that gets a dated section for the new version in the same commit; see [A dated changelog section](release/README.md#a-dated-changelog-section)
 - `--allow-advanced-base`: with `--expected-head`, `--create-pr` and `--phase all`, and without `--extra-files`, still tag the merged version that commit holds after the branch has moved past it, unless it is too low for its commits, the branch went to a lower one after that commit, or the run can't confirm that it did not; defaults to `false`, and fails without a nonempty `--expected-head`
 - `--analysis-sha`: immutable candidate commit for a read-only preview; bind commit history and consulted Cargo data to this source, never the moving main head
 
@@ -416,6 +417,7 @@ prebuilt image, so it starts in seconds instead of compiling from source.
 | `notes-file` | `release` | `release_notes.md` | Where generated release notes are written, including on dry runs. Replaces a file that is already there. |
 | `release-branch` | `release` | `automation/release` | Automation-owned branch used with `create-pr`; must use the `automation/release` prefix. |
 | `extra-files` | `release` | none | Comma-separated repository-relative files to stage into the release commit, for values that can only be resolved at release time. |
+| `changelog-file` | `release` | none | Repository-relative changelog that gets a dated section for the new version in the release commit or pull request. See [A dated changelog section](release/README.md#a-dated-changelog-section). |
 | `phase` | `release` | `all` | `all`, `bump` (commit the version bump without tagging), or `tag` (release the version the manifest already holds). |
 
 ### Outputs

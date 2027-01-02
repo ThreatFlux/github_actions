@@ -30,3 +30,8 @@ paths:
     ignore:
       - '^property "workflow_repository" is not defined in object type \{check_run_id: number; container:'
       - '^property "workflow_sha" is not defined in object type \{check_run_id: number; container:'
+  .github/workflows/reusable-release-pictures.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
+      - '^property "workflow_repository" is not defined in object type \{check_run_id: number; container:'
+      - '^property "workflow_sha" is not defined in object type \{check_run_id: number; container:'

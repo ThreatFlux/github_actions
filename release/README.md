@@ -1,8 +1,8 @@
 # ThreatFlux Auto Release Action (deprecated)
 
 > **Deprecated.** This sub-action has been folded into the root action. Use
-> `ThreatFlux/github_actions@v0` with `command: release` instead — same inputs,
-> same outputs, same behavior. See
+> `ThreatFlux/github_actions@v0` with `command: release` instead. It has every
+> input and output of this action, and newer ones. See
 > [Migrating to the Unified Action](../README.md#migrating-to-the-unified-action)
 > in the root README.
 >
@@ -123,6 +123,127 @@ opens a replacement. A run that proposes a version tags and publishes nothing:
 the base branch tags the version and publishes its GitHub Release, or proposes a
 higher version if later commits need one.
 
+### A dated changelog section
+
+Set `changelog-file` (for example `CHANGELOG.md`) to release the changelog with
+the version. The release commit or pull request then holds a
+`## [X.Y.Z] - YYYY-MM-DD` section, so reviewers see it and a tag workflow can
+take the release notes from it.
+
+- The entries under `## [Unreleased]` move into the section. Empty it of entries
+  that older versions already released before you set this input.
+- Without any entry, the section lists the commits of the release, as the
+  release notes do. Empty subheadings, comments and a line like `Nothing yet.`
+  are not entries.
+- A section for the version that already has a date keeps it and its text. One
+  without a date gets it in place of a word like `TBD` or an unfinished date
+  like `2027-01-xx`, and the other links and emphasis in its heading stay as
+  written. A section that is there, with or without a date, decides what the
+  version holds: entries under `## [Unreleased]` stay there for a later version.
+  One without date and entries lists the commits, in place of a line like
+  `Nothing yet.`
+- When no commit of the release has a type that the notes list, such as `feat:`
+  or `fix:`, and nobody wrote an entry, the section says so.
+- When a merged version was too low for its changes and never got a tag, the
+  entries of its section go to the version that replaces it, and the comparison
+  starts at the last tag. If nobody wrote about the later commits, the section
+  lists all commits above these entries. Entries without a subheading get
+  `### Changed` where they would be read as part of another one. All this also
+  completes a section for that version that already has a date, which it keeps.
+- A heading starts with its version: `1.2.3`, `v1.2.3`, the tag or `Version 1.2.3`,
+  with or without brackets. Others, such as `my-cli 1.2.3`, are not recognized.
+- Entries under any other version stay there, with or without a date, for example
+  under a planned one. Only those of a version after the last tag and up to the
+  merged version move, as described above.
+- Without an `Unreleased` section, the new one goes above the heading of the
+  newest earlier version, whatever the level of that heading is.
+- Only `##` headings of the document itself are sections, not those in a quote, a
+  list, a code block or a comment. Another version below a smaller heading, such
+  as `### 1.0.1`, is no part of the section above it.
+- A `[Unreleased]: …/compare/vA.B.C...HEAD` link moves to the new version, and
+  the version gets its own comparison link, which starts at the last tag. That
+  needs a last tag, and a heading with the version in brackets and no address, as
+  in `[1.2.3]`.
+
+The date is the day, in UTC, on which this version was first proposed on the same
+base commit. When the base branch moves on, the next run proposes the release
+again, and the date can change. A run that proposes a release fails when the file
+is missing; one that tags a merged release does not need it. Nor does it change
+the file, so date the section yourself for a first release, or when you set the
+version by hand. The reusable workflow's dry run does not show this change.
+
+The root action (`ThreatFlux/github_actions` with `command: release`) and the
+reusable workflow `reusable-auto-release.yml` have this input. The deprecated
+`release` sub-action in the example above does not. GitHub only warns about an
+unknown input, so that action releases without a changelog section.
+
+The input needs a runtime image that knows `--changelog-file`. Images up to 0.9.1
+do not. With one of those, the root action and the reusable workflow stop before
+they write anything.
+
+### Before and after pictures
+
+A version change shows in `--version` and in banners, which a diff of
+`Cargo.toml` does not. Let the release pull request show them:
+
+```yaml
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    uses: ThreatFlux/github_actions/.github/workflows/reusable-auto-release.yml@<sha>
+    with:
+      create-pr: true
+      release-pictures: |
+        my-cli --version
+        my-cli serve --port 0
+      release-pictures-build: --package my-cli --features cli
+```
+
+After the run opens or refreshes the pull request, it builds the commit before
+the release and the release commit, runs each command on both, and puts a
+**Before** and an **After** picture in one comment, with the same output as text
+and the exact commits. Each commit is built from a clean checkout into a target
+folder of its own. A new commit on the pull request gets new pictures.
+
+- Give one to ten commands. Lines that are empty or start with `#` do not count.
+  Any other number, or a line that is no such command, fails the run.
+- Each build and each command has home and temporary folders of its own. What one
+  writes to a fixed path elsewhere, such as `/tmp/my-cli.pid`, the next one sees.
+- Each command starts with the name of a binary that the build makes, not of an
+  example or a test. It runs without a shell in empty folders of its own, with
+  no settings, keys or input. One that keeps running, such as a server, is
+  stopped like with Ctrl+C after ten seconds. Do not give one that puts itself in
+  the background: it can outlive its turn and disturb the next one. Nor can one
+  run here that needs a dynamic library that the repository builds.
+- Long output is shortened, and a note says so. Every command and how it ended
+  stay visible.
+- The programs are built and run in a job of their own. That job has no secret,
+  and no step that runs repository code sees its read-only token. A second job
+  with a write token draws the recorded text and never runs repository code.
+- The pictures are stored in the repository under `refs/release-pictures/`, not
+  on a branch. They add nothing to the release commit, start no workflow, and a
+  normal clone does not fetch them.
+- The pictures show a command's exit code, also when it is not 0. When a package
+  cannot be installed, or the build fails or makes no such program, the comment
+  says that the pictures are missing and links the run. The pull request stays as
+  it is and the run stays green with a warning.
+- The run ends only after both builds. If the caller has a `concurrency` group,
+  as in the [Quick Start](#quick-start), later runs wait that long. Add
+  `queue: max` to the group, so that none of them is replaced while it waits.
+
+The release job of that workflow asks for all three permissions, also without
+`dispatch-workflows`. To add pictures to a release pull request that another
+tool opens, call
+[`reusable-release-pictures.yml`](../.github/workflows/reusable-release-pictures.yml)
+yourself. It requires three inputs: `pull-request` with the number, `head` with
+the commit, and `commands` with what `release-pictures` holds above. `build` and
+`packages` are optional. It only runs when a workflow calls it, so call it again
+for each new commit of the pull request. **Before** is the first parent of `head`,
+so keep the release in a single commit: after a second one, **Before** already has
+the version change. This one needs only `contents: write` and
+`pull-requests: write`.
+
 ## Reusable workflow inputs
 
 The reusable workflow keeps consumer files small while retaining the common
@@ -152,6 +273,10 @@ not successful; it does not report an unperformed requested bump as a green skip
 | `draft-release` | `false` | Create a draft release that the caller completes and publishes. |
 | `dry-run` | `false` | Report the would-be release without writing anything to the repository. The notes still go to `notes-file`. See [Dry runs](../README.md#dry-runs). |
 | `required-workflows` | empty | Comma-separated workflow names that must pass for the target commit. |
+| `changelog-file` | empty | Changelog that gets a [dated section](#a-dated-changelog-section) for the new version. |
+| `release-pictures` | empty | Commands to [show before and after](#before-and-after-pictures) on the release pull request, one per line. Needs `create-pr`. |
+| `release-pictures-build` | empty | Extra `cargo build --locked` arguments for those programs, without `--target-dir`. |
+| `release-pictures-packages` | empty | Space-separated Ubuntu packages that this build needs on top of the runner image. |
 | `dispatch-workflows` | empty | Comma-separated workflow files to dispatch on the new tag. |
 | `dispatch-version-workflow` | empty | The one of those workflow files that takes the released version as a `version` input. |
 | `dispatch-on-app-token` | `false` | Also dispatch when the GitHub App token cut the release. Leave `false` when those workflows trigger on `push: tags`, or they run twice. |

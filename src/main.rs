@@ -56,6 +56,8 @@ enum Commands {
     Policy(PolicyArgs),
     /// Bump the Cargo version from conventional commits, then commit, tag, and
     /// publish a GitHub Release.
+    // The same guard as `guarded-update`, for a caller that sets `changelog-file`.
+    #[command(alias = "guarded-release")]
     Release(ReleaseArgs),
 }
 

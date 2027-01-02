@@ -13,6 +13,8 @@ use crate::{GitHubClient, conventional::BumpLevel};
 mod advanced_base;
 #[path = "release_alias_tests.rs"]
 mod alias;
+#[path = "release_changelog_tests.rs"]
+mod changelog_file;
 #[path = "release_expected_head_tests.rs"]
 mod expected_head;
 #[path = "release_extra_files_tests.rs"]
@@ -59,6 +61,7 @@ fn options(repo_root: &Path) -> ReleaseOptions {
         release_branch: String::from("automation/release"),
         dry_run: false,
         extra_files: Vec::new(),
+        changelog_file: None,
         phase: ReleasePhase::All,
     }
 }

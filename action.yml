@@ -164,6 +164,15 @@ inputs:
       value that can only be resolved at release time, such as a runtime image digest, inside the commit the release tag points at. (release only)
     required: false
     default: ""
+  changelog-file:
+    description: >-
+      Repository-relative changelog that gets a dated section for the new version in the release commit or pull request. The entries under
+      "## [Unreleased]" move into "## [X.Y.Z] - YYYY-MM-DD"; without any, the section lists the commits of the release. If the changelog has a section
+      for the version, that one gets the date instead and "## [Unreleased]" stays as it is. A section that is already dated stays as it is, unless it
+      replaces an untagged version: then it gets that one's entries too. Leave empty to leave the changelog alone.
+      (release only)
+    required: false
+    default: ""
   phase:
     description: >-
       Which part of the release to perform: all (default) bumps, tags, and publishes in one run; bump commits the version bump and stops, so an
@@ -211,11 +220,11 @@ runs:
   # container actions.
   #
   # Older binaries ignore variables they do not know. They would run an ordinary
-  # update instead of the version pins, so that update uses a command name they
-  # reject. An input that needs version-pins is refused without it on every image,
+  # update instead of the version pins, or release without dating the changelog,
+  # so both use a command name they reject. An input that needs version-pins is refused without it on every image,
   # by a command name that no binary knows. An empty version-pins is unset.
   args:
-    - ${{ (inputs.version-pins == '' || inputs.version-pins == 'false') && (inputs.version-pins-file != '' || inputs.expected-update-digest != '') && 'version-pins-file-and-expected-update-digest-need-version-pins' || inputs.command == 'update' && inputs.version-pins != '' && inputs.version-pins != 'false' && 'guarded-update' || inputs.command }}
+    - ${{ (inputs.version-pins == '' || inputs.version-pins == 'false') && (inputs.version-pins-file != '' || inputs.expected-update-digest != '') && 'version-pins-file-and-expected-update-digest-need-version-pins' || inputs.command == 'update' && inputs.version-pins != '' && inputs.version-pins != 'false' && 'guarded-update' || inputs.command == 'release' && inputs.changelog-file != '' && 'guarded-release' || inputs.command }}
     - --repo
     - ${{ inputs.repo }}
     - --token

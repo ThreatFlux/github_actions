@@ -1,0 +1,183 @@
+name: Reusable Release Pictures
+
+# Shows on a release pull request what the release changes in the programs of a
+# Rust repository: it builds the commit before the release and the release
+# commit, runs the same commands on both, and puts the output as two pictures in
+# one comment. reusable-auto-release.yml calls this with its release-pictures
+# inputs. Call it directly when you open the release pull request another way.
+
+on:
+  workflow_call:
+    inputs:
+      pull-request:
+        description: Number of the release pull request.
+        required: true
+        type: string
+      head:
+        description: Commit of the release pull request. The pictures compare it with its first parent, the commit it was built on.
+        required: true
+        type: string
+      commands:
+        description: >-
+          Commands to run, one per line, each starting with the name of a program this repository builds. They run without a shell, in an empty
+          folder without settings. One that keeps running, such as a server, is stopped after ten seconds.
+        required: true
+        type: string
+      build:
+        description: Extra `cargo build --locked` arguments, for example `--package my-cli` or `--features cli`.
+        required: false
+        default: ""
+        type: string
+      packages:
+        description: Space-separated Ubuntu packages that the build needs on top of the runner image.
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+# One request for a pull request at a time, from looking at the comment to writing
+# it: what one finds there is then what the requests before it left.
+concurrency:
+  group: release-pictures-${{ github.repository }}-${{ inputs.pull-request }}
+  cancel-in-progress: false
+  # All of them wait: otherwise an older one could replace the one that is needed.
+  queue: max
+
+jobs:
+  # Builds and runs the code of the repository. It gets no secret, and its token
+  # can only read and is not in the environment of any step that runs that code.
+  capture:
+    name: Capture the output
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      report: ${{ steps.plan.outputs.report }}
+      base: ${{ steps.plan.outputs.base }}
+      captured: ${{ steps.capture.outcome == 'success' && steps.upload.outcome == 'success' }}
+    steps:
+      - name: Checkout the release helpers at the workflow ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || 'ThreatFlux/github_actions' }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-action
+          persist-credentials: false
+      - name: Look for pictures of this commit
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: ${{ inputs.pull-request }}
+          HEAD: ${{ inputs.head }}
+          COMMANDS: ${{ inputs.commands }}
+          BUILD: ${{ inputs.build }}
+          PACKAGES: ${{ inputs.packages }}
+        run: >-
+          python3 -I .release-action/scripts/release_pictures.py plan --repository "$GITHUB_REPOSITORY"
+          --pull="$PULL" --head="$HEAD" --commands="$COMMANDS" --build="$BUILD" --packages="$PACKAGES"
+          --run-id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Checkout the release commit with the history and tags
+        if: steps.plan.outputs.needed == 'true'
+        # Without the sources the capture fails, which the next job reports.
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head }}
+          # Programs can show the last tag or the number of commits in their version.
+          fetch-depth: 0
+          path: source
+          persist-credentials: false
+      - name: Install build packages
+        id: packages
+        if: steps.plan.outputs.needed == 'true' && inputs.packages != ''
+        continue-on-error: true
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          set -euo pipefail
+          # Also over several lines. It reports the end of the text as a failure.
+          read -r -d '' -a packages <<< "$PACKAGES" || true
+          for package in "${packages[@]}"; do
+            [[ "$package" =~ ^[a-z0-9][a-z0-9.+-]+$ ]] || { echo "::error::Not a package name: $package"; exit 1; }
+          done
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+      # The next job reports a failure on the pull request.
+      - name: Build both commits and run the commands
+        id: capture
+        # Without a package, what the programs print is not what was asked for.
+        if: steps.plan.outputs.needed == 'true' && steps.packages.outcome != 'failure'
+        continue-on-error: true
+        timeout-minutes: 90
+        env:
+          BASE: ${{ steps.plan.outputs.base }}
+          HEAD: ${{ inputs.head }}
+          COMMANDS: ${{ inputs.commands }}
+          BUILD: ${{ inputs.build }}
+          CARGO_NET_RETRY: "10"
+        run: >-
+          python3 -I .release-action/scripts/capture_release_output.py --source source --base="$BASE" --head="$HEAD"
+          --commands="$COMMANDS" --build="$BUILD" --output "$RUNNER_TEMP/release-output.json"
+      - name: Hand over the recorded output
+        id: upload
+        if: steps.capture.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-output-${{ inputs.pull-request }}
+          path: ${{ runner.temp }}/release-output.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # Holds the write token and runs only the helpers of this workflow. The
+  # recorded output is data here.
+  publish:
+    name: Show the pictures
+    needs: capture
+    # Also without new pictures: the comment then names this run as the last one that
+    # asked for them, and a retry of an older request leaves it alone.
+    if: ${{ !cancelled() && needs.capture.outputs.report == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout the release helpers at the workflow ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || 'ThreatFlux/github_actions' }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Receive the recorded output
+        id: download
+        if: needs.capture.outputs.captured == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-output-${{ inputs.pull-request }}
+          path: ${{ runner.temp }}/release-output
+      - name: Draw the pictures and comment on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: ${{ inputs.pull-request }}
+          BASE: ${{ needs.capture.outputs.base }}
+          HEAD: ${{ inputs.head }}
+          COMMANDS: ${{ inputs.commands }}
+          BUILD: ${{ inputs.build }}
+          PACKAGES: ${{ inputs.packages }}
+          CAPTURED: ${{ needs.capture.outputs.captured == 'true' && steps.download.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          captured=()
+          if [[ "$CAPTURED" == true ]]; then captured=(--captured); fi
+          python3 -I scripts/release_pictures.py publish --repository "$GITHUB_REPOSITORY" \
+            --pull="$PULL" --base="$BASE" --head="$HEAD" --commands="$COMMANDS" --build="$BUILD" \
+            --packages="$PACKAGES" "${captured[@]}" \
+            --capture "$RUNNER_TEMP/release-output/release-output.json" --run-id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --run-url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

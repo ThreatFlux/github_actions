@@ -274,6 +274,16 @@ fn release_extra_files_resolve_from_input_env() {
 }
 
 #[test]
+fn release_changelog_file_resolves_from_input_env() {
+    for (value, expected) in [("docs/CHANGELOG.md", Some("docs/CHANGELOG.md")), ("", None)] {
+        with_env(&[("INPUT_CHANGELOG-FILE", value)], || {
+            let parsed = release_args(parse(&["bin", "release"])).changelog_file;
+            assert_eq!(parsed, expected.map(PathBuf::from));
+        });
+    }
+}
+
+#[test]
 fn empty_extra_files_input_env_yields_no_files() {
     with_env(&[("INPUT_EXTRA-FILES", "")], || {
         assert_eq!(release_args(parse(&["bin", "release"])).extra_files, [] as [PathBuf; 0]);
@@ -892,6 +902,20 @@ fn version_pin_inputs_are_refused_where_they_do_nothing() {
     with_env(&[("INPUT_VERSION-PINS", "false"), ("INPUT_VERSION-PINS-FILE", "")], || {
         super::refuse_unused_inputs(&parse(&["bin", "pin"]).command).expect("defaults");
     });
+}
+
+/// An older runtime image knows neither this name nor the input, so it stops
+/// instead of releasing without the changelog.
+#[test]
+fn a_release_that_dates_the_changelog_uses_a_name_older_images_reject() {
+    with_env(&[("INPUT_CHANGELOG-FILE", "CHANGELOG.md")], || {
+        let Commands::Release(args) = parse(&["bin", "guarded-release"]).command else {
+            panic!("expected the release command");
+        };
+        assert_eq!(args.changelog_file, Some(PathBuf::from("CHANGELOG.md")));
+    });
+    let guard = "inputs.command == 'release' && inputs.changelog-file != '' && 'guarded-release'";
+    assert!(include_str!("../action.yml").contains(guard));
 }
 
 #[test]

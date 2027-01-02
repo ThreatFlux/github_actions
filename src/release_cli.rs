@@ -127,6 +127,15 @@ pub struct ReleaseArgs {
     #[arg(long = "extra-files", env = "INPUT_EXTRA-FILES", value_delimiter = ',')]
     pub extra_files: Vec<PathBuf>,
 
+    /// Changelog, relative to the repository, that gets a section for the new
+    /// version in the release commit or pull request. The entries under
+    /// `## [Unreleased]` move into `## [X.Y.Z] - YYYY-MM-DD`; without any, the
+    /// section lists the commits of the release. A section for the version that
+    /// is already there gets the date instead, and `## [Unreleased]` stays as it
+    /// is. Needs a run that bumps the version.
+    #[arg(long = "changelog-file", env = "INPUT_CHANGELOG-FILE")]
+    pub changelog_file: Option<PathBuf>,
+
     #[arg(long, env = "GITHUB_OUTPUT", hide = true)]
     pub github_output: Option<PathBuf>,
 
@@ -259,6 +268,7 @@ pub fn run_release(args: ReleaseArgs, github_api_base_url: Option<String>) -> Re
             .into_iter()
             .filter(|file| !file.as_os_str().is_empty())
             .collect(),
+        changelog_file: args.changelog_file.filter(|file| !file.as_os_str().is_empty()),
         phase: args.phase.phase(),
     };
     let report = match (analysis_sha, expected_head) {
