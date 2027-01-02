@@ -77,15 +77,15 @@ pub fn date_corrected_release(source: &str, untagged: &Untagged, release: &Relea
 /// become a part of that list, and so would a heading right below it.
 fn unindented(source: &str, tag_prefix: &str) -> String {
     let headings = headings(source, tag_prefix);
-    let headings = headings.iter().flat_map(|(_, heading)| {
+    let places = headings.iter().flat_map(|(_, heading)| {
         let start = heading.heading.start;
-        [start, above_anchor(source, start, tag_prefix)]
+        [start, above_anchor(source, start, tag_prefix, &headings)]
     });
     let blocks = outer_blocks(source);
     let is_outside = |at: &usize| !blocks.iter().any(|block| block.contains(at));
     let definitions = definitions(source);
     let definitions = definitions.iter().map(|span| span.start).filter(is_outside);
-    let mut starts: Vec<usize> = headings.chain(definitions).collect();
+    let mut starts: Vec<usize> = places.chain(definitions).collect();
     starts.sort_unstable();
     starts.dedup();
     let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
@@ -145,7 +145,7 @@ fn date_section(source: &str, release: &Release, correction: Option<bool>) -> St
             let entries = listed(notes, newline);
             let at = unreleased
                 .map_or_else(|| place_for(version, source, tag_prefix), |section| section.end);
-            let at = above_anchor(source, at, tag_prefix);
+            let at = above_anchor(source, at, tag_prefix, &headings(source, tag_prefix));
             let before = source[..at].trim_end();
             let after = source[at..].trim_start();
             let gap = if before.is_empty() { String::new() } else { newline.repeat(2) };

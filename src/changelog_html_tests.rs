@@ -70,6 +70,8 @@ fn a_correction_keeps_an_anchor_above_a_linked_heading() {
         "## [0.2.2](https://example.com/compare/v0.2.1...v0.2.2)",
         "## **[v0.2.2](https://example.com/compare/v0.2.1...v0.2.2)** (2026-01-01)",
         "[0.2.2](https://example.com/compare/v0.2.1...v0.2.2)\n---",
+        "## v[0.2.2]\n\n[0.2.2]: https://example.com/v0.2.2",
+        "## v[0.2.2][tag] - _2026-01-01_\n\n- First.\n\n[tag]: https://example.com/v0.2.1",
     ] {
         let old = format!("<a name=\"v0.2.2\"></a>\n\n{heading}\n");
         let source = format!("## [Unreleased]\n\n## [0.2.3]\n\n{old}");

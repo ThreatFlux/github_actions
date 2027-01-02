@@ -371,7 +371,9 @@ impl Section {
 
     /// The start of its first line, which can be the anchor above the heading.
     pub(super) fn top(&self, source: &str) -> usize {
-        above_anchor(source, line_start(source, self.heading.start), &self.tag_prefix)
+        let headings = headings(source, &self.tag_prefix);
+        let start = line_start(source, self.heading.start);
+        above_anchor(source, start, &self.tag_prefix, &headings)
     }
 
     /// Whether readers see anything in it.
@@ -545,7 +547,7 @@ pub(super) fn versions(source: &str, tag_prefix: &str) -> Vec<(HeadingLevel, Sec
 /// tools write patch releases, is no part of the section above it.
 pub(super) fn sections(source: &str, tag_prefix: &str) -> Vec<Section> {
     let versions = versions(source, tag_prefix);
-    let versions: Vec<usize> = versions.iter().map(|(_, heading)| heading.heading.start).collect();
+    let starts: Vec<usize> = versions.iter().map(|(_, heading)| heading.heading.start).collect();
     let mut sections: Vec<Section> = Vec::new();
     // How many blocks and inline marks the events are in, and the level of the
     // outermost one if it is a heading.
@@ -557,7 +559,7 @@ pub(super) fn sections(source: &str, tag_prefix: &str) -> Vec<Section> {
             if heading == Some(HeadingLevel::H2) {
                 sections.push(Section::new(range.clone(), tag_prefix));
             } else if heading.is_some()
-                && versions.contains(&range.start)
+                && starts.contains(&range.start)
                 && let Some(section) = sections.last_mut()
             {
                 section.closed = true;
@@ -577,7 +579,7 @@ pub(super) fn sections(source: &str, tag_prefix: &str) -> Vec<Section> {
     for section in &mut sections {
         let end = end_of_text(source, &definitions, section.heading.end..section.end);
         // An anchor belongs to the heading below it.
-        section.end = above_anchor(source, end, tag_prefix).max(section.heading.end);
+        section.end = above_anchor(source, end, tag_prefix, &versions).max(section.heading.end);
     }
     sections
 }

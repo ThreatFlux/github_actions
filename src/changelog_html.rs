@@ -3,9 +3,10 @@
 
 use std::sync::LazyLock;
 
+use pulldown_cmark::HeadingLevel;
 use regex::Regex;
 
-use super::section::headings;
+use super::section::Section;
 
 /// Whether this is the tag that starts with `start`, such as `<a`, in any case.
 pub(super) fn is_tag(html: &str, start: &str) -> bool {
@@ -58,24 +59,19 @@ fn values<'a>(tags: &'a str, attributes: &[&str]) -> Vec<&'a str> {
     wanted.filter_map(|one| Some(one.iter().skip(2).flatten().next()?.as_str())).collect()
 }
 
-/// Whether the text starts with a heading that has a version, which one of these
-/// anchors names: `1.2.3`, `v1.2.3`, `1-2-3` or `123`, with or without a date, or
+/// Whether the heading has a version, which one of these anchors names: `1.2.3`, `v1.2.3`, `1-2-3` or `123`, with or without a date, or
 /// its tag.
-fn name_heading(anchors: &str, text: &str, tag_prefix: &str) -> bool {
+fn name_heading(anchors: &str, heading: &Section, tag_prefix: &str) -> bool {
     static DATE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"-+\d{4}-\d\d-\d\d$").ok());
     let undated = |name: &str| {
         let date = DATE.as_ref().and_then(|date| date.find(name));
         name[..date.map_or(name.len(), |date| date.start())].to_owned()
     };
-    // The heading as readers see it: a link in it can lead to other versions.
-    let lines = text.split_inclusive('\n').take_while(|line| !line.trim().is_empty());
-    let paragraph = &text[..lines.map(str::len).sum()];
-    let headings = headings(paragraph, tag_prefix);
-    let version = headings.first().map(|(_, heading)| heading.name());
-    let Some(version) = version.filter(|name| name.starts_with(|at: char| at.is_ascii_digit()))
-    else {
+    // This is how readers see it: a link in the heading can lead to other versions.
+    let version = heading.name();
+    if !version.starts_with(|at: char| at.is_ascii_digit()) {
         return false;
-    };
+    }
     // In an address, GitHub leaves out the dots, and other tools replace them.
     let spelled = |name: &str| {
         let name = name.to_lowercase();
@@ -111,8 +107,13 @@ fn anchors_above<'a>(source: &'a str, at: usize, anchors: &Regex) -> Option<&'a 
 }
 
 /// Where the anchors of the heading at or below `at` start, or `at`. Behind a blank
-/// line, they have to name its version.
-pub(super) fn above_anchor(source: &str, at: usize, tag_prefix: &str) -> usize {
+/// line, they have to name its version. `headings` are those of the source.
+pub(super) fn above_anchor(
+    source: &str,
+    at: usize,
+    tag_prefix: &str,
+    headings: &[(HeadingLevel, Section)],
+) -> usize {
     let Some((any, harmless)) = ANCHORS.as_ref() else { return at };
     let end = source[..at].trim_end().len();
     let heading = source[end..].trim_start();
@@ -120,7 +121,12 @@ pub(super) fn above_anchor(source: &str, at: usize, tag_prefix: &str) -> usize {
     let anchors = if is_near && lines_between(source, end, heading) == 1 {
         anchors_above(source, at, harmless)
     } else {
-        anchors_above(source, at, any).filter(|anchors| name_heading(anchors, heading, tag_prefix))
+        let start = source.len() - heading.len();
+        let heading = headings.iter().find(|(_, heading)| heading.heading.start == start);
+        let anchors = heading.and_then(|_| anchors_above(source, at, any));
+        anchors.filter(|anchors| {
+            heading.is_some_and(|(_, heading)| name_heading(anchors, heading, tag_prefix))
+        })
     };
     anchors.map_or(at, |anchors| end - anchors.len())
 }
