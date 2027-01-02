@@ -1,0 +1,313 @@
+"""Exercise the vendored crate check with a faked registry and a fake GitHub API."""
+
+import contextlib
+import hashlib
+import io
+import os
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import vendored_crates as vendored
+
+ENTRY = """schema = 1
+
+[[crate]]
+name = "oauth2"
+version = "5.0.0"
+path = "src/oauth"
+reason = "5.x needs chrono"
+drop-when = [{conditions}]
+"""
+NO_CHRONO = '{ dependency = "chrono", absent = true }'
+
+
+def need(name, req, *, optional=False, kind="normal", package=None):
+    return {"name": name, "req": req, "optional": optional, "kind": kind, "package": package}
+
+
+def release(name, version, *deps, yanked=False, cksum=""):
+    return {"name": name, "vers": version, "deps": list(deps), "yanked": yanked, "cksum": cksum}
+
+
+def archive_of(name, version, files):
+    """Build the .crate file of a release."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz") as archive:
+        for path, text in files.items():
+            member = tarfile.TarInfo(f"{name}-{version}/{path}")
+            member.size = len(text.encode())
+            archive.addfile(member, io.BytesIO(text.encode()))
+    return raw.getvalue()
+
+
+class RequirementTests(unittest.TestCase):
+    def test_matches_cargo(self):
+        for requirement, inside, outside in (
+            ("^48.0.10", [(48, 0, 10), (48, 9, 0)], [(48, 0, 9), (49, 0, 0)]),
+            ("0.9.1", [(0, 9, 1), (0, 9, 9)], [(0, 10, 0), (1, 0, 0)]),
+            ("^0.0.3", [(0, 0, 3)], [(0, 0, 4)]),
+            ("0", [(0, 0, 0), (0, 9, 0)], [(1, 0, 0)]),
+            ("~1.2.3", [(1, 2, 9)], [(1, 3, 0), (1, 2, 2)]),
+            ("~1", [(1, 9, 0)], [(2, 0, 0)]),
+            ("=3.17.1", [(3, 17, 1)], [(3, 17, 2)]),
+            ("1.2.*", [(1, 2, 0), (1, 2, 7)], [(1, 3, 0)]),
+            (">1.2", [(1, 3, 0)], [(1, 2, 5)]),
+            ("<=1.2", [(1, 2, 5), (1, 0, 0)], [(1, 3, 0)]),
+            (">=48.0.12, <49", [(48, 0, 12)], [(48, 0, 11), (49, 0, 0)]),
+            ("^6.0.0-alpha.1", [(6, 0, 0)], [(5, 1, 0)]),
+            ("*", [(0, 0, 1), (9, 0, 0)], []),
+        ):
+            for version in inside:
+                self.assertTrue(vendored.satisfies(requirement, version), f"{requirement} {version}")
+            for version in outside:
+                self.assertFalse(vendored.satisfies(requirement, version), f"{requirement} {version}")
+
+    def test_refuses_what_it_cannot_read(self):
+        for requirement in ("", "latest", "1.2.3.4", ">=1 <2"):
+            with self.assertRaises(vendored.ChainError):
+                vendored.satisfies(requirement, (1, 0, 0))
+
+
+class CheckTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / ".github").mkdir()
+        (self.root / "src/oauth").mkdir(parents=True)
+        self.index = {
+            "oauth2": [release("oauth2", "5.0.0", need("chrono", "^0.4")), release("oauth2", "5.1.0", need("chrono", "^0.4")),
+                       release("oauth2", "6.0.0-alpha.1", need("jiff", "^1"))],
+            "chrono": [release("chrono", "0.4.46")],
+        }
+        self.archives = {}
+
+    def record(self, *conditions):
+        (self.root / vendored.RECORD).write_text(ENTRY.replace("{conditions}", ", ".join(conditions)))
+
+    def result(self, *conditions):
+        self.record(*conditions)
+        registry = vendored.Registry(lambda path: self.index[path.rsplit("/", 1)[1]], lambda path: self.archives[path])
+        entry, = vendored.load_record(self.root)
+        return vendored.compare(entry, registry)
+
+    def test_a_newer_release_without_the_fix_or_a_prerelease_with_it_is_not_ready(self):
+        result = self.result(NO_CHRONO)
+        self.assertEqual((result.release, result.ready), ("5.1.0", False))
+        self.assertIn("still needs chrono", result.findings[0].text)
+
+    def test_the_stable_release_is_ready(self):
+        self.index["oauth2"].append(release("oauth2", "6.0.0", need("jiff", "^1")))
+        result = self.result(NO_CHRONO)
+        self.assertEqual((result.release, result.ready), ("6.0.0", True))
+
+    def test_a_yanked_release_does_not_count(self):
+        self.index["oauth2"].append(release("oauth2", "6.0.0", yanked=True))
+        self.assertFalse(self.result(NO_CHRONO).ready)
+
+    def test_an_optional_development_or_renamed_dependency(self):
+        for dependency, ready in (
+            (need("chrono", "^0.4", optional=True), True),
+            (need("chrono", "^0.4", kind="dev"), True),
+            (need("clock", "^0.4", package="chrono"), False),
+            (need("chrono", "^0.4", kind="build"), False),
+        ):
+            with self.subTest(dependency=dependency):
+                self.index["oauth2"] = [release("oauth2", "6.0.0", dependency)]
+                self.assertEqual(self.result(NO_CHRONO).ready, ready)
+
+    def test_a_patched_dependency_release_is_enough(self):
+        """The case of yara-x: upstream's own requirement already admits the patched Wasmtime."""
+        self.index["oauth2"] = [release("oauth2", "5.0.0", need("wasmtime", "^48.0.10"))]
+        self.index["wasmtime"] = [release("wasmtime", "48.0.11"), release("wasmtime", "50.0.5")]
+        condition = '{ dependency = "wasmtime", allows = [">=48.0.12, <49", ">=50.0.5"] }'
+        result = self.result(condition)
+        self.assertFalse(result.ready)
+        self.assertIn("allows 48.0.11, not >=48.0.12, <49 or >=50.0.5", result.findings[0].text)
+        self.index["wasmtime"].append(release("wasmtime", "48.0.12"))
+        self.assertTrue(self.result(condition).ready)
+
+    def test_a_companion_crate_has_to_follow(self):
+        self.index["oauth2"].append(release("oauth2", "6.0.0"))
+        self.index["oauth2-reqwest"] = [release("oauth2-reqwest", "0.1.0", need("oauth2", "^5"))]
+        condition = '{ crate = "oauth2-reqwest", dependency = "oauth2", allows = [">=6"] }'
+        self.assertFalse(self.result(NO_CHRONO, condition).ready)
+        self.index["oauth2-reqwest"].append(release("oauth2-reqwest", "0.2.0", need("oauth2", "^6.0.0-alpha.1")))
+        self.assertTrue(self.result(NO_CHRONO, condition).ready)
+
+    def test_a_release_condition(self):
+        self.assertFalse(self.result('{ release = ">=6" }').ready)
+        self.assertTrue(self.result('{ release = "^5.1" }').ready)
+
+    def test_a_fix_in_the_source(self):
+        data = archive_of("oauth2", "5.1.0", {"src/lib.rs": "fn old() {}\nfn fixed() {}\n"})
+        self.index["oauth2"][1]["cksum"] = hashlib.sha256(data).hexdigest()
+        self.archives["/crates/oauth2/oauth2-5.1.0.crate"] = data
+        for condition, ready in (('contains = "^fn fixed"', True), ('contains = "^fn other"', False),
+                                 ('lacks = "fn old"', False), ('lacks = "fn other"', True)):
+            with self.subTest(condition=condition):
+                self.assertEqual(self.result(f'{{ file = "src/lib.rs", {condition} }}').ready, ready)
+        # A file that upstream moved must not look like a removed defect.
+        gone = self.result('{ file = "src/gone.rs", lacks = "fn old" }')
+        self.assertFalse(gone.ready)
+        self.assertIn("update the record", gone.findings[0].text)
+        self.index["oauth2"][1]["cksum"] = "0" * 64
+        with self.assertRaisesRegex(vendored.ChainError, "does not match"):
+            self.result('{ file = "src/lib.rs", lacks = "fn old" }')
+
+    def test_an_upstream_that_ends_before_the_copy_is_not_ready(self):
+        self.index["oauth2"] = [release("oauth2", "4.9.0")]
+        self.assertFalse(self.result(NO_CHRONO).ready)
+
+    def test_an_empty_index_is_an_error(self):
+        self.index["oauth2"] = [release("oauth2", "6.0.0-alpha.1")]
+        with self.assertRaisesRegex(vendored.ChainError, "no usable stable version of oauth2"):
+            self.result(NO_CHRONO)
+
+    def test_refuses_an_unclear_record(self):
+        good = ENTRY.replace("{conditions}", NO_CHRONO)
+        for text, message in (
+            (good.replace("schema = 1", "schema = 2"), "schema = 1"),
+            (good.replace(f"[{NO_CHRONO}]", "[]"), "drop-when"),
+            (good.replace("src/oauth", "src/gone"), "remove the entry"),
+            (good.replace("src/oauth", "../elsewhere"), "remove the entry"),
+            (good.replace("5.0.0", "main"), "stable version"),
+            (good.replace('reason = "5.x needs chrono"\n', ""), "needs exactly"),
+            (good + good.partition("\n\n")[2], "twice"),
+            (good.replace("absent = true", "absent = false"), "absent"),
+            (good.replace("absent = true", "allows = []"), "allows"),
+            (good.replace("absent = true", 'allows = ["newest"]'), "cannot read version requirement"),
+            (good.replace(NO_CHRONO, '{ file = "a.rs", lacks = "(" }'), "regular expression"),
+            (good.replace(NO_CHRONO, '{ dependency = "chrono" }'), "cannot read the condition"),
+            (good.replace(NO_CHRONO, '{ note = "ask Bob" }'), "cannot read the condition"),
+        ):
+            with self.subTest(message=message, text=text):
+                (self.root / vendored.RECORD).write_text(text)
+                with self.assertRaisesRegex(vendored.ChainError, message):
+                    vendored.load_record(self.root)
+
+    def test_names_replaced_crates_that_are_not_recorded(self):
+        self.record(NO_CHRONO)
+        (self.root / "Cargo.toml").write_text(
+            '[dependencies]\nlocal = { path = "local" }\nforked = { git = "https://example.com/forked" }\n'
+            '[target."cfg(unix)".dependencies]\nshort = { package = "long-name", git = "https://example.com/long" }\n'
+            '[patch.crates-io]\noauth2 = { path = "src/oauth" }\nrmcp = { path = "vendor/rmcp" }\nserde = "1"\n')
+        # The copy's own manifest and build output are not this repository's choice.
+        (self.root / "src/oauth/Cargo.toml").write_text('[patch.crates-io]\ninner = { path = "." }\n')
+        (self.root / "target").mkdir()
+        (self.root / "target/Cargo.toml").write_text('[patch.crates-io]\nbuilt = { path = "." }\n')
+        found = vendored.unrecorded(self.root, vendored.load_record(self.root))
+        self.assertEqual([line.split()[0] for line in found], ["forked", "long-name", "rmcp"])
+
+    def test_check_writes_results_and_fails_for_an_unrecorded_crate(self):
+        self.record(NO_CHRONO)
+        results, output = self.root / "results.json", self.root / "output"
+        client = mock.Mock()
+        client.return_value.json_lines.side_effect = lambda path: self.index[path.rsplit("/", 1)[1]]
+        arguments = ["vendored_crates.py", "check", "--root", str(self.root), "--results", str(results)]
+        for manifest, code in (("", 0), ('[patch.crates-io]\nrmcp = { path = "x" }\n', 1)):
+            (self.root / "Cargo.toml").write_text(manifest)
+            with (mock.patch.object(vendored, "Client", client), mock.patch("sys.argv", arguments),
+                  mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(self.root / "summary")}),
+                  contextlib.redirect_stdout(io.StringIO()) as printed):
+                self.assertEqual(vendored.main(), code)
+            self.assertIn("oauth2 5.0.0: still needed", printed.getvalue())
+        self.assertEqual(output.read_text(), "compared=true\n" * 2)
+        self.assertEqual(vendored.load_results(results)[0].release, "5.1.0")
+
+
+class FakeGitHub:
+    """Hold issues, and apply each write to them."""
+
+    def __init__(self, *issues):
+        self.issues, self.writes = list(issues), []
+
+    def json(self, route):
+        assert "creator=github-actions%5Bbot%5D" in route
+        page = int(route.rpartition("&page=")[2])
+        return self.issues[(page - 1) * 100 : page * 100]
+
+    def send(self, method, route, payload):
+        self.writes.append((method, route, payload))
+        if method == "POST":
+            self.issues.insert(0, {"number": 900, "state": "open", "user": {"login": vendored.BOT}, **payload})
+            return 201, b'{"number": 900}'
+        number = int(route.rpartition("/")[2])
+        next(issue for issue in self.issues if issue["number"] == number).update(payload)
+        return 200, b"{}"
+
+
+class NotifyTests(unittest.TestCase):
+    @staticmethod
+    def result(release="6.0.0", ready=True, crate="oauth2"):
+        return vendored.Result(crate, "5.0.0", "src/oauth", "5.x needs chrono", release, (vendored.Finding(ready, "about chrono"),))
+
+    def notify(self, api, *results):
+        before = len(api.writes)
+        vendored.notify("ThreatFlux/app", list(results), api)
+        return api.writes[before:]
+
+    def test_one_issue_is_opened_once_and_edited_in_place(self):
+        api = FakeGitHub()
+        (method, route, payload), = self.notify(api, self.result())
+        self.assertEqual((method, route), ("POST", "/repos/ThreatFlux/app/issues"))
+        self.assertIn("oauth2@6.0.0", payload["body"])
+        self.assertEqual(self.notify(api, self.result()), [])
+        (method, route, payload), = self.notify(api, self.result("6.1.0"))
+        self.assertEqual((method, route), ("PATCH", "/repos/ThreatFlux/app/issues/900"))
+        self.assertIn("6.1.0", payload["title"])
+        self.assertNotIn("state", payload)
+
+    def test_nothing_is_written_while_a_crate_is_still_needed(self):
+        self.assertEqual(self.notify(FakeGitHub(), self.result(ready=False)), [])
+
+    def test_an_issue_that_a_person_closed_waits_for_a_newer_release(self):
+        api = FakeGitHub()
+        self.notify(api, self.result())
+        api.issues[0]["state"] = "closed"
+        self.assertEqual(self.notify(api, self.result()), [])
+        (_, _, payload), = self.notify(api, self.result("6.0.1"))
+        self.assertEqual(payload["state"], "open")
+
+    def test_a_release_that_no_longer_qualifies_closes_the_issue_until_it_does_again(self):
+        api = FakeGitHub()
+        self.notify(api, self.result())
+        (_, _, payload), = self.notify(api, self.result("5.1.0", ready=False))
+        self.assertEqual((payload["state"], payload["state_reason"]), ("closed", "not_planned"))
+        self.assertEqual(self.notify(api, self.result("5.1.0", ready=False)), [])
+        (_, _, payload), = self.notify(api, self.result())
+        self.assertEqual(payload["state"], "open")
+        self.assertNotIn(vendored.WITHDRAWN, payload["body"])
+
+    def test_a_crate_that_left_the_record_closes_its_issue(self):
+        api = FakeGitHub()
+        self.notify(api, self.result(), self.result(crate="rmcp"))
+        api.issues[1]["number"] = 901
+        (_, route, payload), = self.notify(api, self.result(crate="rmcp"))
+        self.assertEqual((route, payload["state"]), ("/repos/ThreatFlux/app/issues/901", "closed"))
+
+    def test_a_second_issue_for_a_crate_is_closed(self):
+        api = FakeGitHub()
+        self.notify(api, self.result())
+        api.issues.append({**api.issues[0], "number": 899})
+        (_, route, payload), = self.notify(api, self.result())
+        self.assertEqual((route, payload["state"]), ("/repos/ThreatFlux/app/issues/899", "closed"))
+        self.assertEqual(self.notify(api, self.result()), [])
+
+    def test_other_issues_with_the_marker_are_never_touched(self):
+        body = vendored.body_for(self.result())
+        foreign = {"number": 1, "state": "open", "title": "x", "body": body, "user": {"login": "someone"}}
+        pull = {"number": 2, "state": "open", "title": "x", "body": body, "user": {"login": vendored.BOT}, "pull_request": {}}
+        plain = {"number": 3, "state": "open", "title": "x", "body": None, "user": {"login": vendored.BOT}}
+        # The crate's own issue can be on a later page.
+        own = {"number": 4, "state": "closed", "title": "x", "body": body, "user": {"login": vendored.BOT}}
+        self.assertEqual(self.notify(FakeGitHub(foreign, pull, *[plain] * 98, own), self.result()), [])
+        (method, _, _), = self.notify(FakeGitHub(foreign, pull, plain), self.result())
+        self.assertEqual(method, "POST")
+
+
+if __name__ == "__main__":
+    unittest.main()

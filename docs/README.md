@@ -8,6 +8,7 @@
 | [CHANGELOG.md](CHANGELOG.md) | Users | Notable changes |
 | [RELEASING.md](RELEASING.md) | Maintainers | Release runbook, crates.io and Docker Hub publishing |
 | [CRATE_CHAIN.md](CRATE_CHAIN.md) | Maintainers | The order in which ThreatFlux crates are updated, and the workflow that does it |
+| [VENDORED_CRATES.md](VENDORED_CRATES.md) | Maintainers | The record of vendored crates, and the workflow that says when one can go |
 | [SECRETS-ROTATION.md](SECRETS-ROTATION.md) | Maintainers | Organization secret inventory and the automation App key runbook |
 | [org-rust/README](../.github/org-rust/README.md) | Maintainers | The policy that updates the Rust toolchain across repositories |
 

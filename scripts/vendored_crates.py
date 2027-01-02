@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""Say when a vendored crate can go back to its upstream release.
+
+A repository records each vendored crate in ``.github/vendored-crates.toml``:
+where the copy is, why it exists, and what an upstream release must have before
+the copy can go. ``check`` compares each record with the newest stable release
+on crates.io. A release that is merely newer never counts as ready: every
+condition of the record has to hold for it.
+
+``check`` reads public data only and writes its result to a file. ``notify``
+turns that file into at most one issue per crate. It edits the issue in place,
+closes it when the record is gone or the release no longer qualifies, and leaves
+an issue that a person closed alone until a newer release qualifies.
+
+A lookup that fails is an error, never "not ready yet".
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import sys
+import tarfile
+import tomllib
+from collections.abc import Iterator
+from dataclasses import asdict, dataclass
+from pathlib import Path, PurePosixPath
+
+# `python3 -I` leaves the script's own folder off the module path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from dependent_update import (  # noqa: E402
+    NAME, PAGE_SIZE, REPOSITORY, ChainError, Client, Fetch, Version, index_path, stable,
+)
+
+RECORD = ".github/vendored-crates.toml"
+BOT = "github-actions[bot]"
+MARKER = re.compile(r"<!-- vendored-crate: ([^@\s]+)@(\S+) -->")
+WITHDRAWN = "<!-- vendored-crate-withdrawn -->"
+COMPARATOR = re.compile(r"(\^|~|=|>=|<=|>|<)?\s*(\d+)(?:\.(\d+|\*))?(?:\.(\d+|\*))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
+# What a condition can ask of the release, by the keys it uses.
+CONDITIONS = {
+    frozenset({"release"}),
+    frozenset({"dependency", "absent"}),
+    frozenset({"dependency", "allows"}),
+    frozenset({"file", "contains"}),
+    frozenset({"file", "lacks"}),
+}
+SKIPPED = {".git", "target", "node_modules"}
+
+
+@dataclass(frozen=True)
+class Finding:
+    """One condition, and whether the release meets it."""
+
+    met: bool
+    text: str
+
+
+@dataclass(frozen=True)
+class Result:
+    """One vendored crate compared with its newest stable release."""
+
+    crate: str
+    version: str
+    path: str
+    reason: str
+    release: str
+    findings: tuple[Finding, ...]
+
+    @property
+    def ready(self) -> bool:
+        """Every condition holds."""
+        return all(finding.met for finding in self.findings)
+
+
+def satisfies(requirement: str, version: Version) -> bool:
+    """Apply a Cargo version requirement, with its comma-separated comparators."""
+    def one(comparator: str) -> bool:
+        match = COMPARATOR.fullmatch(comparator.strip())
+        if match is None:
+            raise ChainError(f"cannot read version requirement {requirement!r}")
+        given = [int(part) for part in match.groups()[1:] if part not in {None, "*"}]
+        floor = tuple(given + [0] * (3 - len(given)))
+        wildcard = "*" in match.groups()
+        operator = match[1] or ("=" if wildcard else "^")
+        if operator == "^":
+            fixed = next((place for place, part in enumerate(given) if part), len(given) - 1) + 1
+        elif operator == "~":
+            fixed = min(len(given), 2)
+        else:
+            fixed = len(given)
+        same = version[:fixed] == floor[:fixed]
+        return {
+            "^": same and version >= floor,
+            "~": same and version >= floor,
+            "=": same,
+            ">=": version >= floor,
+            # `>1.2` leaves out every 1.2.x, and `<=1.2` lets each of them in.
+            ">": version > floor and not same,
+            "<": version < floor,
+            "<=": version < floor or same,
+        }[operator]
+
+    return requirement.strip() == "*" or all(map(one, requirement.split(",")))
+
+
+def checked_condition(crate: str, condition: object) -> dict:
+    """Return one condition if its keys and values make sense."""
+    if not isinstance(condition, dict) or frozenset(condition) - {"crate"} not in CONDITIONS:
+        raise ChainError(f"{crate}: cannot read the condition {condition!r}")
+    for key, value in condition.items():
+        good = {"absent": value is True,
+                "allows": isinstance(value, list) and value != [] and all(isinstance(item, str) for item in value)}
+        if not good.get(key, isinstance(value, str) and value != ""):
+            raise ChainError(f"{crate}: {key} = {value!r} is not usable in a condition")
+    for requirement in (*condition.get("allows", ()), condition.get("release", "*")):
+        satisfies(requirement, (0, 0, 0))
+    for key in ("contains", "lacks"):
+        try:
+            re.compile(condition.get(key, ""))
+        except re.error as error:
+            raise ChainError(f"{crate}: {key} is not a regular expression: {error}") from None
+    for name in (condition.get("crate", "x"), condition.get("dependency", "x")):
+        if not NAME.fullmatch(name):
+            raise ChainError(f"{crate}: {name!r} is not a crate name")
+    return condition
+
+
+def load_record(root: Path) -> list[dict]:
+    """Read and validate the record of vendored crates."""
+    data = tomllib.loads((root / RECORD).read_text(encoding="utf-8"))
+    if data.get("schema") != 1 or set(data) - {"schema", "crate"}:
+        raise ChainError(f"{RECORD} needs schema = 1 and [[crate]] entries only")
+    entries = data.get("crate", [])
+    names = [entry.get("name") for entry in entries]
+    if len(set(names)) != len(names):
+        raise ChainError(f"{RECORD} records a crate twice")
+    for entry in entries:
+        name = entry.get("name")
+        if set(entry) != {"name", "version", "path", "reason", "drop-when"}:
+            raise ChainError(f"{name}: needs exactly name, version, path, reason and drop-when")
+        if not all(isinstance(entry[key], str) and entry[key].strip() for key in ("name", "version", "path", "reason")):
+            raise ChainError(f"{name}: name, version, path and reason must be text")
+        if not NAME.fullmatch(name) or stable(entry["version"]) is None:
+            raise ChainError(f"{name} {entry['version']} is not a crate name and a stable version")
+        if not isinstance(entry["drop-when"], list) or not entry["drop-when"]:
+            raise ChainError(f"{name}: say in drop-when what an upstream release must have")
+        for condition in entry["drop-when"]:
+            checked_condition(name, condition)
+        path = PurePosixPath(entry["path"])
+        if path.is_absolute() or ".." in path.parts or not (root / path).exists():
+            raise ChainError(f"{name}: {path} is not in the repository; remove the entry if the copy is gone")
+    return entries
+
+
+def replaced_crates(root: Path) -> Iterator[tuple[str, str]]:
+    """Yield each crate that a manifest takes from a path or from Git in place of crates.io."""
+    for manifest in sorted(root.rglob("Cargo.toml")):
+        where = manifest.relative_to(root)
+        if SKIPPED & set(where.parts) or not manifest.is_file():
+            continue
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        overrides = [*data.get("patch", {}).values(), data.get("replace", {})]
+        scopes = [data, data.get("workspace", {}), *data.get("target", {}).values()]
+        tables = [(table, {"path", "git"}) for table in overrides] + [
+            (scope.get(kind, {}), {"git"}) for scope in scopes
+            for kind in ("dependencies", "dev-dependencies", "build-dependencies")]
+        for table, sources in tables:
+            for key, spec in table.items():
+                if isinstance(spec, dict) and sources & set(spec):
+                    yield spec.get("package", key.split(":")[0]), str(where)
+
+
+def unrecorded(root: Path, entries: list[dict]) -> list[str]:
+    """Say which replaced crates have no entry in the record."""
+    copies = [PurePosixPath(entry["path"]) for entry in entries]
+    known = {entry["name"] for entry in entries}
+    return sorted({
+        f"{crate} is replaced in {where} but not recorded in {RECORD}" for crate, where in replaced_crates(root)
+        # The manifests inside a vendored copy are upstream's own.
+        if crate not in known and not any(PurePosixPath(where).is_relative_to(copy) for copy in copies)})
+
+
+class Registry:
+    """Read crates.io once per crate and release."""
+
+    def __init__(self, index: Fetch, archive: Fetch) -> None:
+        self.index, self.archive = index, archive
+        self.releases: dict[str, dict[Version, dict]] = {}
+        self.archives: dict[str, bytes] = {}
+
+    def stable_releases(self, crate: str) -> dict[Version, dict]:
+        """Return the index entry of every stable version that is not yanked."""
+        if crate not in self.releases:
+            self.releases[crate] = {version: entry for entry in self.index(index_path(crate))
+                                    if not entry.get("yanked") and (version := stable(entry["vers"]))}
+        if not self.releases[crate]:
+            raise ChainError(f"crates.io lists no usable stable version of {crate}")
+        return self.releases[crate]
+
+    def newest(self, crate: str) -> dict:
+        """Return the index entry of the newest stable release."""
+        releases = self.stable_releases(crate)
+        return releases[max(releases)]
+
+    def text(self, entry: dict, path: str) -> str | None:
+        """Return one file of a release, after checking the archive against the index."""
+        name = f"{entry['name']}-{entry['vers']}"
+        if name not in self.archives:
+            self.archives[name] = self.archive(f"/crates/{entry['name']}/{name}.crate")
+        if hashlib.sha256(self.archives[name]).hexdigest() != entry["cksum"]:
+            raise ChainError(f"the archive of {name} does not match the crates.io index")
+        # Read in memory, never extracted to disk.
+        with tarfile.open(fileobj=io.BytesIO(self.archives[name]), mode="r:gz") as archive:
+            try:
+                member = archive.extractfile(f"{name}/{path}")
+            except KeyError:
+                return None
+            return member.read().decode("utf-8", "replace") if member else None
+
+
+def evaluate(condition: dict, crate: str, registry: Registry) -> Finding:
+    """Compare one condition with the newest stable release of its crate."""
+    entry = registry.newest(condition.get("crate", crate))
+    label = f"{entry['name']} {entry['vers']}"
+    if "release" in condition:
+        met = satisfies(condition["release"], stable(entry["vers"]))
+        return Finding(met, f"{label} {'is' if met else 'is not'} {condition['release']}")
+    if "file" in condition:
+        text = registry.text(entry, condition["file"])
+        if text is None:
+            # A moved file says nothing about the fix, so a person has to look.
+            return Finding(False, f"{label} has no {condition['file']}; update the record")
+        wanted = "contains" in condition
+        found = re.search(condition["contains" if wanted else "lacks"], text, re.MULTILINE) is not None
+        pattern = condition["contains" if wanted else "lacks"]
+        return Finding(found is wanted, f"{condition['file']} in {label} {'has' if found else 'does not have'} `{pattern}`")
+    # A build can leave an optional dependency out, and never has a development one.
+    needed = [item for item in entry["deps"]
+              if (item.get("package") or item["name"]) == condition["dependency"] and item.get("kind") != "dev"]
+    if "absent" in condition:
+        present = [item for item in needed if not item["optional"]]
+        return Finding(not present, f"{label} {'still needs' if present else 'does not need'} {condition['dependency']}")
+    if not needed:
+        return Finding(True, f"{label} does not use {condition['dependency']}")
+    available = registry.stable_releases(condition["dependency"])
+    for item in needed:
+        # Cargo picks the newest version that the requirement admits, so a patch
+        # release of the dependency can be enough without a new upstream release.
+        admitted = [version for version in available if satisfies(item["req"], version)]
+        chosen = available[max(admitted)]["vers"] if admitted else "no stable version"
+        text = f"{label} needs {condition['dependency']} {item['req']}, which allows {chosen}"
+        if not admitted or not any(satisfies(wanted, max(admitted)) for wanted in condition["allows"]):
+            return Finding(False, f"{text}, not {' or '.join(condition['allows'])}")
+    return Finding(True, text)
+
+
+def compare(entry: dict, registry: Registry) -> Result:
+    """Compare one vendored crate with its newest stable release."""
+    newest = registry.newest(entry["name"])
+    findings = [evaluate(condition, entry["name"], registry) for condition in entry["drop-when"]]
+    if stable(newest["vers"]) < stable(entry["version"]):
+        findings.append(Finding(False, f"{newest['vers']} is older than the vendored {entry['version']}"))
+    return Result(entry["name"], entry["version"], entry["path"], entry["reason"], newest["vers"], tuple(findings))
+
+
+def checklist(result: Result) -> str:
+    """List the conditions with a mark each."""
+    return "\n".join(f"- {'✅' if finding.met else '❌'} {finding.text}" for finding in result.findings)
+
+
+def report(results: list[Result]) -> str:
+    """Describe every vendored crate for the job summary."""
+    if not results:
+        return "No vendored crates are recorded.\n"
+    return "\n".join(
+        f"### {result.crate} {result.version}: {'can go' if result.ready else 'still needed'}\n\n"
+        f"{result.reason}\n\nNewest stable release: {result.release}\n\n{checklist(result)}\n" for result in results)
+
+
+def title_for(result: Result) -> str:
+    """Name the crate and the release that is ready."""
+    return f"Vendored {result.crate} can go: {result.release} has what we need"
+
+
+def body_for(result: Result) -> str:
+    """Describe what qualifies and what to do. It holds no date, so an unchanged state changes nothing."""
+    return (
+        f"`{result.path}` is a vendored copy of `{result.crate}` {result.version}. It exists because: {result.reason}\n\n"
+        f"[{result.crate} {result.release}](https://crates.io/crates/{result.crate}/{result.release}) "
+        f"meets every condition in `{RECORD}`:\n\n{checklist(result)}\n\n"
+        "To switch, depend on the published crate, run the full tests, and remove the copy, its patch files and its entry in "
+        f"`{RECORD}`. If something is still missing upstream, add it to `drop-when` instead.\n\n"
+        "This issue is kept up to date by the vendored crate check. Close it to hear about the next release instead.\n\n"
+        f"<!-- vendored-crate: {result.crate}@{result.release} -->\n")
+
+
+def own_issues(repository: str, api: Client) -> dict[str, list[dict]]:
+    """Return the issues of this check for each crate, newest first."""
+    found: dict[str, list[dict]] = {}
+    number = 1
+    while True:
+        page = api.json(f"/repos/{repository}/issues?creator={BOT.replace('[', '%5B').replace(']', '%5D')}&state=all"
+                        f"&sort=created&direction=desc&per_page={PAGE_SIZE}&page={number}")
+        for issue in page:
+            match = MARKER.search(issue.get("body") or "")
+            # Anyone can copy the marker, so the author has to be the workflow.
+            if match and "pull_request" not in issue and issue["user"]["login"] == BOT:
+                found.setdefault(match[1], []).append(issue)
+        if len(page) < PAGE_SIZE:
+            return found
+        number += 1
+
+
+def notify(repository: str, results: list[Result], api: Client) -> list[str]:
+    """Open, edit, reopen or close the issue of each crate, and say what was done."""
+    where, existing, done = f"/repos/{repository}/issues", {}, []
+    for crate, (newest, *older) in own_issues(repository, api).items():
+        existing[crate] = newest
+        # GitHub lists a new issue with a delay, so a run right after another one can open a second.
+        for issue in older:
+            if issue["state"] == "open":
+                api.send("PATCH", f"{where}/{issue['number']}", {"state": "closed", "state_reason": "not_planned"})
+                done.append(f"closed #{issue['number']}: #{newest['number']} is newer")
+    for result in results:
+        issue = existing.pop(result.crate, None)
+        wanted = {"title": title_for(result), "body": body_for(result)}
+        if not result.ready:
+            if issue and issue["state"] == "open":
+                body = f"{issue['body'].rstrip()}\n\nClosed: {result.release} does not meet every condition.\n\n{WITHDRAWN}\n"
+                api.send("PATCH", f"{where}/{issue['number']}", {"state": "closed", "state_reason": "not_planned", "body": body})
+                done.append(f"closed #{issue['number']}: {result.crate} {result.release} does not qualify")
+            continue
+        if issue is None:
+            number = json.loads(api.send("POST", where, wanted)[1])["number"]
+            done.append(f"opened #{number} for {result.crate} {result.release}")
+            continue
+        told = stable(MARKER.search(issue["body"])[2])
+        if issue["state"] == "closed" and WITHDRAWN not in issue["body"] and told and stable(result.release) <= told:
+            done.append(f"#{issue['number']} for {result.crate} {result.release} was closed; leaving it")
+        elif issue["state"] == "closed":
+            api.send("PATCH", f"{where}/{issue['number']}", {**wanted, "state": "open"})
+            done.append(f"reopened #{issue['number']} for {result.crate} {result.release}")
+        elif {key: issue[key].strip() for key in wanted} != {key: value.strip() for key, value in wanted.items()}:
+            api.send("PATCH", f"{where}/{issue['number']}", wanted)
+            done.append(f"updated #{issue['number']} for {result.crate} {result.release}")
+        else:
+            done.append(f"#{issue['number']} already says so for {result.crate} {result.release}")
+    for crate, issue in existing.items():
+        if issue["state"] == "open":
+            api.send("PATCH", f"{where}/{issue['number']}", {"state": "closed", "state_reason": "completed"})
+            done.append(f"closed #{issue['number']}: {crate} is no longer vendored")
+    return done
+
+
+def load_results(path: Path) -> list[Result]:
+    """Read the results an earlier step wrote."""
+    return [Result(**{**data, "findings": tuple(Finding(**finding) for finding in data["findings"])})
+            for data in json.loads(path.read_text(encoding="utf-8"))]
+
+
+def main() -> int:
+    """Run one phase. Only ``notify`` needs a token."""
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("phase", choices=("check", "notify"))
+    parser.add_argument("--root", type=Path, default=Path("."))
+    parser.add_argument("--repository", default="")
+    parser.add_argument("--results", type=Path, required=True)
+    arguments = parser.parse_args()
+    if arguments.phase == "notify":
+        if not REPOSITORY.fullmatch(arguments.repository):
+            raise ChainError("expected an owner/repository name")
+        api = Client("api.github.com", os.environ.get("GH_TOKEN", ""))
+        print("\n".join(notify(arguments.repository, load_results(arguments.results), api)) or "No issue is needed.")
+        return 0
+    entries = load_record(arguments.root)
+    static = Client("static.crates.io")
+    registry = Registry(Client("index.crates.io").json_lines, lambda route: static.send("GET", route)[1])
+    results = [compare(entry, registry) for entry in entries]
+    arguments.results.write_text(json.dumps([asdict(result) for result in results]), encoding="utf-8")
+    text = report(results)
+    print(text)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(text)
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        # The comparison is complete, so its issues can be written even if a crate is not recorded.
+        with open(output, "a", encoding="utf-8") as handle:
+            handle.write("compared=true\n")
+    missing = unrecorded(arguments.root, entries)
+    for problem in missing:
+        print(f"::error title=Unrecorded crate::{problem}")
+    return 1 if missing else 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except ChainError as problem:
+        raise SystemExit(f"::error title=Vendored crates::{problem}") from None
