@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import os
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -294,6 +295,31 @@ class CheckTests(unittest.TestCase):
             with self.assertRaises(vendored.ChainError):
                 self.unrecorded()
 
+    def test_merges_a_configuration_with_the_files_it_includes(self):
+        self.record(NO_CHRONO)
+        folder = self.root / ".cargo"
+        folder.mkdir()
+        (folder / "first.toml").write_text('[patch.crates-io]\nalias = { package = "wrong", path = "dep" }\n')
+        (folder / "second.toml").write_text('[patch.crates-io]\nalias = { package = "itoa" }\n')
+        (folder / "config.toml").write_text('include = ["first.toml", "second.toml"]\n')
+        self.assertEqual(self.unrecorded(), ["itoa"])
+        (folder / "config.toml").write_text(
+            'include = ["first.toml", "second.toml"]\n[patch.crates-io]\nalias = { package = "ryu" }\n')
+        self.assertEqual(self.unrecorded(), ["ryu"])
+
+    def test_reads_the_manifests_that_cargo_reads(self):
+        self.record(NO_CHRONO)
+        manifest = self.root / "Cargo.toml"
+        manifest.write_text('\ufeff[patch.crates-io]\nitoa = { path = "dep" }\n', encoding="utf-8")
+        self.assertEqual(self.unrecorded(), ["itoa"])
+        # TOML 1.1 lets an inline table span lines. The workflow's Python reads it, and an older one has to say why not.
+        manifest.write_text('[patch.crates-io]\nitoa = {\n path = "dep",\n}\n')
+        if sys.version_info >= (3, 15):
+            self.assertEqual(self.unrecorded(), ["itoa"])
+        else:
+            with self.assertRaisesRegex(vendored.ChainError, "needs Python 3.15"):
+                self.unrecorded()
+
     def test_reads_the_configuration_that_cargo_uses(self):
         self.record(NO_CHRONO)
         active, ignored = self.root / ".cargo/config", self.root / ".cargo/config.toml"
@@ -347,6 +373,8 @@ class FakeGitHub:
         self.issues, self.writes = list(issues), []
 
     def json(self, route):
+        if route.rpartition("/")[2].isdigit():
+            return next(issue for issue in self.issues if route.endswith(f"/issues/{issue['number']}"))
         assert "creator=github-actions%5Bbot%5D" in route
         page = int(route.rpartition("&page=")[2])
         return self.issues[(page - 1) * 100 : page * 100]
@@ -357,7 +385,8 @@ class FakeGitHub:
             self.issues.insert(0, {"number": 900, "state": "open", "user": {"login": vendored.BOT}, **payload})
             return 201, b'{"number": 900}'
         number = int(route.rpartition("/")[2])
-        next(issue for issue in self.issues if issue["number"] == number).update(payload)
+        issue = next(issue for issue in self.issues if issue["number"] == number)
+        issue.update(payload, **({"closed_by": {"login": vendored.BOT}} if payload.get("state") == "closed" else {}))
         return 200, b"{}"
 
 
@@ -410,6 +439,11 @@ class NotifyTests(unittest.TestCase):
         (_, route, payload), = self.notify(api, self.result(crate="rmcp"))
         self.assertEqual((route, payload["state"]), ("/repos/ThreatFlux/app/issues/901", "closed"))
         # Nobody declined the release, so a restored entry reopens the issue. A close by hand still holds.
+        # If a person reopens it and closes it again meanwhile, that close holds too.
+        for closer in ({"login": "someone"}, None):
+            api.issues[1]["closed_by"] = closer
+            self.assertEqual(self.notify(api, self.result(), self.result(crate="rmcp")), [])
+        api.issues[1]["closed_by"] = {"login": vendored.BOT}
         (_, route, payload), = self.notify(api, self.result(), self.result(crate="rmcp"))
         self.assertEqual((route, payload["state"]), ("/repos/ThreatFlux/app/issues/901", "open"))
         api.issues[1]["state"] = "closed"

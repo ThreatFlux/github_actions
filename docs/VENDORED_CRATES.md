@@ -6,7 +6,8 @@ or a smaller dependency tree. Each copy is work to maintain, so the repository r
 
 ## The record
 
-Write one entry for each copy in `.github/vendored-crates.toml`:
+Write one entry for each vendored crate in `.github/vendored-crates.toml`. A crate can have only one entry, even if the repository holds
+copies of two versions:
 
 ```toml
 schema = 1
@@ -90,7 +91,8 @@ When that was the last entry, leave the file with only `schema = 1` and keep the
 That run closes the open issue, and you can start it by hand. Then remove the workflow and the file. If you remove them at once instead, close
 the issue yourself, because no later run can.
 
-To try a record before it is merged, run the check from a checkout of this repository. It needs Python 3.11 or later and no token:
+To try a record before it is merged, run the check from a checkout of this repository. It needs no token. Python 3.15 reads
+everything that Cargo does. Python 3.11 to 3.14 stop at a manifest that uses TOML 1.1, such as an inline table over several lines:
 
 ```bash
 python3 -I scripts/vendored_crates.py check --root /path/to/repository --results /tmp/vendored.json

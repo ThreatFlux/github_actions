@@ -35,6 +35,10 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: check
           persist-credentials: false
+      - name: Set up a Python that reads TOML 1.1, as Cargo does
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15.3'
       - name: Compare each record with crates.io
         id: compare
         run: python3 -I check/scripts/vendored_crates.py check --root repository --results "$RUNNER_TEMP/vendored.json"

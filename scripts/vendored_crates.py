@@ -188,25 +188,33 @@ def load_record(root: Path) -> list[dict]:
 def read_toml(path: Path) -> dict:
     """Read one of Cargo's files."""
     try:
-        return tomllib.loads(path.read_text(encoding="utf-8"))
+        # Cargo skips a byte order mark.
+        return tomllib.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as error:
-        raise ChainError(f"cannot read {path}: {error}") from None
+        older = " (Cargo reads TOML 1.1, which needs Python 3.15 here)" if sys.version_info < (3, 15) else ""
+        raise ChainError(f"cannot read {path}: {error}{older}") from None
 
 
-def configuration(path: Path, root: Path, parents: tuple[Path, ...] = ()) -> Iterator[tuple[Path, dict]]:
-    """Yield one of Cargo's configuration files, and each file that it includes."""
+def merged(base: dict, over: dict) -> dict:
+    """Merge two configurations as Cargo does, where the second wins."""
+    return {**base, **{key: merged(base[key], value) if isinstance(value, dict) and isinstance(base.get(key), dict) else value
+                       for key, value in over.items()}}
+
+
+def configuration(path: Path, root: Path, parents: tuple[Path, ...] = ()) -> dict:
+    """Read one of Cargo's configuration files on top of the files that it includes."""
     if path in parents or not path.is_relative_to(root):
         raise ChainError(f"{parents[-1]} includes {path}, which is outside the repository or includes itself")
-    data = read_toml(path)
+    data, base = read_toml(path), {}
     if "paths" in data:
         raise ChainError(f"{path} replaces crates through paths, which this check cannot name; use [patch] instead")
-    yield path, data
     included = data.get("include", [])
     for item in included if isinstance(included, list) else [included]:
         item = item if isinstance(item, dict) else {"path": item}
         target = Path(os.path.normpath(path.parent / item["path"]))
         if target.is_file() or not item.get("optional"):
-            yield from configuration(target, root, (*parents, path))
+            base = merged(base, configuration(target, root, (*parents, path)))
+    return merged(base, data)
 
 
 def cargo_files(root: Path, copies: list[Path]) -> Iterator[tuple[Path, dict]]:
@@ -223,7 +231,7 @@ def cargo_files(root: Path, copies: list[Path]) -> Iterator[tuple[Path, dict]]:
     # Of the two names, Cargo reads only the one without an extension when a directory has both.
     used = {path.parent: path for name in ("config.toml", "config") for path in ours(f".cargo/{name}")}
     for path in used.values():
-        yield from configuration(path, root)
+        yield path, configuration(path, root)
 
 
 def replaced_name(package: str) -> str:
@@ -404,6 +412,15 @@ def own_issues(repository: str, api: Client) -> dict[str, list[dict]]:
         number += 1
 
 
+def withdrawn(issue: dict, where: str, api: Client) -> bool:
+    """Say whether this check closed the issue, and nobody has closed it by hand since."""
+    if WITHDRAWN not in issue["body"]:
+        return False
+    # The list of issues does not say who closed them.
+    closer = api.json(f"{where}/{issue['number']}").get("closed_by")
+    return closer is not None and closer["login"] == BOT
+
+
 def announce(result: Result, issue: dict | None, where: str, api: Client) -> str:
     """Open, edit or reopen the issue of a crate that can go, unless a person closed it for this release."""
     about = f"for {result.crate} {result.release}"
@@ -413,7 +430,7 @@ def announce(result: Result, issue: dict | None, where: str, api: Client) -> str
         return f"opened #{number} {about}"
     number, is_open = issue["number"], issue["state"] == "open"
     told = stable(MARKER.search(issue["body"])[2])
-    if not is_open and WITHDRAWN not in issue["body"] and told and stable(result.release) <= told:
+    if not is_open and told and stable(result.release) <= told and not withdrawn(issue, where, api):
         return f"#{number} {about} was closed; leaving it"
     if is_open and all(issue[key].strip() == value.strip() for key, value in wanted.items()):
         return f"#{number} already says so {about}"
