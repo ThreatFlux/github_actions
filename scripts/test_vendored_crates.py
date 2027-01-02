@@ -307,6 +307,23 @@ class CheckTests(unittest.TestCase):
             'include = ["first.toml", "second.toml"]\n[patch.crates-io]\nalias = { package = "ryu" }\n')
         self.assertEqual(self.unrecorded(), ["ryu"])
 
+    def test_merges_a_configuration_with_those_of_the_folders_above(self):
+        self.record(NO_CHRONO)
+        patches = {
+            ".cargo": 'alias = { package = "itoa" }\nryu = { path = "ryu" }',
+            "app/.cargo": 'alias = { path = "dep" }',
+            "app/inner/tool/.cargo": 'alias = { package = "memchr" }',
+            "other/.cargo": 'bytes = { path = "bytes" }',
+        }
+        for folder, patch in patches.items():
+            (self.root / folder).mkdir(parents=True)
+            (self.root / folder / "config.toml").write_text(f"[patch.crates-io]\n{patch}\n")
+        self.assertEqual(self.unrecorded(), ["bytes", "itoa", "memchr", "ryu"])
+        entry = ENTRY.replace("{conditions}", NO_CHRONO).partition("\n\n")[2]
+        with (self.root / vendored.RECORD).open("a") as record:
+            record.write(entry.replace("oauth2", "itoa"))
+        self.assertEqual(self.unrecorded(), ["bytes", "memchr", "ryu"])
+
     def test_reads_the_manifests_that_cargo_reads(self):
         self.record(NO_CHRONO)
         manifest = self.root / "Cargo.toml"

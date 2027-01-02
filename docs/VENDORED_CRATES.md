@@ -75,7 +75,8 @@ The run fails when a lookup fails, when the record is unclear or names a path th
 
 - taken from Git by a manifest, or
 - replaced by a path, Git or another registry through `[patch]` or `[replace]`, in a manifest or in
-  the `.cargo/config.toml` or `.cargo/config` that Cargo uses, with the files that it includes.
+  the `.cargo/config.toml` or `.cargo/config` that Cargo uses, merged with the files that it includes and the configuration of the folders
+  above.
 
 It reads every manifest in the repository except those inside a recorded copy and in directories named `.git`, `target` or `node_modules`.
 

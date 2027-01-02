@@ -229,9 +229,13 @@ def cargo_files(root: Path, copies: list[Path]) -> Iterator[tuple[Path, dict]]:
     for manifest in ours("Cargo.toml"):
         yield manifest, read_toml(manifest)
     # Of the two names, Cargo reads only the one without an extension when a directory has both.
-    used = {path.parent: path for name in ("config.toml", "config") for path in ours(f".cargo/{name}")}
-    for path in used.values():
-        yield path, configuration(path, root)
+    used = {path.parent.parent: path for name in ("config.toml", "config") for path in ours(f".cargo/{name}")}
+    effective: dict[Path, dict] = {}
+    # A folder takes the configuration of the folders above it, and its own wins. Parents sort first.
+    for folder, path in sorted(used.items()):
+        above = next((effective[parent] for parent in folder.parents if parent in effective), {})
+        effective[folder] = merged(above, configuration(path, root))
+        yield path, effective[folder]
 
 
 def replaced_name(package: str) -> str:
@@ -260,10 +264,13 @@ def unrecorded(root: Path, entries: list[dict]) -> list[str]:
     """Say which replaced crates have no entry in the record."""
     root = root.resolve()
     known = {entry["name"] for entry in entries}
-    return sorted({
-        f"{crate} is replaced in {path.relative_to(root)} but not recorded in {RECORD}"
-        for path, data in cargo_files(root, [root / entry["path"] for entry in entries])
-        for crate in replaced_crates(data) if crate not in known})
+    found: dict[str, Path] = {}
+    for path, data in cargo_files(root, [root / entry["path"] for entry in entries]):
+        for crate in replaced_crates(data):
+            # One entry covers the crate everywhere, so the first place is enough.
+            found.setdefault(crate, path)
+    return [f"{crate} is replaced in {path.relative_to(root)} but not recorded in {RECORD}"
+            for crate, path in sorted(found.items()) if crate not in known]
 
 
 class Registry:
