@@ -271,6 +271,12 @@ const HEADINGS: &[(&str, &str)] = &[
         "[1.1.0] - [**WIP**](https://example.com/7) - New parser",
         "[1.1.0] - [**WIP**](https://example.com/7) - New parser - 2027-01-02",
     ),
+    (
+        "[1.1.0] - **TBD ![](https://example.com/img)**",
+        "[1.1.0] - **TBD ![](https://example.com/img)** - 2027-01-02",
+    ),
+    ("[1.1.0] - TBD <!-- soon -->", "[1.1.0] - 2027-01-02 <!-- soon -->"),
+    ("[1.1.0] - **TBD** <!-- soon -->", "[1.1.0] - 2027-01-02 <!-- soon -->"),
     ("1.1.0 - [notes pending][tag]", "1.1.0 - [notes pending][tag] - 2027-01-02"),
     ("**[1.1.0][tag]** [tag][]", "**[1.1.0][tag]** [tag][] - 2027-01-02"),
 ];

@@ -130,8 +130,9 @@ pub struct ReleaseArgs {
     /// Changelog, relative to the repository, that gets a section for the new
     /// version in the release commit or pull request. The entries under
     /// `## [Unreleased]` move into `## [X.Y.Z] - YYYY-MM-DD`; without any, the
-    /// section lists the commits of the release. Needs a run that bumps the
-    /// version.
+    /// section lists the commits of the release. A section for the version that
+    /// is already there gets the date instead, and `## [Unreleased]` stays as it
+    /// is. Needs a run that bumps the version.
     #[arg(long = "changelog-file", env = "INPUT_CHANGELOG-FILE")]
     pub changelog_file: Option<PathBuf>,
 

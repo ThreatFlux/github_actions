@@ -170,6 +170,14 @@ static ANCHORS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(&format!(r"(?i)(?:^|\n)( {{0,3}}{first}(?:\s*{other})*)$")).ok()
 });
 
+/// Whether one of these tags links to something. What a comment says does not count.
+fn has_link(anchors: &str) -> bool {
+    static LINK: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"(?is)<!--.*?-->|(<a\s(?:[^<>]*\s)?href\s*=)").ok());
+    let mut found = LINK.iter().flat_map(|link| link.captures_iter(anchors));
+    found.any(|link| link.get(1).is_some())
+}
+
 /// Some tools write `<a name="v1.2.3"></a>` right above a heading, where it has to stay.
 fn above_anchor(source: &str, at: usize) -> usize {
     let before = source[..at].trim_end();
@@ -180,7 +188,7 @@ fn above_anchor(source: &str, at: usize) -> usize {
     let lines = before.split_inclusive('\n').rev().take_while(|line| !line.trim().is_empty());
     let mut paragraph = &before[before.len() - lines.map(str::len).sum::<usize>()..];
     while let Some(anchors) = ANCHORS.as_ref().and_then(|any| any.captures(paragraph)?.get(1)) {
-        if !anchors.as_str().to_lowercase().contains("href") {
+        if !has_link(anchors.as_str()) {
             return before.len() - anchors.len();
         }
         // A link stays where it is, and an anchor can still follow it.

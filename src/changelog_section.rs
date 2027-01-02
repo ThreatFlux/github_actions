@@ -82,6 +82,8 @@ pub(super) struct Section {
     /// The heading as readers see it, and where its source is without the marks.
     pub(super) text: String,
     pub(super) content: Range<usize>,
+    /// Where its source ends without comments and anchors.
+    seen_end: usize,
     marks: Vec<Mark>,
     /// Where marks and code start and end in `text`.
     borders: Vec<usize>,
@@ -113,6 +115,7 @@ impl Section {
         Self {
             text: String::new(),
             content: heading.end..heading.start,
+            seen_end: heading.start,
             marks: Vec::new(),
             borders: Vec::new(),
             code: Vec::new(),
@@ -192,11 +195,9 @@ impl Section {
     }
 
     pub(super) fn read_heading(&mut self, event: &Event, range: Range<usize>) {
-        match (event, &mut self.last_text) {
-            (Event::Text(_), Some(text)) if self.in_text => text.end = range.end,
-            (Event::Text(_), text) => *text = Some(range.clone()),
-            (Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Link), _) => {}
-            (_, text) => *text = None,
+        let is_hidden = matches!(event, Event::InlineHtml(html) if !shows_something(html));
+        if !is_hidden {
+            self.read_last_text(event, &range);
         }
         self.in_text = matches!(event, Event::Text(_));
         if !matches!(event, Event::Text(_) | Event::Start(Tag::Heading { .. })) {
@@ -210,11 +211,13 @@ impl Section {
             }
             Event::Text(text) | Event::Code(text) => {
                 self.text.push_str(text);
-                for mark in self.marks.iter_mut().filter(|mark| mark.holds(&range)) {
-                    mark.label.push_str(text);
-                }
+                self.label_marks(text, &range);
             }
             Event::SoftBreak | Event::HardBreak => self.text.push(' '),
+            // With a picture or HTML in it, emphasis is more than a status.
+            Event::Start(Tag::Image { .. }) | Event::InlineHtml(_) => {
+                self.label_marks("\u{fffc}", &range);
+            }
             _ => {}
         }
         if let Event::Code(code) = event {
@@ -223,6 +226,24 @@ impl Section {
         }
         self.content.start = self.content.start.min(range.start);
         self.content.end = self.content.end.max(range.end);
+        if !is_hidden {
+            self.seen_end = self.seen_end.max(range.end);
+        }
+    }
+
+    fn read_last_text(&mut self, event: &Event, range: &Range<usize>) {
+        match (event, &mut self.last_text) {
+            (Event::Text(_), Some(text)) if self.in_text => text.end = range.end,
+            (Event::Text(_), text) => *text = Some(range.clone()),
+            (Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Link), _) => {}
+            (_, text) => *text = None,
+        }
+    }
+
+    fn label_marks(&mut self, text: &str, range: &Range<usize>) {
+        for mark in self.marks.iter_mut().filter(|mark| mark.holds(range)) {
+            mark.label.push_str(text);
+        }
     }
 
     /// `1.2.3` for headings that say `[1.2.3] - 2027-01-01`, `v1.2.3: Pending`,
@@ -380,7 +401,7 @@ impl Section {
         self.marks.iter().find_map(|mark| {
             let label = mark.label.trim_matches([' ', '(', ')', '-', ':', '\u{2013}', '\u{2014}']);
             let end = mark.whole(source);
-            let after = source.get(end..self.content.end).unwrap_or_default();
+            let after = source.get(end..self.seen_end).unwrap_or_default();
             let found = separator.find(&source[self.content.start..mark.range.start])?;
             let is_in = |outer: &Mark| outer.range != mark.range && outer.holds(&mark.range);
             let link = self.marks.iter().find(|outer| outer.is_link && is_in(outer));
@@ -390,7 +411,7 @@ impl Section {
             let ends_link = after.trim_start_matches(closing).starts_with(']');
             // Nothing that readers see may follow it, also behind the link around it.
             let behind = link.map_or(end, |link| link.whole(source));
-            let behind = source.get(behind..self.content.end).unwrap_or_default();
+            let behind = source.get(behind..self.seen_end).unwrap_or_default();
             let is_last = (link.is_none() || ends_link)
                 && behind.chars().all(|at| at == ']' || closing.contains(&at));
             let end = end + usize::from(after.starts_with(')') || has_own);
@@ -401,6 +422,8 @@ impl Section {
     /// A status at the end of the last text, whatever that is in.
     fn plain_status(&self, source: &str) -> Option<Range<usize>> {
         let text = self.last_text.clone()?;
+        // A comment can follow, with a space in front of it.
+        let text = text.start..text.start + source[text].trim_end().len();
         let (_, at_end) = STATUS.as_ref()?;
         let found = at_end.find(&source[text.clone()])?;
         // The bracket of `[1.1.0 The quick one - TBD]` stays.
@@ -441,7 +464,8 @@ impl Section {
             self.marks.iter().any(|mark| mark.is_link && mark.range.start < status.start);
         let content = &source[self.content.start..status.start];
         let version = content.trim_start_matches('[').trim_end_matches(']').trim_start_matches('v');
-        if !has_link && version == self.name() {
+        let has_hidden = self.seen_end < self.content.end;
+        if !has_link && !has_hidden && version == self.name() {
             return (self.heading.clone(), format!("## [{version}] - {date}{newline}"));
         }
         (status, format!(" - {date}{rest}"))
