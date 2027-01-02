@@ -179,3 +179,7 @@ mod tests;
 #[cfg(test)]
 #[path = "changelog_correction_tests.rs"]
 mod correction_tests;
+
+#[cfg(test)]
+#[path = "changelog_links_tests.rs"]
+mod links_tests;

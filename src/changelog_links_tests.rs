@@ -1,0 +1,231 @@
+use super::{
+    Release,
+    tests::{DATE, NOTES, date_release},
+};
+
+#[test]
+fn compare_links_follow_the_release() {
+    let source = "## [Unreleased]\n\n## [1.0.0] - 2026-01-01\n\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n[1.0.0]: https://example.com/releases/tag/v1.0.0\n";
+    let dated = date_release(source, "1.1.0", DATE, NOTES);
+    assert!(
+        dated.ends_with(
+            "\n\n[Unreleased]: https://example.com/compare/v1.1.0...HEAD\n[1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n[1.0.0]: https://example.com/releases/tag/v1.0.0\n"
+        ),
+        "{dated}"
+    );
+}
+
+#[test]
+fn compare_links_follow_a_section_that_only_gets_its_date() {
+    let source =
+        "## [1.1.0]\n\n- Entry.\n\n[unreleased]: https://example.com/compare/v1.0.0...HEAD\n";
+    assert_eq!(
+        date_release(source, "1.1.0", DATE, NOTES),
+        "## [1.1.0] - 2027-01-02\n\n- Entry.\n\n[unreleased]: https://example.com/compare/v1.1.0...HEAD\n[1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n"
+    );
+}
+
+#[test]
+fn a_section_that_only_gets_its_date_keeps_the_link_in_its_heading() {
+    let source = "## [1.1.0](https://example.com/tag/v1.1.0)\n\n- Entry.\n\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n";
+    assert_eq!(
+        date_release(source, "1.1.0", DATE, NOTES),
+        "## [1.1.0](https://example.com/tag/v1.1.0) - 2027-01-02\n\n- Entry.\n\n[Unreleased]: https://example.com/compare/v1.1.0...HEAD\n"
+    );
+}
+
+#[test]
+fn compare_links_get_the_configured_tag_prefix() {
+    // `sdk2` and `1.1.0` cannot be told apart in `sdk21.1.0`.
+    for tag_prefix in ["sdk2-v", "sdk2", ""] {
+        let release =
+            Release { version: "1.1.0", date: DATE, notes: NOTES, tag_prefix, last_tag: None };
+        let source = format!(
+            "## [Unreleased]\n\n[Unreleased]: https://example.com/compare/{tag_prefix}1.0.0...HEAD\n"
+        );
+        let dated = super::date_release(&source, &release);
+        assert!(
+            dated.ends_with(&format!(
+                "\n[Unreleased]: https://example.com/compare/{tag_prefix}1.1.0...HEAD\n[1.1.0]: https://example.com/compare/{tag_prefix}1.0.0...{tag_prefix}1.1.0\n"
+            )),
+            "{dated}"
+        );
+    }
+}
+
+#[test]
+fn a_status_that_is_a_link_makes_way_for_the_date() {
+    let link = "[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n";
+    for (heading, dated) in [
+        ("[1.1.0] - [Unreleased]", "[1.1.0]"),
+        ("[1.1.0] ([Unreleased])", "[1.1.0]"),
+        ("[1.1.0](https://example.com/tag) - [Unreleased][]", "[1.1.0](https://example.com/tag)"),
+        (
+            "[1.1.0](https://example.com/tag) - [TBD](https://example.com/plan)",
+            "[1.1.0](https://example.com/tag)",
+        ),
+        ("1.1.0 **Fast** - [unreleased]", "1.1.0 **Fast**"),
+        ("[1.1.0] - [TBD](https://example.com/plan_(draft)/details)", "[1.1.0]"),
+        ("v1.1.0 - [Unreleased]", "[1.1.0]"),
+        // Here it is not what stands for the date.
+        ("[1.1.0][unreleased]", "[1.1.0][unreleased]"),
+    ] {
+        let source = format!("## {heading}\n\n- Entry.\n\n{link}");
+        let source = date_release(&source, "1.1.0", DATE, NOTES);
+        assert!(source.starts_with(&format!("## {dated} - 2027-01-02\n\n- Entry.\n")), "{source}");
+        assert!(source.contains("\n[Unreleased]: https://example.com/compare/v1.1.0...HEAD\n"));
+        if dated == "[1.1.0]" {
+            let own = "\n[1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n";
+            assert!(source.ends_with(own), "{source}");
+        }
+    }
+}
+
+/// Nobody moved the link when 1.0.0 was released.
+#[test]
+fn a_comparison_starts_at_the_last_tag() {
+    for (from, start) in [
+        ("v0.9.0", "v1.0.0"),
+        ("v1.0.0", "v1.0.0"),
+        ("main", "main"),
+        ("v1.1.0", "v1.0.0"),
+        ("v1.0.1", "v1.0.0"),
+        ("1.0.0", "v1.0.0"),
+    ] {
+        let source =
+            format!("## [Unreleased]\n\n[Unreleased]: https://example.com/compare/{from}...HEAD\n");
+        let release = Release {
+            version: "1.1.0",
+            date: DATE,
+            notes: NOTES,
+            tag_prefix: "v",
+            last_tag: Some("v1.0.0"),
+        };
+        let dated = super::date_release(&source, &release);
+        assert!(
+            dated.ends_with(&format!("[1.1.0]: https://example.com/compare/{start}...v1.1.0\n")),
+            "{dated}"
+        );
+    }
+}
+
+/// A heading can name the version as its tag does.
+#[test]
+fn a_heading_with_the_tag_prefix_names_the_version() {
+    let release = Release {
+        version: "1.1.0",
+        date: DATE,
+        notes: NOTES,
+        tag_prefix: "cli-v",
+        last_tag: Some("cli-v1.0.0"),
+    };
+    let link = |from: &str| format!("[Unreleased]: https://example.com/compare/{from}...HEAD\n");
+    for (heading, label) in
+        [("cli-v1.1.0", ""), ("[cli-v1.1.0]", "cli-v1.1.0"), ("[v1.1.0] New", "v1.1.0")]
+    {
+        let source = format!("## {heading} - TBD\n\n- Entry.\n\n{}", link("cli-v1.0.0"));
+        let own = format!("[{label}]: https://example.com/compare/cli-v1.0.0...cli-v1.1.0\n");
+        let own = if label.is_empty() { "" } else { &own };
+        let dated = super::date_release(&source, &release);
+        let links = link("cli-v1.1.0");
+        assert_eq!(dated, format!("## {heading} - 2027-01-02\n\n- Entry.\n\n{links}{own}"));
+        assert_eq!(super::release_date(&dated, "1.1.0", "cli-v").as_deref(), Some(DATE));
+    }
+}
+
+/// A comparison that is there already can have the wrong ends, too.
+#[test]
+fn the_own_comparison_gets_the_right_ends() {
+    let release = Release {
+        version: "1.1.0",
+        date: DATE,
+        notes: NOTES,
+        tag_prefix: "v",
+        last_tag: Some("v1.0.0"),
+    };
+    let base = "https://example.com/compare/";
+    for (own, fixed) in [
+        ("v1.0.1...v1.1.0", "v1.0.0...v1.1.0"),
+        ("v1.0.0...HEAD", "v1.0.0...v1.1.0"),
+        ("main...v1.1.0", "main...v1.1.0"),
+        ("v1.0.0...v1.0.5", "v1.0.0...v1.0.5"),
+    ] {
+        for (first, second) in [("v1.0.1", "v1.1.0"), ("v1.1.0", "v1.1.0")] {
+            let links = |from: &str, own: &str| {
+                let unreleased = format!("[Unreleased]: {base}{from}...HEAD\n");
+                [
+                    format!("{unreleased}[1.1.0]: {base}{own}\n"),
+                    format!("[1.1.0]: {base}{own}\n{unreleased}"),
+                ]
+            };
+            for (source, expected) in links(first, own).iter().zip(links(second, fixed)) {
+                let section = "## [1.1.0] - 2027-01-02\n\n- Entry.\n\n";
+                let dated = super::date_release(&format!("{section}{source}"), &release);
+                assert_eq!(dated, format!("{section}{expected}"));
+            }
+        }
+    }
+}
+
+/// The names of links ignore case, and a link can take two lines.
+#[test]
+fn the_unreleased_link_is_found_in_any_case() {
+    for name in ["[Unreleased]: ", "[unreleased]: ", "[UNRELEASED]: ", "[UnReleased]:\n  "] {
+        let source =
+            format!("## [Unreleased]\n\n{name}https://example.com/compare/v1.0.0...HEAD\n");
+        let name = name.trim_end();
+        let links = format!(
+            "{name} https://example.com/compare/v1.1.0...HEAD\n[1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n"
+        );
+        let dated = date_release(&source, "1.1.0", DATE, NOTES);
+        assert!(dated.ends_with(&format!("\n\n{links}")), "{dated}");
+    }
+}
+
+/// Someone dated the section but left the links.
+#[test]
+fn a_dated_section_gets_its_comparison() {
+    let source = "## [1.1.0] - 2026-12-31\n\n- Entry.\n\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n";
+    let dated = date_release(source, "1.1.0", DATE, NOTES);
+    assert_eq!(
+        dated,
+        "## [1.1.0] - 2026-12-31\n\n- Entry.\n\n[Unreleased]: https://example.com/compare/v1.1.0...HEAD\n[1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n"
+    );
+    assert_eq!(date_release(&dated, "1.1.0", DATE, NOTES), dated);
+}
+
+#[test]
+fn compare_links_in_a_quote_stay_in_it() {
+    let source = "## [Unreleased]\n\n- Entry.\n\n> [Unreleased]: https://example.com/compare/v1.0.0...HEAD\n";
+    assert!(date_release(source, "1.1.0", DATE, NOTES).ends_with(
+        "\n> [Unreleased]: https://example.com/compare/v1.1.0...HEAD\n> [1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n"
+    ));
+}
+
+#[test]
+fn a_date_in_the_address_of_a_heading_does_not_keep_the_compare_link_back() {
+    let source = "## [1.1.0](https://example.com/2026-12-15)\n\n- Entry.\n\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n";
+    let dated = date_release(source, "1.1.0", DATE, NOTES);
+    assert!(
+        dated.ends_with("\n[Unreleased]: https://example.com/compare/v1.1.0...HEAD\n"),
+        "{dated}"
+    );
+}
+
+#[test]
+fn compare_links_in_a_code_block_are_an_example() {
+    let example = "```text\n[Unreleased]: https://example.com/compare/v0.1.0...HEAD\n[1.1.0]: https://example.com/x\n```\n";
+    let source = format!(
+        "## [Unreleased]\n\n- Entry.\n\n{example}\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n"
+    );
+    let dated = date_release(&source, "1.1.0", DATE, NOTES);
+    assert!(dated.contains(example), "{dated}");
+    assert!(
+        dated.ends_with(
+            "\n[Unreleased]: https://example.com/compare/v1.1.0...HEAD\n[1.1.0]: https://example.com/compare/v1.0.0...v1.1.0\n"
+        ),
+        "{dated}"
+    );
+    let only_example = format!("## [Unreleased]\n\n- Entry.\n\n{example}");
+    assert!(date_release(&only_example, "1.1.0", DATE, NOTES).ends_with(example));
+}

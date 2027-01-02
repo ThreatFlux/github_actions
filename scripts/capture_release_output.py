@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 
 # B404: git, cargo and the built programs run as argv lists, never via a shell.
@@ -165,30 +166,41 @@ def built_programs(messages: str) -> dict[str, Path]:
     return {name: path for name, (_, path) in programs.items()}
 
 
-def build(source: Path, commit: str, target: Path, arguments: list[str]) -> dict[str, Path]:
-    """Build one commit and return the binaries that this build reports.
-
-    Both commits share the target folder, so a program that the second one no
-    longer has is still in there. Only cargo's own list says what belongs to it.
-    """
-    environment = {**os.environ, "CARGO_TARGET_DIR": str(target), "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_INCREMENTAL": "0"}
-    execute(["git", "checkout", "--quiet", "--force", "--detach", commit], source, environment)
+def build(source: Path, commit: str, folder: Path, arguments: list[str]) -> dict[str, Path]:
+    """Build one commit in a copy of the checkout and return the binaries that this build reports."""
+    environment = {
+        **os.environ, "CARGO_TARGET_DIR": str(folder / "target"), "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_INCREMENTAL": "0",
+    }
+    checkout = folder / "source"
+    shutil.copytree(source, checkout, symlinks=True)
+    execute(["git", "checkout", "--quiet", "--force", "--detach", commit], checkout, environment)
+    execute(["git", "clean", "--quiet", "-ffdx"], checkout, environment)
     messages = execute(
-        ["cargo", "build", "--locked", "--message-format=json-render-diagnostics", *arguments], source, environment)
+        ["cargo", "build", "--locked", "--message-format=json-render-diagnostics", *arguments], checkout, environment)
     return built_programs(messages)
 
 
 def capture(source: Path, commits: dict[str, str], commands: list[list[str]], arguments: list[str],
             seconds: float = RUN_SECONDS) -> dict:
-    """Return the output of every command before and after the release."""
+    """Return the output of every command before and after the release.
+
+    Each commit has its own checkout and target folder. A build script can leave
+    files in both that git ignores, and the other commit would show them as its own.
+    """
     runs = {}
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder).resolve()
         for side, commit in commits.items():
-            programs = build(source, commit, root / "target", arguments)
+            # The same path for both, because programs can have the one of their build in them.
+            current = root / "release"
+            current.mkdir()
+            programs = build(source, commit, current, arguments)
             runs[side] = [
-                run(command, programs, root / side / str(number), seconds) for number, command in enumerate(commands)
+                run(command, programs, current / "runs" / str(number), seconds) for number, command in enumerate(commands)
             ]
+            current.rename(root / side)
+            # Two builds of a large project may not fit on the disk.
+            shutil.rmtree(root / side / "target", ignore_errors=True)
     return runs
 
 

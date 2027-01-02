@@ -41,7 +41,7 @@ impl<'a> UnreleasedLink<'a> {
         let span = parser.reference_definitions().get("unreleased")?.span.clone();
         let range = span.start..span.start + source[span].trim_end().len();
         let pattern = Regex::new(
-            r"^\[(?P<name>[Uu]nreleased)\]:[ \t]*(?P<url>\S+/compare/)(?P<from>\S+?)\.\.\.HEAD[ \t]*$",
+            r"^\[(?P<name>\s*(?i:unreleased)\s*)\]:\s*(?P<url>\S+/compare/)(?P<from>\S+?)\.\.\.HEAD[ \t]*$",
         )
         .ok()?;
         let link = pattern.captures(&source[range.clone()])?;
@@ -61,32 +61,54 @@ impl<'a> UnreleasedLink<'a> {
 
 /// Point the `[Unreleased]` link at the new version, and add the
 /// comparison for that version below it if its heading has this `label` in brackets.
-/// Any other link is left alone.
+/// One that is there gets the right ends. Any other link is left alone.
 pub(super) fn update_compare_links(
     source: &str,
     release: &Release,
     label: Option<&str>,
     newline: &str,
 ) -> String {
-    let &Release { version, tag_prefix, last_tag, .. } = release;
-    let Some(link) = UnreleasedLink::find(source) else { return source.to_owned() };
+    let to = format!("{}{}", release.tag_prefix, release.version);
+    let source = correct_own_link(source, release, &to);
+    let Some(link) = UnreleasedLink::find(&source) else { return source };
     let UnreleasedLink { range, name, url, from } = &link;
-    let to = format!("{tag_prefix}{version}");
-    // A link that nobody moved since an older release would compare too much.
-    let number = |tag: &str| Version::parse(tag.strip_prefix(tag_prefix)?).ok();
-    let older =
-        |last: &&str| number(from).zip(number(last)).is_some_and(|(from, last)| from < last);
-    // One that is there already says nothing about the version before.
-    let from = last_tag.filter(older).or_else(|| (*from != to).then_some(from)).or(last_tag);
-    let parser = Parser::new_ext(source, Options::empty());
+    let parser = Parser::new_ext(&source, Options::empty());
     let missing = label.filter(|label| parser.reference_definitions().get(label).is_none());
-    let from = from.filter(|from| **from != to);
-    let own = missing.zip(from).map_or_else(String::new, |(label, from)| {
+    let own = missing.zip(first_tag(from, release, &to)).map(|(label, from)| {
         // What stands before the link, such as the mark of a quote, goes on.
         let before = source[..range.start].rsplit('\n').next().unwrap_or_default();
         format!("{newline}{before}[{label}]: {url}{from}...{to}")
     });
-    replace(source, range, &format!("[{name}]: {url}{to}...HEAD{own}"))
+    let own = own.unwrap_or_default();
+    replace(&source, range, &format!("[{name}]: {url}{to}...HEAD{own}"))
+}
+
+/// Let a comparison that the version already has go from the last tag to its own.
+fn correct_own_link(source: &str, release: &Release, to: &str) -> String {
+    let labels = labels(release.version, release.tag_prefix);
+    labels.iter().fold(source.to_owned(), |text, label| {
+        let parser = Parser::new_ext(&text, Options::empty());
+        let span = parser.reference_definitions().get(label).map(|own| own.span.clone());
+        let corrected = UnreleasedLink::find(&text).zip(span).and_then(|(link, span)| {
+            let own = text[span.clone()].trim_end();
+            let (from, end) = link.compared(own)?;
+            let first = first_tag(&own[from.clone()], release, to)?;
+            let range = span.start + from.start..span.start + own.len();
+            let is_own = end == to || end == "HEAD";
+            is_own.then(|| replace(&text, &range, &format!("{first}...{to}")))
+        });
+        corrected.unwrap_or(text)
+    })
+}
+
+/// Where the comparison up to the new tag `to` starts. What the changelog says can be
+/// a version that nobody released, or an older one that nobody moved. The last
+/// tag goes before any version there, but not before something like `main`.
+fn first_tag<'a>(written: &'a str, release: &Release<'a>, to: &str) -> Option<&'a str> {
+    let number = written.strip_prefix(release.tag_prefix).unwrap_or(written);
+    let is_version = Version::parse(number.strip_prefix('v').unwrap_or(number)).is_ok();
+    let last = release.last_tag.filter(|_| is_version);
+    Some(last.unwrap_or(written)).filter(|from| *from != to)
 }
 
 /// Remove the comparison for a version that does not exist, if it has a line of its own.

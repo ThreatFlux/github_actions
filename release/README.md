@@ -135,7 +135,8 @@ take the release notes from it.
 - Without any entry, the section lists the commits of the release, as the
   release notes do. Empty subheadings and comments are not entries.
 - A section for the version that already has a date keeps it and its text. One
-  without a date gets it in place of a word like `TBD`, and links and emphasis in
+  without a date gets it in place of a word like `TBD` or an unfinished date like
+  `2027-01-xx`, and links and emphasis in
   its heading stay as written. A section that is there, with or without a date,
   decides what the version holds: entries under `## [Unreleased]` stay there for
   a later version. One without date and entries lists the commits.
@@ -153,8 +154,10 @@ take the release notes from it.
 - A `[Unreleased]: …/compare/vA.B.C...HEAD` link moves to the new version, and
   the version gets its own comparison link, which starts at the last tag.
 
-The date is the day, in UTC, on which the version was first proposed on the
-current base branch. The run fails when the file is missing. The reusable
+The date is the day, in UTC, on which this version was first proposed on the same
+base commit. When the base branch moves on, the next run proposes the release
+again, and the date can change. A run that proposes a release fails when the file
+is missing; one that tags a merged release does not need it. The reusable
 workflow's dry run does not show this change.
 
 The root action (`ThreatFlux/github_actions` with `command: release`) and the
@@ -188,7 +191,8 @@ A version change shows in `--version` and in banners, which a diff of
 After the run opens or refreshes the pull request, it builds the commit before
 the release and the release commit, runs each command on both, and puts a
 **Before** and an **After** picture in one comment, with the same output as text
-and the exact commits. A new commit on the pull request gets new pictures.
+and the exact commits. Each commit is built from a clean checkout into a target
+folder of its own. A new commit on the pull request gets new pictures.
 
 - Give one to ten commands. Lines that are empty or start with `#` do not count.
   Any other number, or a line that is no such command, fails the run.

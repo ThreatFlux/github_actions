@@ -1,6 +1,6 @@
 //! One `##` section of a changelog, as the Markdown parser reads it.
 
-use std::ops::Range;
+use std::{ops::Range, sync::LazyLock};
 
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag};
 use regex::Regex;
@@ -8,11 +8,51 @@ use regex::Regex;
 use super::without_blank_lines;
 
 /// What a heading can end with instead of a date, and what stands before that.
-const STATUS: &str = concat!(
-    r"(?:unreleased|tbd|tba|pending|planned|in progress",
-    r"|(?:\d{4}|[yx?]{4})-(?:\d\d|mm|xx|\?\?)-(?:dd|xx|\?\?))",
+const MONTH: &str = concat!(
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?",
+    r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)",
 );
 const SEPARATOR: &str = r"[\s(:,/|\\\u{2013}\u{2014}-]+";
+
+/// A date that misses a part, such as `YYYY-MM-DD`, `2027-01-xx` or `January ??, 2027`.
+fn unknown_date() -> String {
+    let (known, unknown) = (r"\d\d?", r"(?:[x?_]\d?|[\dx?_][x?_]|mm|dd|tb[da])");
+    let (year, unknown_year) = (r"\d{4}", r"(?:[\dyx?_]{2,3}[yx?_])");
+    let any = format!("(?:{unknown}|{known})");
+    [
+        format!("{unknown_year}[-/]{any}[-/]{any}"),
+        format!("{year}[-/]{unknown}[-/]{any}"),
+        format!("{year}[-/]{known}[-/]{unknown}"),
+        format!("{year}[-/]{unknown}"),
+        format!("{any}[-/.]{any}[-/.]{unknown_year}"),
+        format!("{unknown}[-/.]{any}[-/.]{year}"),
+        format!("{known}[-/.]{unknown}[-/.]{year}"),
+        format!(r"{MONTH}\.?,?[\s-]+{unknown},?[\s-]+{year}"),
+        format!(r"{unknown}[\s.-]+{MONTH}\.?,?[\s-]+{year}"),
+    ]
+    .join("|")
+}
+
+/// What stands for the date of a version that is not released: alone, and at the
+/// end of a heading, where brackets without an address are text.
+static STATUS: LazyLock<Option<(Regex, Regex)>> = LazyLock::new(|| {
+    let status = format!("(?:unreleased|tbd|tba|pending|planned|in progress|{})", unknown_date());
+    let at_end = format!(r"(?i){SEPARATOR}(?:\\?\[{status}\\?\](?:\[[^\]]*\])?|{status})\)?$");
+    Regex::new(&format!("(?i)^{status}$")).ok().zip(Regex::new(&at_end).ok())
+});
+
+/// A date, and one that misses a part.
+static DATES: LazyLock<Option<(Regex, Regex)>> = LazyLock::new(|| {
+    let day = r"\d\d?(?:st|nd|rd|th)?,?\s+";
+    let written = [
+        r"\d{4}[-/.]\d\d?[-/.]\d\d?".to_owned(),
+        r"\d\d?[-/.]\d\d?[-/.]\d{4}".to_owned(),
+        r"\d{4}-\d\d".to_owned(),
+        format!(r"{MONTH}\.?,?[\s-]+(?:{day})?\d{{4}}"),
+    ];
+    let written = Regex::new(&format!(r"(?i)\b(?:{})\b", written.join("|")));
+    written.ok().zip(Regex::new(&format!("(?i){}", unknown_date())).ok())
+});
 
 /// A link, or emphasis, right in a heading and what readers see of it.
 struct Mark {
@@ -187,7 +227,7 @@ impl Section {
     /// such as `[Unreleased]` with an address.
     fn marked_status(&self, source: &str) -> Option<usize> {
         let mark = self.marks.last()?;
-        let is_status = Regex::new(&format!("(?i)^{STATUS}$")).ok()?.is_match(&mark.label);
+        let is_status = STATUS.as_ref()?.0.is_match(&mark.label);
         let after = source.get(mark.whole(source)..self.content.end).unwrap_or_default();
         let separator = Regex::new(&format!("{SEPARATOR}$")).ok()?;
         let found = separator.find(&source[self.content.start..mark.range.start])?;
@@ -205,11 +245,9 @@ impl Section {
     ) -> (Range<usize>, String) {
         let all = self.content.end.max(self.marks.last().map_or(0, |mark| mark.whole(source)));
         let marked = self.marked_status(source);
-        // Brackets without an address are text, also in `[Unreleased][]`.
         let plain = self.last_text.and_then(|at| {
-            let status =
-                format!(r"(?i){SEPARATOR}(?:\\?\[{STATUS}\\?\](?:\[[^\]]*\])?|{STATUS})\)?$");
-            Some(at + Regex::new(&status).ok()?.find(&source[at..all])?.start())
+            let (_, at_end) = STATUS.as_ref()?;
+            Some(at + at_end.find(&source[at..all])?.start())
         });
         let end = marked.or(plain).unwrap_or(all);
         let has_link = |mark: &Mark| mark.is_link && mark.range.start < end;
@@ -341,13 +379,10 @@ pub(super) fn date_in(heading: &str) -> Option<String> {
     date.find(heading).map(|found| found.as_str().to_owned())
 }
 
-/// Whether the heading has a date, also one like `January 1, 2027` or `31.12.2026`.
+/// Whether the heading has a date, also one like `January 1, 2027`, `31.12.2026` or
+/// only `May 2026`, but not one that misses a part.
 pub(super) fn is_dated(heading: &str) -> bool {
-    let written = Regex::new(concat!(
-        r"(?i)\b(?:\d{4}[-/.]\d\d?[-/.]\d\d?|\d\d?[-/.]\d\d?[-/.]\d{4}|\d{4}-\d\d",
-        r"|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?",
-        r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?[\s-]+",
-        r"(?:\d\d?(?:st|nd|rd|th)?,?\s+)?\d{4})\b",
-    ));
-    written.is_ok_and(|written| written.is_match(heading))
+    DATES
+        .as_ref()
+        .is_some_and(|(written, unknown)| written.is_match(&unknown.replace_all(heading, "")))
 }

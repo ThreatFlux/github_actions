@@ -222,6 +222,35 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(status, 0, log)
         self.assertEqual([runs[side][0]["output"] for side in ("before", "after")], ["demo 1.2.0", "demo 1.3.0"])
 
+    def test_a_build_script_leaves_nothing_for_the_other_commit(self):
+        (self.source / ".gitignore").write_text("VERSION\n", encoding="utf-8")
+        (self.source / "build.rs").write_text("""use std::{env, fs, path::Path};
+
+fn main() {
+    let version = env!("CARGO_PKG_VERSION");
+    let target = env::var("CARGO_TARGET_DIR").unwrap();
+    for file in [Path::new("VERSION"), &Path::new(&target).join("VERSION")] {
+        if !file.exists() {
+            fs::write(file, version).unwrap();
+        }
+    }
+    println!("cargo:rustc-env=KEPT={}", fs::read_to_string(Path::new(&target).join("VERSION")).unwrap());
+}
+""", encoding="utf-8")
+        (self.source / "src/bin/demo.rs").write_text("""fn main() {
+    println!("demo {} {} {}", include_str!("../../VERSION"), env!("KEPT"), env!("CARGO_MANIFEST_DIR"));
+}
+""", encoding="utf-8")
+        self.commits = [self.release(version) for version in ("1.2.0", "1.3.0")]
+        # One that someone left in the given checkout does not count either.
+        (self.source / "VERSION").write_text("0.1.0", encoding="utf-8")
+        status, log, runs = self.capture("--commands", "demo --version")
+        self.assertEqual(status, 0, log)
+        before, after = (runs[side][0]["output"].split() for side in ("before", "after"))
+        self.assertEqual([before[:3], after[:3]], [["demo", "1.2.0", "1.2.0"], ["demo", "1.3.0", "1.3.0"]])
+        self.assertEqual(before[3], after[3])
+        self.assertEqual((self.source / "VERSION").read_text(encoding="utf-8"), "0.1.0")
+
     def test_a_failed_build_records_nothing(self):
         status, log, runs = self.capture("--commands", "demo", "--build=--bin other")
         self.assertEqual((status, runs), (1, None))
