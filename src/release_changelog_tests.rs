@@ -183,7 +183,7 @@ fn mock_open_dated_proposal(server: &mut ServerGuard) {
         ("git/ref/heads/automation/release", r#"{"object":{"sha":"proposalsha"}}"#),
         (
             "git/commits/proposalsha",
-            r#"{"sha":"proposalsha","tree":{"sha":"treesha"},"parents":[{"sha":"basecommitsha"}]}"#,
+            r#"{"sha":"proposalsha","message":"chore: release v0.3.0","tree":{"sha":"treesha"},"parents":[{"sha":"basecommitsha"}]}"#,
         ),
         (
             "git/trees/proposalsha?recursive=1",

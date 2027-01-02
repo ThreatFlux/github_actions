@@ -8,9 +8,12 @@ use semver::Version;
 
 use super::{Release, Untagged, insert, replace, section::definitions};
 
-/// How a link definition can name this version: `1.2.3`, `v1.2.3` or like its tag.
-pub(super) fn labels(version: &str, tag_prefix: &str) -> [String; 4] {
-    ["", "v", "V", tag_prefix].map(|prefix| format!("{prefix}{version}"))
+/// How a link definition can name this version: `1.2.3`, `v1.2.3`, like its tag, or any
+/// of them after `Version`. The names of links ignore case.
+pub(super) fn labels(version: &str, tag_prefix: &str) -> Vec<String> {
+    let names = ["", "v", tag_prefix].map(|prefix| format!("{prefix}{version}"));
+    let words = ["", "Version ", "Release "];
+    words.iter().flat_map(|word| names.iter().map(move |name| format!("{word}{name}"))).collect()
 }
 
 /// Let the comparisons of this project start at the last tag, if they start at an

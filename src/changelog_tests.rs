@@ -181,6 +181,42 @@ fn a_line_that_says_there_is_nothing_is_no_entry() {
     }
 }
 
+/// The commits replace it in the section that they fill.
+#[test]
+fn a_filled_section_no_longer_says_there_is_nothing() {
+    let comment = "<!-- next -->\n\n";
+    for (nothing, rest) in [
+        ("- No changes.\n", ""),
+        ("Nothing yet.\n\n- None\n", ""),
+        ("_TBD_\n\n", comment),
+        ("- None\n\n", "[#7]: https://example.com/7\n"),
+        ("- None\n\n", "## 1.0.0\n\n- None\n"),
+    ] {
+        let source = format!("## [1.1.0] - TBD\n\n{nothing}{rest}");
+        let dated = date_release(&source, "1.1.0", DATE, NOTES);
+        let expected = format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n{rest}");
+        assert_eq!(dated.trim_end(), expected.trim_end());
+    }
+    for kept in ["- No changes.\n- A fix.\n", "- No changes.\n\nSee the guide.\n"] {
+        let source = format!("## [1.1.0] - TBD\n\n{kept}");
+        assert_eq!(
+            date_release(&source, "1.1.0", DATE, NOTES),
+            format!("## [1.1.0] - 2027-01-02\n\n{kept}")
+        );
+    }
+}
+
+/// The date in a code span belongs to the version, one after it does not.
+#[test]
+fn a_prerelease_in_code_is_another_version() {
+    let old = "## `1.1.0-2026-12-31`\n\n- Preview.\n";
+    let source = format!("## [Unreleased]\n\n- Stable fix.\n\n{old}");
+    assert_eq!(
+        date_release(&source, "1.1.0", DATE, NOTES),
+        format!("## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n- Stable fix.\n\n{old}")
+    );
+}
+
 /// Some editors on Windows put an invisible mark first.
 #[test]
 fn a_heading_after_a_byte_order_mark_is_one() {

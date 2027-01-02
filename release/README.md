@@ -140,7 +140,7 @@ take the release notes from it.
   `2027-01-xx`, and links and emphasis in its heading stay as written. A section
   that is there, with or without a date, decides what the version holds: entries
   under `## [Unreleased]` stay there for a later version. One without date and
-  entries lists the commits.
+  entries lists the commits, in place of a line like `Nothing yet.`
 - When no commit of the release has a type that the notes list, such as `feat:`
   or `fix:`, and nobody wrote an entry, the section says so.
 - When a merged version was too low for its changes and never got a tag, the

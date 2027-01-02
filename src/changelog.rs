@@ -69,15 +69,17 @@ fn date_section(source: &str, release: &Release, correction: Option<bool>) -> St
     let &Release { version, date, notes, tag_prefix, .. } = release;
     let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
     let sections = sections(source, tag_prefix);
-    let commits = |section: &Section| {
+    let commits = |source: &str, section: &Section| {
         let silent = section.has_entries() && correction != Some(true);
         if silent { String::new() } else { section.list_below(source, &listed(notes, newline)) }
     };
     if let Some(section) = sections.iter().find(|section| section.name() == version) {
         // Brackets without a link of their own can use a comparison to link to.
+        let labels = labels(version, tag_prefix);
+        let is_own = |name: &&str| labels.iter().any(|label| label.eq_ignore_ascii_case(name));
         let label = |text: &str| {
-            let mut labels = labels(version, tag_prefix).into_iter();
-            labels.find(|label| text.contains(&format!("[{label}]")))
+            let names = text.split('[').filter_map(|rest| Some(rest.split_once(']')?.0));
+            names.into_iter().find(is_own).map(str::to_owned)
         };
         let own = label(&section.text);
         let (range, text) = match (is_dated(section.after_name()), correction) {
@@ -86,7 +88,9 @@ fn date_section(source: &str, release: &Release, correction: Option<bool>) -> St
             (false, _) => section.date_edit(source, date, newline),
         };
         let own = label(&text).or(own);
-        let dated = insert(source, section.heading.end, &commits(section));
+        let source =
+            if section.has_entries() { source.to_owned() } else { section.without_nothing(source) };
+        let dated = insert(&source, section.heading.end, &commits(&source, section));
         let dated = replace(&dated, &range, &text);
         return update_compare_links(&dated, release, own.as_deref(), newline);
     }
@@ -96,7 +100,7 @@ fn date_section(source: &str, release: &Release, correction: Option<bool>) -> St
     let dated = match unreleased {
         // The heading goes right above the entries, which then belong to it.
         Some(section) if section.has_entries() => {
-            let heading = format!("{newline}{heading}{}", commits(section));
+            let heading = format!("{newline}{heading}{}", commits(source, section));
             insert(source, section.heading.end, &heading)
         }
         _ => {

@@ -56,7 +56,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      needed: ${{ steps.plan.outputs.needed }}
+      report: ${{ steps.plan.outputs.report }}
       base: ${{ steps.plan.outputs.base }}
       captured: ${{ steps.capture.outcome == 'success' && steps.upload.outcome == 'success' }}
     steps:
@@ -139,7 +139,9 @@ jobs:
   publish:
     name: Show the pictures
     needs: capture
-    if: ${{ !cancelled() && needs.capture.outputs.needed == 'true' }}
+    # Also without new pictures: the comment then names this run as the last one that
+    # asked for them, and a retry of an older request leaves it alone.
+    if: ${{ !cancelled() && needs.capture.outputs.report == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -304,16 +304,21 @@ def write_comment(target: Target, body: str, api: Api) -> bool:
     return True
 
 
-def why_not(target: Target, api: Api) -> str:
-    """Say why this run has nothing to show, or return nothing."""
+def why_not(target: Target, shown: dict | None, api: Api) -> str:
+    """Say why this run has nothing to report, or return nothing."""
     if not is_current(target, api):
         return f"#{target.pull} no longer proposes {target.head}; its next run makes the pictures"
-    shown = own_comment(target, api)
-    if has_pictures(target, shown):
-        return f"#{target.pull} already has the pictures of {target.head}"
     if is_superseded(target, shown):
         return f"A later run already reported on {target.head}"
     return ""
+
+
+def confirm(target: Target, shown: dict, api: Api) -> None:
+    """Say in the comment that this run wants the same pictures, so that no older one replaces them."""
+    written = run_marker(replace(target, run=r"\d+-\d+"))
+    body = re.sub(written, run_marker(target), shown["body"], count=1)
+    if body != shown["body"]:
+        api("PATCH", f"{target.where}/issues/comments/{shown['id']}", {"body": body})
 
 
 def plan(args: argparse.Namespace, api: Api = github) -> int:
@@ -321,18 +326,26 @@ def plan(args: argparse.Namespace, api: Api = github) -> int:
     request = request_of(args)
     base = parent_of(args.repository, args.head, api)
     target = Target(args.repository, args.pull, base, args.head, request, args.run_id)
-    reason = why_not(target, api)
-    print(reason or f"#{target.pull} needs the pictures of {target.head}")
+    shown = own_comment(target, api)
+    reason = why_not(target, shown, api)
+    needed = not reason and not has_pictures(target, shown)
+    found = f"#{target.pull} already has" if has_pictures(target, shown) else f"#{target.pull} needs"
+    print(reason or f"{found} the pictures of {target.head}")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-        output.write(f"needed={str(not reason).lower()}\nbase={base}\n")
+        output.write(f"needed={str(needed).lower()}\nreport={str(not reason).lower()}\nbase={base}\n")
     return 0
 
 
 def publish(args: argparse.Namespace, api: Api = github) -> int:
     """Put the pictures, or the reason why there are none, on the pull request."""
     target = Target(args.repository, args.pull, args.base, args.head, request_of(args), args.run_id)
-    if reason := why_not(target, api):
+    shown = own_comment(target, api)
+    if reason := why_not(target, shown, api):
         print(reason)
+        return 0
+    if has_pictures(target, shown):
+        confirm(target, shown, api)
+        print(f"#{target.pull} already has the pictures of {target.head}")
         return 0
     try:
         if not args.captured:

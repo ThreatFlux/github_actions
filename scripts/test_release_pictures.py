@@ -92,7 +92,7 @@ class PicturesTests(unittest.TestCase):
         return log.getvalue()
 
     def test_plan_compares_with_the_commit_the_proposal_was_built_on(self):
-        self.assertEqual(self.plan(FakeGitHub()), f"needed=true\nbase={BASE}\n")
+        self.assertEqual(self.plan(FakeGitHub()), f"needed=true\nreport=true\nbase={BASE}\n")
         with self.assertRaisesRegex(PicturesError, "no parent"):
             self.plan(FakeGitHub(parents=()))
 
@@ -155,6 +155,25 @@ class PicturesTests(unittest.TestCase):
             self.assertIn("needed=false\n", self.plan(FakeGitHub(listed), run_id="101-1", **version))
             # It waited so long that a later one went first.
             self.assertIn("needed=false\n", self.plan(FakeGitHub(listed), run_id="99-2", **usage))
+
+    def test_a_request_for_pictures_that_are_there_still_counts_as_the_last_one(self):
+        version, usage = {}, {"build": "-v"}
+        api = FakeGitHub()
+        self.publish(api, run_id="98-1", **version)
+        first = api.writes[-1][2]["body"]
+        # 99-1 was cancelled before it wrote anything.
+        api = FakeGitHub([comment(42, first)])
+        self.assertIn("needed=false\nreport=true\n", self.plan(api, run_id="100-1", **version))
+        self.assertIn("already has the pictures", self.publish(api, captured=False, run_id="100-1", **version))
+        [(method, route, payload)] = api.writes
+        self.assertEqual((method, route), ("PATCH", "/issues/comments/42"))
+        # The link still leads to the run that made the pictures.
+        self.assertEqual(payload["body"], first.replace(f"{HEAD} 98-1 -->", f"{HEAD} 100-1 -->"))
+        for captured in (True, False):
+            api = FakeGitHub([comment(42, payload["body"])])
+            self.assertIn("needed=false\nreport=false\n", self.plan(api, run_id="99-2", **usage))
+            self.publish(api, captured=captured, run_id="99-2", **usage)
+            self.assertEqual(api.writes, [])
 
     def test_plan_skips_a_commit_that_is_no_longer_proposed(self):
         self.assertIn("needed=false\n", self.plan(FakeGitHub(heads=(OLDER,))))
@@ -368,6 +387,10 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(f"\n  {line}\n", before_jobs)
         # A group of their own would wait for itself.
         self.assertNotIn("concurrency:", self.capture + self.publish)
+
+    def test_the_publisher_also_runs_for_pictures_that_are_there(self):
+        self.assertIn("      report: ${{ steps.plan.outputs.report }}\n", self.capture)
+        self.assertIn("    if: ${{ !cancelled() && needs.capture.outputs.report == 'true' }}\n", self.publish)
 
     def test_nothing_is_captured_without_the_packages(self):
         self.assertIn("\n        id: packages\n", self.capture)

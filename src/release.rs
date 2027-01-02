@@ -746,7 +746,7 @@ impl ReleasePublisher {
         proposal: &str,
     ) -> Result<Option<String>> {
         let (owner, repo) = (&options.owner, &options.repo);
-        let (_, parent) = self.github.commit_tree_and_first_parent(owner, repo, proposal)?;
+        let parent = self.github.commit_facts(owner, repo, proposal)?.first_parent;
         if parent.as_deref() != Some(base) {
             return Ok(None);
         }
@@ -1461,20 +1461,23 @@ impl ReleasePublisher {
         }
         let tree_sha = self.github.create_tree(owner, repo, &base_tree_sha, &tree_entries)?;
 
+        let message =
+            options.commit_message.replace("{version}", &prepared.next_version.to_string());
         // Another check on the same commit can finish after the proposal was
         // made. An equal proposal stays, because a new commit would dismiss its
         // approval and start its checks again.
         if options.create_pr
             && let Some(previous) = prepared.release_branch_head.as_deref()
         {
-            let (tree, parent) = self.github.commit_tree_and_first_parent(owner, repo, previous)?;
-            if tree == tree_sha && parent.as_deref() == Some(prepared.head_sha.as_str()) {
+            let proposal = self.github.commit_facts(owner, repo, previous)?;
+            if proposal.tree == tree_sha
+                && proposal.first_parent.as_deref() == Some(prepared.head_sha.as_str())
+                && proposal.message.trim_end() == message.trim_end()
+            {
                 return Ok(previous.to_owned());
             }
         }
 
-        let message =
-            options.commit_message.replace("{version}", &prepared.next_version.to_string());
         let mut parents = vec![prepared.head_sha.as_str()];
         // The tree comes from the current base, but retaining the old proposal as
         // a parent makes refreshing the automation ref a fast-forward. A competing

@@ -583,7 +583,7 @@ fn mock_proposal_commit(server: &mut ServerGuard, sha: &str, tree: &str, parent:
         .mock("GET", format!("/repos/acme/demo/git/commits/{sha}").as_str())
         .with_status(200)
         .with_body(format!(
-            r#"{{"sha":"{sha}","tree":{{"sha":"{tree}"}},"parents":[{{"sha":"{parent}"}},{{"sha":"earliersha"}}]}}"#
+            r#"{{"sha":"{sha}","message":"chore: release v0.2.4\n","tree":{{"sha":"{tree}"}},"parents":[{{"sha":"{parent}"}},{{"sha":"earliersha"}}]}}"#
         ))
         .create()
 }
@@ -935,10 +935,15 @@ fn refresh_keeps_a_release_pull_request_opened_on_the_current_base() {
 
 /// CI and Security can both start a run for the same commit. The second one finds
 /// its own proposal and keeps the commit, so approvals and checks stay valid. An
-/// equal tree on another base is not the same proposal.
+/// equal tree on another base is not the same proposal, nor is one with another
+/// commit message.
 #[test]
 fn refresh_keeps_an_equal_proposal_commit_on_the_same_base() {
-    for (parent, kept) in [("basecommitsha", true), ("olderbasesha", false)] {
+    for (parent, message, kept) in [
+        ("basecommitsha", "chore: release v{version}", true),
+        ("olderbasesha", "chore: release v{version}", false),
+        ("basecommitsha", "chore: publish v{version}", false),
+    ] {
         let temp_dir = write_fixture_repo();
         let mut server = Server::new();
         let _range = mock_range(&mut server, 2, TAGS_V023_V022, "v0.2.3", NEXT_FIX);
@@ -957,7 +962,9 @@ fn refresh_keeps_an_equal_proposal_commit_on_the_same_base() {
             .with_body(r#"{"number":88,"html_url":"https://github.com/acme/demo/pull/88"}"#)
             .create();
 
-        let report = run(&server, temp_dir.path(), false);
+        let mut options = create_pr_options(temp_dir.path(), false);
+        options.commit_message = message.to_owned();
+        let report = publisher(&server).release(&options).expect("release report");
 
         assert_eq!(report.outcome, ReleaseOutcome::PullRequestUpdated);
         let expected = if kept { "proposalsha" } else { "newcommitsha" };

@@ -6,7 +6,7 @@ use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use semver::Version;
 
-use super::without_blank_lines;
+use super::{replace, without_blank_lines};
 
 /// What a heading can end with instead of a date, and what stands before that.
 const MONTH: &str = concat!(
@@ -80,6 +80,8 @@ pub(super) struct Section {
     marks: Vec<Mark>,
     /// Where marks and code start and end in `text`.
     borders: Vec<usize>,
+    /// Where code is in `text`.
+    code: Vec<Range<usize>>,
     /// Whether there is one inside another mark.
     has_inner_link: bool,
     /// Where the plain text at the end of the heading starts, outside any mark.
@@ -88,6 +90,8 @@ pub(super) struct Section {
     pub(super) end: usize,
     /// What readers see below the heading, a line for each item or paragraph.
     words: String,
+    /// The paragraphs and lists with these words.
+    blocks: Vec<Range<usize>>,
     pub(super) html: String,
     pub(super) closed: bool,
     /// What a tag has before the version. A heading can have it too.
@@ -101,11 +105,13 @@ impl Section {
             content: heading.end..heading.start,
             marks: Vec::new(),
             borders: Vec::new(),
+            code: Vec::new(),
             has_inner_link: false,
             last_text: None,
             end: heading.end,
             heading,
             words: String::new(),
+            blocks: Vec::new(),
             html: String::new(),
             closed: false,
             tag_prefix: tag_prefix.to_owned(),
@@ -124,7 +130,13 @@ impl Section {
             // A title ends the section, so what follows is in none.
             Some(HeadingLevel::H1) => self.closed = true,
             _ if self.closed => {}
-            _ if depth == 0 => self.end = range.end,
+            _ if depth == 0 => {
+                self.end = range.end;
+                if matches!(event, Event::End(TagEnd::Paragraph | TagEnd::List(_))) {
+                    self.read_entry(event);
+                    self.blocks.push(range);
+                }
+            }
             Some(HeadingLevel::H2) => self.read_heading(event, range, depth),
             Some(_) => {}
             None => self.read_entry(event),
@@ -169,8 +181,9 @@ impl Section {
             Event::SoftBreak | Event::HardBreak => self.text.push(' '),
             _ => {}
         }
-        if matches!(event, Event::Code(_)) {
+        if let Event::Code(code) = event {
             self.borders.push(self.text.len());
+            self.code.push(self.text.len() - code.len()..self.text.len());
         }
         self.content.start = self.content.start.min(range.start);
         self.content.end = self.content.end.max(range.end);
@@ -181,7 +194,8 @@ impl Section {
     pub(super) fn name(&self) -> &str {
         let token = self.token();
         let start = self.text.find(token).unwrap_or_default();
-        let is_marked = self.marks.iter().any(|mark| mark.label.contains(token));
+        let is_code = self.code.iter().any(|code| code.contains(&start));
+        let is_marked = is_code || self.marks.iter().any(|mark| mark.label.contains(token));
         let is_plain = !is_marked && !self.text[..start].contains('[');
         let is_date = is_plain && !is_dated(&self.text[start + token.len()..]);
         self.number(if is_date { without_date(token) } else { token })
@@ -251,6 +265,17 @@ impl Section {
         let nothing = |line: &str| NOTHING.as_ref().is_some_and(|nothing| nothing.is_match(line));
         let lines = self.words.lines().map(str::trim).filter(|line| !line.is_empty());
         shows_something(&self.html) || lines.into_iter().any(|line| !nothing(line))
+    }
+
+    /// Remove the lines that say there is nothing yet from a section without entries.
+    pub(super) fn without_nothing(&self, source: &str) -> String {
+        let definitions = definitions(source);
+        self.blocks.iter().rev().fold(source.to_owned(), |text, block| {
+            let end = end_of_text(source, &definitions, block.clone());
+            let after = &source[end..];
+            let gap = after.len() - after.trim_start_matches(['\r', '\n']).len();
+            replace(&text, &(block.start..end + gap), "")
+        })
     }
 
     /// Whether readers see anything in it.

@@ -156,16 +156,18 @@ fn the_own_comparison_gets_the_right_ends() {
         ("main...v1.1.0", "main...v1.1.0"),
         ("v1.0.0...v1.0.5", "v1.0.0...v1.0.5"),
     ] {
-        for (first, second) in [("v1.0.1", "v1.1.0"), ("v1.1.0", "v1.1.0")] {
+        for (first, label) in
+            [("v1.0.1", "1.1.0"), ("v1.1.0", "1.1.0"), ("v1.0.0", "Version 1.1.0")]
+        {
             let links = |from: &str, own: &str| {
                 let unreleased = format!("[Unreleased]: {base}{from}...HEAD\n");
                 [
-                    format!("{unreleased}[1.1.0]: {base}{own}\n"),
-                    format!("[1.1.0]: {base}{own}\n{unreleased}"),
+                    format!("{unreleased}[{label}]: {base}{own}\n"),
+                    format!("[{label}]: {base}{own}\n{unreleased}"),
                 ]
             };
-            for (source, expected) in links(first, own).iter().zip(links(second, fixed)) {
-                let section = "## [1.1.0] - 2027-01-02\n\n- Entry.\n\n";
+            for (source, expected) in links(first, own).iter().zip(links("v1.1.0", fixed)) {
+                let section = format!("## [{label}] - 2027-01-02\n\n- Entry.\n\n");
                 let dated = super::date_release(&format!("{section}{source}"), &release);
                 assert_eq!(dated, format!("{section}{expected}"));
             }
@@ -190,7 +192,7 @@ fn the_unreleased_link_is_found_in_any_case() {
 /// Someone dated the section but left the links.
 #[test]
 fn a_dated_section_gets_its_comparison() {
-    for label in ["1.1.0", "v1.1.0", "V1.1.0"] {
+    for label in ["1.1.0", "v1.1.0", "V1.1.0", "Version 1.1.0", "release v1.1.0"] {
         let section = format!("## [{label}] - 2026-12-31\n\n- Entry.\n\n");
         let source = format!("{section}[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n");
         let dated = date_release(&source, "1.1.0", DATE, NOTES);
