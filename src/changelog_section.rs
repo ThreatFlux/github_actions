@@ -13,6 +13,10 @@ use super::{
     line_start, replace, without_blank_lines,
 };
 
+/// What a prerelease is called, in any case.
+const PREVIEWS: [&str; 10] =
+    ["alpha", "beta", "rc", "pre", "preview", "prerelease", "dev", "snapshot", "nightly", "canary"];
+
 /// What someone writes where no entry is yet.
 static NOTHING: LazyLock<Option<Regex>> = LazyLock::new(|| {
     let nothing = r"(?i)^(?:nothing(?: here)?|none|n/a|tb[da]|no (?:unreleased |new )?changes)(?: (?:so far|yet))?[.!]?$";
@@ -229,9 +233,11 @@ impl Section {
         let bracketed = title.split_once('[').filter(|(before, _)| is_prefix(before));
         let bracketed = bracketed.map(|(_, rest)| {
             let (name, after) = rest.split_once(']').unwrap_or((rest, ""));
+            // Brackets without an address are text: `[1.2.3]-rc.1` and `[1.2.3][rc]-rc.1`.
+            let label = after.strip_prefix('[').and_then(|label| label.split_once(']'));
+            let after = label.map_or(after, |(_, after)| after);
             let after = without_date(after.split(ends).next().unwrap_or_default());
-            // Brackets without an address are text: `[1.2.3]-rc.1`.
-            if continues_version(after) { rest } else { name }
+            if continues_version(after, None) { rest } else { name }
         });
         let token = bracketed.map_or_else(
             || title.split(ends).next().unwrap_or_default(),
@@ -261,9 +267,17 @@ impl Section {
             || without_date(token),
             |label| without_status(token.get(..label.end - start).unwrap_or(token)),
         );
+        let after =
+            label.map(|label| self.text.get(start + token.len()..label.end).unwrap_or_default());
+        let rest = whole.get(part.len()..).unwrap_or_default();
+        // Formatting can also end inside a word, as in `**1.2.3-r**c.1`.
+        let is_cut = (number.contains('-') || number.ends_with('.'))
+            && rest.starts_with(|at: char| at.is_ascii_alphanumeric());
         number.starts_with(|at: char| at.is_ascii_digit())
             && number.contains('.')
-            && !whole.get(part.len()..).is_some_and(continues_version)
+            && !is_cut
+            && part.len() <= whole.len()
+            && !continues_version(rest, after)
     }
 
     /// What follows the prefix of a tag, or a `v`.
@@ -472,12 +486,23 @@ impl Mark {
     }
 }
 
-/// Whether this is more of a version, such as `-rc.1`, and not `-The quick one`.
-fn continues_version(rest: &str) -> bool {
+/// Whether this is more of a version, such as `-rc.1` or `-RC`, and not the start of a
+/// title, as in `-The quick one`. Only a title can have `after` in it. Without a link
+/// around the version, one word like `-Parser` is a title too.
+fn continues_version(rest: &str, after: Option<&str>) -> bool {
     let has = |is: fn(&char) -> bool| rest.chars().any(|at| is(&at));
+    let mut words = rest.split(|at: char| !at.is_ascii_alphanumeric());
+    let is_known = words.any(|word| PREVIEWS.contains(&word.to_lowercase().as_str()));
+    let is_last = |after: &str| {
+        let next = without_status(after).strip_prefix(' ');
+        next.is_none_or(|next| !next.starts_with(char::is_alphabetic) || is_dated(next))
+    };
     rest.starts_with(['-', '+', '.'])
+        && has(char::is_ascii_alphanumeric)
         && (has(char::is_ascii_digit)
-            || has(char::is_ascii_lowercase) && !has(char::is_ascii_uppercase))
+            || !has(char::is_ascii_uppercase)
+            || is_known
+            || after.is_some_and(is_last))
 }
 
 /// What follows `Version` or `Release` in a heading.
