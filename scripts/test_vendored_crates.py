@@ -65,6 +65,8 @@ class RequirementTests(unittest.TestCase):
             ("=1.2.3-rc.1", [], [(1, 2, 2), (1, 2, 3), (1, 2, 4)]),
             (">1.2.3-rc.1", [(1, 2, 3), (1, 2, 4)], [(1, 2, 2)]),
             (">1.2.3", [(1, 2, 4)], [(1, 2, 3)]),
+            ("=1.2.3+build.01", [(1, 2, 3)], [(1, 2, 4)]),
+            ("^1.2.3-0.01a.x-y", [(1, 2, 3)], [(1, 2, 2)]),
             (">=1.2.3-rc.1", [(1, 2, 3)], [(1, 2, 2)]),
             ("<1.2.3-rc.1", [(1, 2, 2)], [(1, 2, 3)]),
             ("<=1.2.3-rc.1", [(1, 2, 2)], [(1, 2, 3)]),
@@ -77,7 +79,8 @@ class RequirementTests(unittest.TestCase):
                 self.assertFalse(vendored.satisfies(requirement, version), f"{requirement} {version}")
 
     def test_refuses_what_it_cannot_read(self):
-        for requirement in ("", "latest", "1.2.3.4", ">=1 <2", ">=2, latest", "1.2-rc.1", "1.*.0", "1.x.2", "1.*-rc.1", "01.2"):
+        for requirement in ("", "latest", "1.2.3.4", ">=1 <2", ">=2, latest", "1.2-rc.1", "1.*.0", "1.x.2", "1.*-rc.1", "01.2",
+                            "1.2.3-01", "1.2.3-rc..1", "1.2.3-", "1.2.3+build.", "1.2.3+"):
             with self.assertRaises(vendored.ChainError):
                 vendored.satisfies(requirement, (1, 0, 0))
 
@@ -307,12 +310,17 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(output.read_text(), "compared=true\n" * 2)
         self.assertEqual(vendored.load_results(results)[0].release, "5.1.0")
 
-    def test_an_empty_record_still_lets_the_last_issue_be_closed(self):
-        (self.root / ".github/vendored-crates.toml").write_text("schema = 1\n")
+    def test_only_a_deliberately_empty_record_lets_the_last_issue_be_closed(self):
         results, output = self.root / "results.json", self.root / "output"
         arguments = ["vendored_crates.py", "check", "--root", str(self.root), "--results", str(results)]
         with (mock.patch("sys.argv", arguments), mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}),
               contextlib.redirect_stdout(io.StringIO())):
+            for slip in ("[crate]", 'crate = ""', "crate = 0", 'crate = ["oauth2"]'):
+                (self.root / ".github/vendored-crates.toml").write_text(f"schema = 1\n{slip}\n")
+                with self.assertRaisesRegex(vendored.ChainError, "own .* table"):
+                    vendored.main()
+            self.assertFalse(output.exists() or results.exists())
+            (self.root / ".github/vendored-crates.toml").write_text("schema = 1\n")
             self.assertEqual(vendored.main(), 0)
         self.assertEqual(output.read_text(), "compared=true\n")
         self.assertEqual(vendored.load_results(results), [])

@@ -41,10 +41,13 @@ RECORD = ".github/vendored-crates.toml"
 BOT = "github-actions[bot]"
 MARKER = re.compile(r"<!-- vendored-crate: ([^@\s]+)@(\S+) -->")
 WITHDRAWN = "<!-- vendored-crate-withdrawn -->"
-NUMBER = "(0|[1-9][0-9]*)"
-# Only wildcards can follow a wildcard, and only three numbers can have a prerelease.
+NUMBER = "0|[1-9][0-9]*"
+# A number in a prerelease has no leading zero either, and no identifier is empty.
+WORD = f"(?:{NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+SUFFIX = rf"(-{WORD}(?:\.{WORD})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+# Only wildcards can follow a wildcard, and only three numbers can have a suffix.
 COMPARATOR = re.compile(
-    rf"(\^|~|=|>=|<=|>|<)?\s*{NUMBER}(?:\.{NUMBER}(?:\.{NUMBER}(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?|\.([*xX]))?|(?:\.([*xX])){{1,2}})?")
+    rf"(\^|~|=|>=|<=|>|<)?\s*({NUMBER})(?:\.({NUMBER})(?:\.({NUMBER}){SUFFIX}|\.([*xX]))?|(?:\.([*xX])){{1,2}})?")
 # What a condition can ask of the release, by the keys it uses.
 CONDITIONS = {
     frozenset({"release"}),
@@ -170,6 +173,9 @@ def load_record(root: Path) -> list[dict]:
     if data.get("schema") != 1 or set(data) - {"schema", "crate"}:
         raise ChainError(f"{RECORD} needs schema = 1 and [[crate]] entries only")
     entries = data.get("crate", [])
+    # An empty record closes every issue, so a slip must not read as one.
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        raise ChainError(f"{RECORD} needs each crate as its own [[crate]] table")
     for entry in entries:
         checked_entry(root, entry)
     if len({entry["name"] for entry in entries}) != len(entries):
