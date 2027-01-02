@@ -205,3 +205,7 @@ mod correction_tests;
 #[cfg(test)]
 #[path = "changelog_links_tests.rs"]
 mod links_tests;
+
+#[cfg(test)]
+#[path = "changelog_undated_tests.rs"]
+mod undated_tests;

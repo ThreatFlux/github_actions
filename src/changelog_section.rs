@@ -6,7 +6,7 @@ use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use semver::Version;
 
-use super::{replace, without_blank_lines};
+use super::{above_anchor, replace, without_blank_lines};
 
 /// What a heading can end with instead of a date, and what stands before that.
 const MONTH: &str = concat!(
@@ -25,7 +25,8 @@ fn unknown_date() -> String {
         format!("{year}[-/]{unknown}[-/]{any}"),
         format!("{year}[-/]{known}[-/]{unknown}"),
         format!("{year}[-/]{unknown}"),
-        format!("{any}[-/.]{any}[-/.]{unknown_year}"),
+        format!("{any}[-/.]{any}[-/.](?:{unknown_year}|yy|xx)"),
+        format!(r"{year}[\s-]{MONTH}[\s-]{unknown}"),
         format!("{unknown}[-/.]{any}[-/.]{year}"),
         format!("{known}[-/.]{unknown}[-/.]{year}"),
         format!(r"{MONTH}\.?,?[\s-]+{unknown},?[\s-]+{year}"),
@@ -37,7 +38,7 @@ fn unknown_date() -> String {
 /// What stands for the date of a version that is not released: alone, and at the
 /// end of a heading, where brackets without an address are text.
 static STATUS: LazyLock<Option<(Regex, Regex)>> = LazyLock::new(|| {
-    let words = "(?:un|not (?:yet )?)released|tb[da]|pending|planned|upcoming|wip|in (?:progress|development)";
+    let words = "(?:un|not (?:yet )?)released(?: yet)?|tb[da]|pending|planned|upcoming|wip|(?:work )?in (?:progress|development)";
     let status = format!("(?:{words}|{})", unknown_date());
     let at_end = format!(r"(?i){SEPARATOR}(?:\\?\[{status}\\?\](?:\[[^\]]*\])?|{status})\)?$");
     Regex::new(&format!("(?i)^{status}$")).ok().zip(Regex::new(&at_end).ok())
@@ -95,6 +96,9 @@ pub(super) struct Section {
     /// The blocks outside any other, and the comments and anchors in all of them.
     blocks: Vec<Range<usize>>,
     hidden: Vec<Range<usize>>,
+    /// The end of the last opening `<a …>`, and its length.
+    opened: usize,
+    opening: usize,
     pub(super) html: String,
     pub(super) closed: bool,
     /// What a tag has before the version. A heading can have it too.
@@ -117,6 +121,8 @@ impl Section {
             places: Vec::new(),
             blocks: Vec::new(),
             hidden: Vec::new(),
+            opened: 0,
+            opening: 0,
             html: String::new(),
             closed: false,
             tag_prefix: tag_prefix.to_owned(),
@@ -157,19 +163,19 @@ impl Section {
             Event::Start(Tag::Image { .. }) => self.words.push_str("[image] "),
             // `None` in code is an example.
             Event::Code(_) | Event::Start(Tag::CodeBlock(_)) => self.words.push_str("[code] "),
+            Event::SoftBreak | Event::HardBreak => self.words.push(' '),
             Event::End(TagEnd::Item | TagEnd::Paragraph) => self.words.push('\n'),
             Event::Start(Tag::HtmlBlock) => self.hidden.push(range),
             Event::Html(part) => self.html.push_str(part),
             Event::InlineHtml(part) => {
                 self.html.push_str(part);
-                // An anchor has two parts.
-                let last = self.hidden.last_mut().filter(|last| last.end == range.start);
-                match last {
-                    Some(last) if part.as_ref() == "</a>" => last.end = range.end,
-                    _ if part.starts_with("<!--") || part.starts_with("<a ") => {
-                        self.hidden.push(range);
-                    }
-                    _ => {}
+                if part.starts_with("<!--") {
+                    self.hidden.push(range);
+                } else if part.as_ref() == "</a>" && self.opened == range.start {
+                    // Without anything between its parts, a link is only an anchor.
+                    self.hidden.push(range.start - self.opening..range.end);
+                } else if part.starts_with("<a ") {
+                    (self.opened, self.opening) = (range.end, range.len());
                 }
             }
             _ => {}
@@ -304,19 +310,27 @@ impl Section {
         kept.sort_by_key(|part| part.start);
         let says_nothing = |block: &&Range<usize>| self.places.iter().any(|at| within(block, at));
         self.blocks.iter().filter(says_nothing).rev().fold(source.to_owned(), |text, block| {
-            let parts = kept.iter().filter(|part| within(block, part));
-            let parts: String = parts
-                .flat_map(|part| [source[part.clone()].trim_end(), newline, newline])
+            let before = source[..block.start].trim_end_matches([' ', '\t']);
+            let parts: String = kept
+                .iter()
+                .filter(|part| within(block, part))
+                .flat_map(|part| [detached(&source[part.clone()]), newline.repeat(2)])
                 .collect();
-            let after = &source[block.end..];
-            let gap = after.len() - after.trim_start_matches(['\r', '\n']).len();
-            replace(&text, &(block.start..block.end + gap), &parts)
+            // A list can include the space in front of the next block.
+            let after = &source[block.start + source[block.clone()].trim_end().len()..];
+            let end = source.len() - after.trim_start_matches(['\r', '\n']).len();
+            // What was above the block must not go on with what comes after it.
+            let is_apart = before.trim_end_matches(newline).len() + newline.len() < before.len();
+            let is_last = parts.is_empty() && end == source.len();
+            let gap =
+                if is_apart || is_last || before.len() == self.heading.end { "" } else { newline };
+            replace(&text, &(before.len()..end), &format!("{gap}{parts}"))
         })
     }
 
     /// Whether readers see anything in it.
     pub(super) fn has_text(&self) -> bool {
-        !self.words.is_empty() || shows_something(&self.html)
+        !self.words.trim().is_empty() || shows_something(&self.html)
     }
 
     /// The source of the section without its heading.
@@ -397,6 +411,14 @@ fn without_date(name: &str) -> &str {
     status().or_else(date).map_or(name, |end| &name[..end])
 }
 
+/// A comment or a link definition without what the list or quote around it puts in
+/// front of its other lines.
+fn detached(part: &str) -> String {
+    let mut lines = part.trim_end().split_inclusive('\n');
+    let first = lines.next().unwrap_or_default().to_owned();
+    lines.fold(first, |text, line| text + line.trim_start_matches([' ', '\t', '>']))
+}
+
 /// Whether readers see anything of this HTML: text, or a picture.
 fn shows_something(html: &str) -> bool {
     let (Ok(comment), Ok(tag)) = (Regex::new(r"(?s)<!--.*?(?:-->|$)"), Regex::new(r"(?s)<[^>]*>"))
@@ -473,7 +495,9 @@ pub(super) fn sections(source: &str, tag_prefix: &str) -> Vec<Section> {
     // A list can include the definitions below it.
     let definitions = definitions(source);
     for section in &mut sections {
-        section.end = end_of_text(source, &definitions, section.heading.end..section.end);
+        let end = end_of_text(source, &definitions, section.heading.end..section.end);
+        // An anchor belongs to the heading below it.
+        section.end = above_anchor(source, end).max(section.heading.end);
     }
     sections
 }

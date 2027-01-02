@@ -6,7 +6,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag};
 use semver::Version;
 
 use super::{
-    MAINTENANCE_ENTRY, Release,
+    MAINTENANCE_ENTRY, Release, above_anchor,
     links::{compare_from_tag, without_compare_link},
     replace,
     section::{Section, definitions, sections},
@@ -150,7 +150,7 @@ fn without_sections(
     let mut edits = Vec::new();
     let mut removed = 0;
     for section in sections {
-        let Range { start, .. } = section.heading;
+        let start = above_anchor(source, section.heading.start);
         let end = source.len() - source[section.end..].trim_start().len();
         // What comes next needs a blank line, or it goes on with the text above.
         let above = source[..start].trim_end().len();

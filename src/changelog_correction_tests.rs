@@ -458,3 +458,26 @@ fn a_correction_replaces_a_line_that_says_there_is_nothing() {
         )
     );
 }
+
+/// The anchor of a version goes with its section, and the others stay.
+#[test]
+fn a_correction_keeps_anchors_above_their_headings() {
+    let anchor = |name: &str| format!("<a name=\"{name}\"></a>\n");
+    let old = format!("{}## [0.2.2] - 2026-01-01\n\n- First.\n", anchor("v0.2.2"));
+    let start = format!("{}## [Unreleased]\n\n", anchor("unreleased"));
+    for (entries, moved) in [
+        (
+            "- A fix.",
+            "### Breaking Changes\n- feat!: new API (def5678)\n\n### Bug Fixes\n- fix: a bug (abc1234)\n\n### Changed\n\n- A fix.",
+        ),
+        ("### Bug Fixes\n\n- fix: a bug (abc1234)", CORRECTED),
+        ("### Bug Fixes\n\n- fix: a bug (abc1234)\n\n### Fixed\n\n-", CORRECTED),
+    ] {
+        let source =
+            format!("{start}{}## [0.2.3] - 2026-12-30\n\n{entries}\n\n{old}", anchor("v0.2.3"));
+        assert_eq!(
+            corrected(&source, CORRECTED),
+            format!("{start}## [1.0.0] - 2027-01-02\n\n{moved}\n\n{old}")
+        );
+    }
+}

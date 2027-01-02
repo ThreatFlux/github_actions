@@ -2,13 +2,13 @@ use super::{Release, Section, civil_date, today};
 
 pub(super) const DATE: &str = "2027-01-02";
 pub(super) const NOTES: &str = "\n### Features\n\n- feat: add thing (abc1234)\n";
-const LISTED: &str = "### Features\n\n- feat: add thing (abc1234)";
+pub(super) const LISTED: &str = "### Features\n\n- feat: add thing (abc1234)";
 
-fn sections(source: &str) -> Vec<Section> {
+pub(super) fn sections(source: &str) -> Vec<Section> {
     super::sections(source, "v")
 }
 
-fn release_date(source: &str, version: &str) -> Option<String> {
+pub(super) fn release_date(source: &str, version: &str) -> Option<String> {
     super::release_date(source, version, "v")
 }
 
@@ -134,113 +134,6 @@ fn a_section_for_the_version_goes_before_unreleased() {
     }
 }
 
-/// Changelogs of `git-chglog` and others have an anchor above each heading.
-#[test]
-fn an_anchor_stays_right_above_its_heading() {
-    let old = "<a name=\"v1.0.0\"></a>\n## [v1.0.0] - 2026-01-01\n\n- First.\n";
-    let new = format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n");
-    for start in ["", "# Changelog\n\n", "<a name=\"unreleased\"></a>\n## [Unreleased]\n\n"] {
-        assert_eq!(
-            date_release(&format!("{start}{old}"), "1.1.0", DATE, NOTES),
-            format!("{start}{new}{old}")
-        );
-    }
-    let source = format!("## [Unreleased]\n\n- Entry.\n\n{old}");
-    assert_eq!(
-        date_release(&source, "1.1.0", DATE, NOTES),
-        format!("## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n- Entry.\n\n{old}")
-    );
-}
-
-/// `Nothing yet.` is what someone writes where the entries go later.
-#[test]
-fn a_line_that_says_there_is_nothing_is_no_entry() {
-    for nothing in [
-        "Nothing yet.",
-        "- Nothing yet",
-        "_No unreleased changes._",
-        "No changes so far.",
-        "- N/A",
-        "### Added\n\n- None\n\n### Fixed\n\n- None",
-    ] {
-        let source = format!("## [Unreleased]\n\n{nothing}\n");
-        let dated = format!("{source}\n## [1.1.0] - 2027-01-02\n\n{LISTED}\n");
-        assert_eq!(date_release(&source, "1.1.0", DATE, NOTES), dated);
-    }
-    for entry in [
-        "- None of the old names work.",
-        "- Nothing yet\n- A fix.",
-        "![None](a.png)",
-        "- `None`",
-        "```rust\nNone\n```",
-        "    None",
-        "- No API changes.",
-        "- No breaking changes.",
-        "- No notable changes.",
-    ] {
-        let source = format!("## [Unreleased]\n\n{entry}\n");
-        let dated = format!("## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n{entry}\n");
-        assert_eq!(date_release(&source, "1.1.0", DATE, NOTES), dated);
-    }
-}
-
-/// The commits replace it in the section that they fill.
-#[test]
-fn a_filled_section_no_longer_says_there_is_nothing() {
-    let comment = "<!-- next -->\n\n";
-    for (nothing, rest) in [
-        ("- No changes.\n", ""),
-        ("Nothing yet.\n\n- None\n", ""),
-        ("_TBD_\n\n", comment),
-        ("- None\n\n", "[#7]: https://example.com/7\n"),
-        ("- None\n\n", "## 1.0.0\n\n- None\n"),
-        ("> No changes.\n>\n> None\n\n", "## 1.0.0\n\n> None\n"),
-        ("", "<a name=\"v1.0.0\"></a>\n## 1.0.0\n\n- First.\n"),
-    ] {
-        let source = format!("## [1.1.0] - TBD\n\n{nothing}{rest}");
-        let dated = date_release(&source, "1.1.0", DATE, NOTES);
-        let expected = format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n{rest}");
-        assert_eq!(dated.trim_end(), expected.trim_end());
-    }
-    let between = "- None\n\n  [#7]: https://example.com/7\n\n- Nothing yet. <!-- here -->\n\n";
-    let old = "## [1.0.0]\n\n- See [#7].\n";
-    assert_eq!(
-        date_release(&format!("## [1.1.0] - TBD\n\n{between}{old}"), "1.1.0", DATE, NOTES),
-        format!(
-            "## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n[#7]: https://example.com/7\n\n<!-- here -->\n\n{old}"
-        )
-    );
-    // What was hidden stays hidden.
-    for (nothing, kept) in [
-        ("- None <!--\n  a note\n  -->\n\n", "<!--\n  a note\n  -->\n\n"),
-        ("- None\n\n  <!--\n  a note\n  -->\n\n", "<!--\n  a note\n  -->\n\n"),
-        ("> None <a name=\"x\"></a>\n\n", "<a name=\"x\"></a>\n\n"),
-        ("<b>None</b>\n\n", ""),
-    ] {
-        let source = format!("## [1.1.0] - TBD\n\n{nothing}{old}");
-        let expected = format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n{kept}{old}");
-        assert_eq!(date_release(&source, "1.1.0", DATE, NOTES), expected);
-    }
-    for kept in ["- No changes.\n- A fix.\n", "- No changes.\n\nSee the guide.\n"] {
-        let source = format!("## [1.1.0] - TBD\n\n{kept}");
-        assert_eq!(
-            date_release(&source, "1.1.0", DATE, NOTES),
-            format!("## [1.1.0] - 2027-01-02\n\n{kept}")
-        );
-    }
-}
-
-/// The date in a code span belongs to the version, one after it does not.
-#[test]
-fn a_prerelease_in_code_is_another_version() {
-    let old = "## `1.1.0-2026-12-31`\n\n- Preview.\n";
-    let source = format!("## [Unreleased]\n\n- Stable fix.\n\n{old}");
-    assert_eq!(
-        date_release(&source, "1.1.0", DATE, NOTES),
-        format!("## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n- Stable fix.\n\n{old}")
-    );
-}
-
 /// Some editors on Windows put an invisible mark first.
 #[test]
 fn a_heading_after_a_byte_order_mark_is_one() {
@@ -248,77 +141,6 @@ fn a_heading_after_a_byte_order_mark_is_one() {
     let dated = source.replace("TBD", DATE);
     assert_eq!(date_release(source, "1.1.0", DATE, NOTES), dated);
     assert_eq!(release_date(&dated, "1.1.0").as_deref(), Some(DATE));
-}
-
-/// Without a space, a date looks like a prerelease: `1.1.0-2026-12-31`.
-#[test]
-fn a_date_right_after_the_version_is_a_date() {
-    for version in ["1.1.0", "1.1.0-rc.1", "1.1.0-alpha-2"] {
-        let link =
-            format!("[{version}]: https://example.com/compare/v1.0.0...v{version}\n[x]: <#x>\n");
-        for name in [
-            format!("[{version}]"),
-            format!("[{version}](https://example.com/tag)"),
-            format!("**{version}**"),
-            format!("**[{version}]**"),
-            format!("`{version}`"),
-            format!("Version [{version}]"),
-            version.to_owned(),
-            format!("v{version}"),
-        ] {
-            for links in ["", &link] {
-                let source = |status: &str| format!("## {name}{status}\n\n- Fix.\n\n{links}");
-                let dated = source("-2026-12-31");
-                assert_eq!(date_release(&dated, version, DATE, NOTES), dated);
-                assert_eq!(release_date(&dated, version).as_deref(), Some("2026-12-31"));
-                for status in ["-TBD", "-2027-01-xx"] {
-                    let dated = date_release(&source(status), version, DATE, NOTES);
-                    assert_eq!(release_date(&dated, version).as_deref(), Some(DATE), "{dated}");
-                    assert_eq!(sections(&dated).len(), 1, "{dated}");
-                    assert!(!dated.contains(status), "{dated}");
-                }
-            }
-        }
-        // A prerelease is another version.
-        let other = format!("## [{version}-x]-2026-12-31\n\n- Fix.\n");
-        assert_eq!(sections(&date_release(&other, version, DATE, NOTES)).len(), 2);
-    }
-}
-
-/// A date that misses a part is none yet.
-#[test]
-fn a_partial_date_makes_way() {
-    for date in [
-        "2027-01-xx",
-        "2027-01-XX",
-        "2027-01-DD",
-        "2027-01-??",
-        "2027-01-?",
-        "2027-01-0x",
-        "2027-01-TBD",
-        "2027-xx",
-        "2027-??-??",
-        "2027-MM-DD",
-        "202x-01-01",
-        "20XX-XX-XX",
-        "YYYY-MM-DD",
-        "2027/01/xx",
-        "xx.01.2027",
-        "DD/MM/YYYY",
-        "01/??/2027",
-        "January ??, 2027",
-        "xx Jan 2027",
-    ] {
-        for (heading, dated) in [
-            (format!("[1.1.0] - {date}"), "[1.1.0]"),
-            (format!("1.1.0 ({date})"), "[1.1.0]"),
-            (format!("[1.1.0] [{date}]"), "[1.1.0]"),
-            (format!("[1.1.0] The one - **{date}**"), "[1.1.0] The one"),
-        ] {
-            let expected = format!("## {dated} - 2027-01-02\n\n{LISTED}\n");
-            assert_eq!(date_release(&format!("## {heading}\n"), "1.1.0", DATE, NOTES), expected);
-        }
-    }
 }
 
 /// Some tools write a patch release under a smaller heading.
@@ -419,6 +241,8 @@ const HEADINGS: &[(&str, &str)] = &[
     ("[1.1.0] - Maybe 2027", "[1.1.0] - Maybe 2027 - 2027-01-02"),
     ("[1.1.0] The Marathon 2027", "[1.1.0] The Marathon 2027 - 2027-01-02"),
     ("V1.1.0 - Not yet released", "V1.1.0 - 2027-01-02"),
+    ("[1.1.0] - Work in progress", "[1.1.0] - 2027-01-02"),
+    ("1.1.0 (not released yet)", "[1.1.0] - 2027-01-02"),
     ("1.1.0 (in development)", "[1.1.0] - 2027-01-02"),
     ("[1.1.0] - WIP", "[1.1.0] - 2027-01-02"),
     ("1.1.0 / TBD", "[1.1.0] - 2027-01-02"),
