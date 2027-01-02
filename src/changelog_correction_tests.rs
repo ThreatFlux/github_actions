@@ -10,11 +10,11 @@ const LINKS_FROM_1_0_0: &str = "[Unreleased]: https://example.com/compare/v1.0.0
 const LINK_FROM_0_2_2: &str = "[Unreleased]: https://example.com/compare/v0.2.2...HEAD\n";
 
 /// 0.2.3 was merged and never tagged. 1.0.0 takes its place.
-fn corrected(source: &str, notes: &str) -> String {
+pub(super) fn corrected(source: &str, notes: &str) -> String {
     corrected_with("v", source, notes)
 }
 
-fn corrected_with(tag_prefix: &str, source: &str, notes: &str) -> String {
+pub(super) fn corrected_with(tag_prefix: &str, source: &str, notes: &str) -> String {
     let (released, merged) = (Version::new(0, 2, 2), Version::new(0, 3, 0));
     let tag = format!("{tag_prefix}0.2.2");
     let untagged = Untagged { released: &released, tag: &tag, merged: &merged };
@@ -22,7 +22,7 @@ fn corrected_with(tag_prefix: &str, source: &str, notes: &str) -> String {
     date_corrected_release(source, &untagged, &release)
 }
 
-const CORRECTED: &str =
+pub(super) const CORRECTED: &str =
     "### Breaking Changes\n- feat!: new API (def5678)\n\n### Bug Fixes\n- fix: a bug (abc1234)";
 
 /// Each source and what becomes of it, above an older section and its links.
@@ -514,48 +514,4 @@ fn a_correction_of_a_dated_section_keeps_the_older_headings() {
     let source = format!("## [1.0.0]\n\n## [0.2.3]\n\n{example}\n## [0.2.2]\n\n- First.\n");
     let source = corrected(&source, CORRECTED);
     assert!(source.ends_with(&format!("\n\n{example}\n\n## [0.2.2]\n\n- First.\n")), "{source}");
-}
-
-/// What is left of a placeholder is none, and the anchor of 0.2.2 is not in 0.2.3.
-#[test]
-fn a_correction_removes_a_placeholder_beside_an_anchor_once() {
-    for (placeholder, kept) in [
-        ("- None <a id=\"draft\"> <!-- reserved --> </a>\n\n", ""),
-        ("", "<a name=\"v0.2.2\"> </a>\n"),
-        ("", "<a name=\"v0.2.2\"> <!-- reserved --> </a>\n"),
-        ("", "<a name=\"v0.2.2\"> <!-- keep old href, <a href=\"x\"> --> </a>\n"),
-        ("None\n", "<a name=\"v0.2.2\"><!-- kept\nfor links --></a> <!-- do not move -->\n"),
-        ("", "<a name=\"v0.2.2\" title=\"old > href=here\"></a>\n"),
-        ("", "<a name=\"v0.2.2\"></a>\n\n"),
-        // It names no version, so it belongs to the section it is in.
-        ("<a name=\"draft\"></a>\n\n", ""),
-        ("", "<a name=\"v0.2.2\">\n</a>\n\n"),
-        ("<a name=\"v0.2.20\"></a>\n\n", ""),
-        ("<a name=\"v10.2.2\"></a>\n\n", ""),
-        ("<a name=\"v0.2.2-rc.1\"></a>\n\n", ""),
-        ("<a name=\"draft\" title=\"since 0.2.2\"></a>\n\n", ""),
-        ("<a name=\"draft\"><!-- since 0.2.2 --></a>\n\n", ""),
-        // On a line of its own, the first one would hide the heading.
-        ("None <a name=\"x\"/>\n<a name=\"y\"/>\n", "<a name=\"v0.2.2\"></a>\n"),
-        ("- None\n", "<a name=\"v0.2.2\"></a>\n"),
-        ("None\n", "<a name=\"v0.2.2\"></a>\n"),
-    ] {
-        let old = format!("{kept}## [0.2.2]\n");
-        let source = format!("## [Unreleased]\n\n## [0.2.3]\n\n{placeholder}{old}");
-        assert_eq!(
-            corrected(&source, CORRECTED),
-            format!("## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n{CORRECTED}\n\n{old}"),
-            "{placeholder}"
-        );
-    }
-    // Without the placeholder above them, these anchors would hide the heading.
-    for anchor in ["<a name=\"v0.2.2\">\n</a>", "<a name=\"v0.2.2\"/>"] {
-        let source = format!("## [Unreleased]\n\n## [0.2.3]\n\nNone\n{anchor}\n## [0.2.2]\n");
-        assert_eq!(
-            corrected(&source, CORRECTED),
-            format!(
-                "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n{CORRECTED}\n\n{anchor}\n\n## [0.2.2]\n"
-            )
-        );
-    }
 }

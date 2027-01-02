@@ -2,37 +2,6 @@
 
 use super::tests::{DATE, LISTED, NOTES, date_release, release_date, sections};
 
-/// Changelogs of `git-chglog` and others have an anchor above each heading.
-#[test]
-fn an_anchor_stays_right_above_its_heading() {
-    let new = format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n");
-    for anchor in [
-        "<a name=\"v1.0.0\"></a>",
-        "<a name=\"v1.0.0\"\tid=\"v1.0.0\"></a>",
-        "<a\tname=\"v1.0.0\"></a>",
-        "<A NAME=\"v1.0.0\"></A>",
-        "<a name=\"v1.0.0\"></a><a name=\"first\"></a>",
-        "<a name=\"v1.0.0\"></a>\n<a name=\"first\"></a>",
-        "<a name=\"v1.0.0\"><!-- reserved --></a>",
-        "<a name=\"v1.0.0\"></a>\n",
-        "<a id='100---2026-01-01'></a>\n\n",
-        "<a id=v1.0.0>\n</a>\n",
-    ] {
-        let old = format!("{anchor}\n## [v1.0.0] - 2026-01-01\n\n- First.\n");
-        for start in ["", "# Changelog\n\n", "<a name=\"unreleased\"></a>\n## [Unreleased]\n\n"] {
-            assert_eq!(
-                date_release(&format!("{start}{old}"), "1.1.0", DATE, NOTES),
-                format!("{start}{new}{old}")
-            );
-        }
-        let source = format!("## [Unreleased]\n\n- Entry.\n\n{old}");
-        assert_eq!(
-            date_release(&source, "1.1.0", DATE, NOTES),
-            format!("## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n- Entry.\n\n{old}")
-        );
-    }
-}
-
 /// Two spaces in front would make the heading a part of the list above it.
 #[test]
 fn an_older_heading_stays_out_of_the_new_list() {
@@ -50,25 +19,6 @@ fn an_older_heading_stays_out_of_the_new_list() {
         }
         let dated = format!("## [1.1.0] - 2026-12-31\n\nDone.\n\n{indented}");
         assert_eq!(date_release(&dated, "1.1.0", DATE, NOTES), dated);
-    }
-}
-
-/// With four spaces in front, an anchor is an example.
-#[test]
-fn an_anchor_in_a_block_of_code_stays_where_it_is() {
-    for code in ["    <a name=\"demo\"></a>", "\t<a name=\"demo\"></a>"] {
-        let example = format!("Example for users:\n\n{code}\n");
-        let old = "## [1.0.0]\n\n- First.\n";
-        let source = format!("## [Unreleased]\n\n{example}{old}");
-        assert_eq!(
-            date_release(&source, "1.1.0", DATE, NOTES),
-            format!("## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n{example}{old}")
-        );
-        let source = format!("# Changelog\n\n{example}{old}");
-        assert_eq!(
-            date_release(&source, "1.1.0", DATE, NOTES),
-            format!("# Changelog\n\n{example}\n## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n{old}")
-        );
     }
 }
 
@@ -253,54 +203,5 @@ fn a_partial_date_makes_way() {
             let expected = format!("## {dated} - 2027-01-02\n\n{LISTED}\n");
             assert_eq!(date_release(&format!("## {heading}\n"), "1.1.0", DATE, NOTES), expected);
         }
-    }
-}
-
-#[test]
-fn an_anchor_beside_a_placeholder_stays() {
-    for anchor in [
-        "<a name=\"draft\"></a>",
-        "<a name=\"draft\"> </a>",
-        "<A\tid=\"draft\"></A>",
-        "<a name=\"draft\"> <!-- reserved --> </a>",
-        "<a name=\"draft\"/>",
-    ] {
-        let dated = date_release(
-            &format!("## [1.1.0]\n\n- None {anchor}\n\n## [1.0.0]\n"),
-            "1.1.0",
-            DATE,
-            NOTES,
-        );
-        assert_eq!(
-            dated,
-            format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n{anchor}\n\n## [1.0.0]\n")
-        );
-    }
-}
-
-/// Behind a blank line, an anchor belongs to the heading whose version it names.
-#[test]
-fn an_anchor_names_the_whole_version() {
-    let new = format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n");
-    for (anchor, heading, is_own) in [
-        ("v1.0.0-beta-preview", "[1.0.0-beta-preview]", true),
-        ("v1.0.0-beta", "[1.0.0-beta-preview]", false),
-        ("v1.0.0-rc.1", "1.0.0", false),
-        ("1.0.0", "1.0.0-rc.1", false),
-        ("100-rc1", "[1.0.0-RC.1]", true),
-        ("100-rc1---2026-01-01", "[1.0.0-RC.1] - 2026-01-01", true),
-        ("sdk2-v1.0.0", "1.0.0-2026-01-01", true),
-        ("v1.0.0+b.5", "1.0.0+b.5", true),
-        ("v1.0.00", "1.0.0", false),
-        ("v11.0.0", "1.0.0", false),
-    ] {
-        let (anchor, old) = (format!("<a id=\"{anchor}\"></a>\n\n"), format!("## {heading}\n"));
-        let source = format!("# Log\n\n{anchor}{old}");
-        let expected = if is_own {
-            format!("# Log\n\n{new}{anchor}{old}")
-        } else {
-            format!("# Log\n\n{anchor}{new}{old}")
-        };
-        assert_eq!(date_release(&source, "1.1.0", DATE, NOTES), expected);
     }
 }

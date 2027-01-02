@@ -57,30 +57,43 @@ fn values<'a>(tags: &'a str, attributes: &[&str]) -> Vec<&'a str> {
 }
 
 /// Whether the text starts with a heading that has a version, which one of these
-/// anchors names: `1.2.3`, `v1.2.3`, `1-2-3` or `123`, with or without a date.
-fn name_heading(anchors: &str, text: &str) -> bool {
-    static VERSION: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        let version = r"(\d+(?:\.\d+)+(?:[-+][0-9a-zA-Z.+-]+)?)";
-        let underline = r"(?:\n {0,3}(?:-+|=+)\s*(?:\n|$))?";
-        Regex::new(&format!(r"^(?:#+[^\n]*?|[^\n#]*?){version}[^\n]*{underline}")).ok()
-    });
+/// anchors names: `1.2.3`, `v1.2.3`, `1-2-3` or `123`, with or without a date, or
+/// its tag.
+fn name_heading(anchors: &str, text: &str, tag_prefix: &str) -> bool {
+    static VERSION: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"\d+(?:\.\d+)+(?:[-+][0-9a-zA-Z.+-]+)?").ok());
     static DATE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"-+\d{4}-\d\d-\d\d$").ok());
     let undated = |name: &str| {
         let date = DATE.as_ref().and_then(|date| date.find(name));
-        name[..date.map_or(name.len(), |date| date.start())].to_lowercase()
+        name[..date.map_or(name.len(), |date| date.start())].to_owned()
     };
-    let Some(found) = VERSION.as_ref().and_then(|version| version.captures(text)) else {
+    let mut lines = text.lines();
+    let heading = lines.next().unwrap_or_default();
+    let is_underline = |line: &str| {
+        let line = line.trim();
+        !line.is_empty() && ["-", "="].iter().any(|mark| line.replace(mark, "").is_empty())
+    };
+    let is_heading = heading.starts_with('#') || lines.next().is_some_and(is_underline);
+    // A prefix can have a number of its own.
+    let tagged = heading.split_once(tag_prefix).map(|(_, rest)| rest);
+    let tagged = tagged.filter(|rest| rest.starts_with(|at: char| at.is_ascii_digit()));
+    let Some(version) = VERSION.as_ref().and_then(|any| any.find(tagged.unwrap_or(heading))) else {
         return false;
     };
-    let is_heading = text.starts_with('#') || found[0].trim_end().ends_with(['-', '=']);
-    let version = undated(&found[1]);
-    let names =
-        [version.clone(), version.replace(['.', '+'], "-"), version.replace(['.', '+'], "")];
+    // In an address, GitHub leaves out the dots, and other tools replace them.
+    let spelled = |name: &str| {
+        let name = name.to_lowercase();
+        [name.replace(['.', '+'], "-"), name.replace(['.', '+'], ""), name]
+    };
+    let (names, tag_prefixes) = (spelled(&undated(version.as_str())), spelled(tag_prefix));
     // `v10.2.2` ends like 0.2.2 and is another version.
-    let is_prefix =
-        |text: &str| !text.trim_end_matches(['.', '-']).ends_with(|at: char| at.is_ascii_digit());
+    let is_prefix = |text: &str| {
+        let word = text.trim_end_matches(['.', '-']);
+        tag_prefixes.iter().any(|prefix| prefix == text)
+            || !word.ends_with(|at: char| at.is_ascii_digit())
+    };
     let is_name = |value: &&str| {
-        let value = undated(value);
+        let value = undated(value).to_lowercase();
         names.iter().any(|name| value.strip_suffix(name.as_str()).is_some_and(is_prefix))
     };
     is_heading && values(anchors, &["id", "name"]).iter().any(is_name)
@@ -103,7 +116,7 @@ fn anchors_above<'a>(source: &'a str, at: usize, anchors: &Regex) -> Option<&'a 
 
 /// Where the anchors of the heading at or below `at` start, or `at`. Behind a blank
 /// line, they have to name its version.
-pub(super) fn above_anchor(source: &str, at: usize) -> usize {
+pub(super) fn above_anchor(source: &str, at: usize, tag_prefix: &str) -> usize {
     let Some((any, harmless)) = ANCHORS.as_ref() else { return at };
     let end = source[..at].trim_end().len();
     let heading = source[end..].trim_start();
@@ -111,7 +124,7 @@ pub(super) fn above_anchor(source: &str, at: usize) -> usize {
     let anchors = if is_near && lines_between(source, end, heading) == 1 {
         anchors_above(source, at, harmless)
     } else {
-        anchors_above(source, at, any).filter(|anchors| name_heading(anchors, heading))
+        anchors_above(source, at, any).filter(|anchors| name_heading(anchors, heading, tag_prefix))
     };
     anchors.map_or(at, |anchors| end - anchors.len())
 }

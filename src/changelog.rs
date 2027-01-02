@@ -79,7 +79,7 @@ fn unindented(source: &str, tag_prefix: &str) -> String {
     let headings = headings(source, tag_prefix);
     let headings = headings.iter().flat_map(|(_, heading)| {
         let start = heading.heading.start;
-        [start, above_anchor(source, start)]
+        [start, above_anchor(source, start, tag_prefix)]
     });
     let blocks = outer_blocks(source);
     let is_outside = |at: &usize| !blocks.iter().any(|block| block.contains(at));
@@ -145,7 +145,7 @@ fn date_section(source: &str, release: &Release, correction: Option<bool>) -> St
             let entries = listed(notes, newline);
             let at = unreleased
                 .map_or_else(|| place_for(version, source, tag_prefix), |section| section.end);
-            let at = above_anchor(source, at);
+            let at = above_anchor(source, at, tag_prefix);
             let before = source[..at].trim_end();
             let after = source[at..].trim_start();
             let gap = if before.is_empty() { String::new() } else { newline.repeat(2) };
@@ -235,6 +235,10 @@ mod tests;
 #[cfg(test)]
 #[path = "changelog_correction_tests.rs"]
 mod correction_tests;
+
+#[cfg(test)]
+#[path = "changelog_html_tests.rs"]
+mod html_tests;
 
 #[cfg(test)]
 #[path = "changelog_links_tests.rs"]

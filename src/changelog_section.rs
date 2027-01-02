@@ -371,7 +371,7 @@ impl Section {
 
     /// The start of its first line, which can be the anchor above the heading.
     pub(super) fn top(&self, source: &str) -> usize {
-        above_anchor(source, line_start(source, self.heading.start))
+        above_anchor(source, line_start(source, self.heading.start), &self.tag_prefix)
     }
 
     /// Whether readers see anything in it.
@@ -577,7 +577,7 @@ pub(super) fn sections(source: &str, tag_prefix: &str) -> Vec<Section> {
     for section in &mut sections {
         let end = end_of_text(source, &definitions, section.heading.end..section.end);
         // An anchor belongs to the heading below it.
-        section.end = above_anchor(source, end).max(section.heading.end);
+        section.end = above_anchor(source, end, tag_prefix).max(section.heading.end);
     }
     sections
 }
