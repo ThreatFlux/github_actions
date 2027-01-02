@@ -147,7 +147,7 @@ class RunTests(unittest.TestCase):
         commits = {"before": SHA, "after": "b" * 40}
         with mock.patch.object(capture, "build", return_value=self.programs):
             runs = capture.capture(self.root, commits, [["demo"], ["demo"]], [], 30)
-        self.assertEqual({entry["output"] for entries in runs.values() for entry in entries}, {"[] [] [] /tmp"})
+        self.assertEqual({entry["output"] for entries in runs.values() for entry in entries}, {"[] [] [] $TMPDIR"})
         self.assertEqual([len(entries) for entries in runs.values()], [2, 2])
 
 

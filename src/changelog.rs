@@ -47,13 +47,20 @@ pub struct Release<'a> {
 /// without a date gets it. Otherwise the entries under `Unreleased` move into a
 /// new section. Without such entries the section lists the commits.
 pub fn date_release(source: &str, release: &Release) -> String {
-    date_section(source, release, None)
+    let (mark, source) = byte_order_mark(source);
+    format!("{mark}{}", date_section(source, release, None))
 }
 
 /// Like `date_release`, for a version that replaces the `untagged` ones.
 pub fn date_corrected_release(source: &str, untagged: &Untagged, release: &Release) -> String {
+    let (mark, source) = byte_order_mark(source);
     let (source, list_commits) = reopen(source, untagged, release);
-    date_section(&source, release, Some(list_commits))
+    format!("{mark}{}", date_section(&source, release, Some(list_commits)))
+}
+
+/// Split off what some Windows editors put first. Before a heading, it hides that one.
+fn byte_order_mark(source: &str) -> (&str, &str) {
+    source.split_at(if source.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 })
 }
 
 /// A `correction` also completes a section that has a date. With `Some(true)` the
@@ -96,6 +103,7 @@ fn date_section(source: &str, release: &Release, correction: Option<bool>) -> St
             let entries = listed(notes, newline);
             let at = unreleased
                 .map_or_else(|| place_for(version, source, tag_prefix), |section| section.end);
+            let at = above_anchor(source, at);
             let before = source[..at].trim_end();
             let after = source[at..].trim_start();
             let gap = if before.is_empty() { String::new() } else { newline.repeat(2) };
@@ -104,6 +112,17 @@ fn date_section(source: &str, release: &Release, correction: Option<bool>) -> St
         }
     };
     update_compare_links(&dated, release, Some(version), newline)
+}
+
+/// Some tools write `<a name="v1.2.3"></a>` right above a heading, where it has to stay.
+fn above_anchor(source: &str, at: usize) -> usize {
+    let before = source[..at].trim_end();
+    let gap = source[before.len()..].split('#').next().unwrap_or_default();
+    let line = before.rfind('\n').map_or(0, |end| end + 1);
+    let anchor = before[line..].trim();
+    let is_anchor =
+        anchor.starts_with("<a ") && anchor.ends_with("></a>") && !anchor.contains("href");
+    if is_anchor && gap.trim().is_empty() && gap.matches('\n').count() == 1 { line } else { at }
 }
 
 /// Where a section for `version` goes without `Unreleased`: above the newest version
@@ -128,7 +147,7 @@ fn listed(notes: &str, newline: &str) -> String {
 
 /// The date in the heading of the section for `version`.
 pub fn release_date(source: &str, version: &str, tag_prefix: &str) -> Option<String> {
-    sections(source, tag_prefix)
+    sections(byte_order_mark(source).1, tag_prefix)
         .iter()
         .find(|section| section.name() == version)
         .and_then(|section| date_in(section.after_name()))

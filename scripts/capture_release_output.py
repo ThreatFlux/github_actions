@@ -140,7 +140,7 @@ def run(arguments: list[str], programs: dict[str, Path], root: Path, seconds: fl
     code = process.returncode
     names = {number.value: number.name for number in signal.Signals}
     ended = f"exit code {code}" if code >= 0 else f"ended by {names.get(-code, f'signal {-code}')}"
-    shown = {str(work): ".", str(home): "~", str(temporary): "/tmp", str(program.parent): "."}
+    shown = {str(work): ".", str(home): "~", str(temporary): "$TMPDIR", str(program.parent): "."}
     return {
         "command": shlex.join(arguments), "output": clean(bytes(raw), shown), "ended": f"{note}, {ended}" if note else ended,
     }

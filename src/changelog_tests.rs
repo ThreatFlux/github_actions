@@ -13,7 +13,8 @@ fn release_date(source: &str, version: &str) -> Option<String> {
 }
 
 pub(super) fn date_release(source: &str, version: &str, date: &str, notes: &str) -> String {
-    super::date_release(source, &Release { version, date, notes, tag_prefix: "v", last_tag: None })
+    let last_tag = Some("v1.0.0");
+    super::date_release(source, &Release { version, date, notes, tag_prefix: "v", last_tag })
 }
 
 #[test]
@@ -75,6 +76,9 @@ fn a_dated_section_is_left_alone_and_an_undated_one_gets_the_date() {
         "- 2026/12/08",
         "- 31 December, 2026",
         "- 31-Dec-2026",
+        "- 2026-Dec-31",
+        "- 2026 December 31",
+        "- 12/31/26",
         "- 31.12.2026",
         "(12/31/2026)",
         "- 2026-1-5",
@@ -105,13 +109,12 @@ fn headings_in_code_blocks_and_comments_are_not_sections() {
 
 #[test]
 fn a_version_that_looks_like_a_date_is_none() {
-    let source =
-        "## [2027.1.0] - TBD\n\n[Unreleased]: https://example.com/compare/v2026.12.1...HEAD\n";
+    let source = "## [2027.1.0] - TBD\n\n[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n";
     assert_eq!(release_date(source, "2027.1.0"), None);
     assert_eq!(
         date_release(source, "2027.1.0", DATE, NOTES),
         format!(
-            "## [2027.1.0] - 2027-01-02\n\n{LISTED}\n\n[Unreleased]: https://example.com/compare/v2027.1.0...HEAD\n[2027.1.0]: https://example.com/compare/v2026.12.1...v2027.1.0\n"
+            "## [2027.1.0] - 2027-01-02\n\n{LISTED}\n\n[Unreleased]: https://example.com/compare/v2027.1.0...HEAD\n[2027.1.0]: https://example.com/compare/v1.0.0...v2027.1.0\n"
         )
     );
 }
@@ -127,6 +130,55 @@ fn a_section_for_the_version_goes_before_unreleased() {
             format!("## [Unreleased]\n\n- Later.\n\n## [1.1.0] - 2027-01-02\n\n{entries}")
         );
     }
+}
+
+/// Changelogs of `git-chglog` and others have an anchor above each heading.
+#[test]
+fn an_anchor_stays_right_above_its_heading() {
+    let old = "<a name=\"v1.0.0\"></a>\n## [v1.0.0] - 2026-01-01\n\n- First.\n";
+    let new = format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n");
+    for start in ["", "# Changelog\n\n", "<a name=\"unreleased\"></a>\n## [Unreleased]\n\n"] {
+        assert_eq!(
+            date_release(&format!("{start}{old}"), "1.1.0", DATE, NOTES),
+            format!("{start}{new}{old}")
+        );
+    }
+    let source = format!("## [Unreleased]\n\n- Entry.\n\n{old}");
+    assert_eq!(
+        date_release(&source, "1.1.0", DATE, NOTES),
+        format!("## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n- Entry.\n\n{old}")
+    );
+}
+
+/// `Nothing yet.` is what someone writes where the entries go later.
+#[test]
+fn a_line_that_says_there_is_nothing_is_no_entry() {
+    for nothing in [
+        "Nothing yet.",
+        "- Nothing yet",
+        "_No unreleased changes._",
+        "No changes so far.",
+        "- N/A",
+        "### Added\n\n- None\n\n### Fixed\n\n- None",
+    ] {
+        let source = format!("## [Unreleased]\n\n{nothing}\n");
+        let dated = format!("{source}\n## [1.1.0] - 2027-01-02\n\n{LISTED}\n");
+        assert_eq!(date_release(&source, "1.1.0", DATE, NOTES), dated);
+    }
+    for entry in ["- None of the old names work.", "- Nothing yet\n- A fix.", "![None](a.png)"] {
+        let source = format!("## [Unreleased]\n\n{entry}\n");
+        let dated = format!("## [Unreleased]\n\n## [1.1.0] - 2027-01-02\n\n{entry}\n");
+        assert_eq!(date_release(&source, "1.1.0", DATE, NOTES), dated);
+    }
+}
+
+/// Some editors on Windows put an invisible mark first.
+#[test]
+fn a_heading_after_a_byte_order_mark_is_one() {
+    let source = "\u{feff}## [1.1.0] - TBD\r\n\r\n- Entry.\r\n";
+    let dated = source.replace("TBD", DATE);
+    assert_eq!(date_release(source, "1.1.0", DATE, NOTES), dated);
+    assert_eq!(release_date(&dated, "1.1.0").as_deref(), Some(DATE));
 }
 
 /// Without a space, a date looks like a prerelease: `1.1.0-2026-12-31`.
@@ -297,6 +349,9 @@ const HEADINGS: &[(&str, &str)] = &[
     ("[1.1.0] - Maybe", "[1.1.0] - Maybe - 2027-01-02"),
     ("[1.1.0] - Maybe 2027", "[1.1.0] - Maybe 2027 - 2027-01-02"),
     ("[1.1.0] The Marathon 2027", "[1.1.0] The Marathon 2027 - 2027-01-02"),
+    ("V1.1.0 - Not yet released", "V1.1.0 - 2027-01-02"),
+    ("1.1.0 (in development)", "[1.1.0] - 2027-01-02"),
+    ("[1.1.0] - WIP", "[1.1.0] - 2027-01-02"),
     ("1.1.0 / TBD", "[1.1.0] - 2027-01-02"),
     ("1.1.0, TBD", "[1.1.0] - 2027-01-02"),
     ("[1.1.0] - _Unreleased_", "[1.1.0] - 2027-01-02"),

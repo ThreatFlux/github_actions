@@ -38,8 +38,14 @@ fn a_section_that_only_gets_its_date_keeps_the_link_in_its_heading() {
 fn compare_links_get_the_configured_tag_prefix() {
     // `sdk2` and `1.1.0` cannot be told apart in `sdk21.1.0`.
     for tag_prefix in ["sdk2-v", "sdk2", ""] {
-        let release =
-            Release { version: "1.1.0", date: DATE, notes: NOTES, tag_prefix, last_tag: None };
+        let last_tag = format!("{tag_prefix}1.0.0");
+        let release = Release {
+            version: "1.1.0",
+            date: DATE,
+            notes: NOTES,
+            tag_prefix,
+            last_tag: Some(&last_tag),
+        };
         let source = format!(
             "## [Unreleased]\n\n[Unreleased]: https://example.com/compare/{tag_prefix}1.0.0...HEAD\n"
         );
@@ -256,5 +262,40 @@ fn a_comparison_keeps_its_brackets_and_title() {
         };
         assert_eq!(super::date_release(&missing, &release), source("v1.1.0", &plain));
         assert_eq!(super::date_release(&wrong, &release), source("v1.1.0", &marked));
+    }
+}
+
+/// `git-cliff` writes two dots.
+#[test]
+fn a_comparison_keeps_its_dots() {
+    for dots in ["..", "..."] {
+        let link = |label: &str, from: &str, to: &str| {
+            format!("[{label}]: https://example.com/compare/{from}{dots}{to}\n")
+        };
+        let source = |links: &str| format!("## [1.1.0] - 2027-01-02\n\n- Entry.\n\n{links}");
+        let missing = link("unreleased", "v1.0.0", "HEAD");
+        let dated = link("unreleased", "v1.1.0", "HEAD") + &link("1.1.0", "v1.0.0", "v1.1.0");
+        let wrong = dated.replace("/v1.0.0", "/v1.0.1");
+        for links in [missing, wrong] {
+            let links = date_release(&source(&links), "1.1.0", DATE, NOTES);
+            assert_eq!(links, source(&dated));
+        }
+    }
+}
+
+/// Without any tag, there is nothing to compare the first release with.
+#[test]
+fn a_first_release_gets_no_comparison() {
+    let release =
+        Release { version: "1.1.0", date: DATE, notes: NOTES, tag_prefix: "v", last_tag: None };
+    for (from, own) in
+        [("v1.0.0", ""), ("main", "[1.1.0]: https://example.com/compare/main...v1.1.0\n")]
+    {
+        let source = |from: &str, own: &str| {
+            format!(
+                "## [1.1.0] - 2027-01-02\n\n- Entry.\n\n[Unreleased]: https://example.com/compare/{from}...HEAD\n{own}"
+            )
+        };
+        assert_eq!(super::date_release(&source(from, ""), &release), source("v1.1.0", own));
     }
 }

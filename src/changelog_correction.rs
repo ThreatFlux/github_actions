@@ -82,7 +82,7 @@ fn written(body: &str, listed: &[&str]) -> String {
 
 /// Whether readers see an entry in this part of a section.
 fn shows(text: &str) -> bool {
-    sections(&format!("## Entries\n\n{text}"), "").iter().any(Section::has_entries)
+    sections(&format!("## Entries\n\n{text}"), "").iter().any(Section::has_text)
 }
 
 /// Where the headings and the `listed` items of a section start. Lines that only

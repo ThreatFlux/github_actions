@@ -133,13 +133,14 @@ take the release notes from it.
 - The entries under `## [Unreleased]` move into the section. Empty it of entries
   that older versions already released before you set this input.
 - Without any entry, the section lists the commits of the release, as the
-  release notes do. Empty subheadings and comments are not entries.
+  release notes do. Empty subheadings, comments and a line like `Nothing yet.`
+  are not entries.
 - A section for the version that already has a date keeps it and its text. One
   without a date gets it in place of a word like `TBD` or an unfinished date like
-  `2027-01-xx`, and links and emphasis in
-  its heading stay as written. A section that is there, with or without a date,
-  decides what the version holds: entries under `## [Unreleased]` stay there for
-  a later version. One without date and entries lists the commits.
+  `2027-01-xx`, and links and emphasis in its heading stay as written. A section
+  that is there, with or without a date, decides what the version holds: entries
+  under `## [Unreleased]` stay there for a later version. One without date and
+  entries lists the commits.
 - When no commit of the release has a type that the notes list, such as `feat:`
   or `fix:`, and nobody wrote an entry, the section says so.
 - When a merged version was too low for its changes and never got a tag, the
@@ -148,6 +149,9 @@ take the release notes from it.
   lists all commits above these entries. Entries without a subheading get
   `### Changed` where they would be read as part of another one. All this also
   completes a section for that version that already has a date, which it keeps.
+- A heading starts with its version: `1.2.3`, `v1.2.3`, the tag or `Version 1.2.3`,
+  with or without brackets. Others, such as `my-cli 1.2.3`, are not recognized.
+- Entries under another version without a date, such as a planned one, stay there.
 - Without an `Unreleased` section, the new one goes above the heading of the
   newest earlier version, whatever the level of that heading is.
 - Only `##` headings of the document itself are sections, not those in a quote, a
@@ -155,13 +159,15 @@ take the release notes from it.
   as `### 1.0.1`, is no part of the section above it.
 - A `[Unreleased]: …/compare/vA.B.C...HEAD` link moves to the new version, and
   the version gets its own comparison link, which starts at the last tag. That
-  needs a heading with the version in brackets and no address, as in `[1.2.3]`.
+  needs a last tag, and a heading with the version in brackets and no address, as
+  in `[1.2.3]`.
 
 The date is the day, in UTC, on which this version was first proposed on the same
 base commit. When the base branch moves on, the next run proposes the release
 again, and the date can change. A run that proposes a release fails when the file
-is missing; one that tags a merged release does not need it. The reusable
-workflow's dry run does not show this change.
+is missing; one that tags a merged release does not need it. Nor does it change
+the file, so date the section yourself for a first release, or when you set the
+version by hand. The reusable workflow's dry run does not show this change.
 
 The root action (`ThreatFlux/github_actions` with `command: release`) and the
 reusable workflow `reusable-auto-release.yml` have this input. The deprecated

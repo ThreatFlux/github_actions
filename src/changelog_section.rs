@@ -2,7 +2,7 @@
 
 use std::{ops::Range, sync::LazyLock};
 
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag};
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 
 use super::without_blank_lines;
@@ -36,9 +36,17 @@ fn unknown_date() -> String {
 /// What stands for the date of a version that is not released: alone, and at the
 /// end of a heading, where brackets without an address are text.
 static STATUS: LazyLock<Option<(Regex, Regex)>> = LazyLock::new(|| {
-    let status = format!("(?:unreleased|tbd|tba|pending|planned|in progress|{})", unknown_date());
+    let words = "(?:un|not (?:yet )?)released|tb[da]|pending|planned|upcoming|wip|in (?:progress|development)";
+    let status = format!("(?:{words}|{})", unknown_date());
     let at_end = format!(r"(?i){SEPARATOR}(?:\\?\[{status}\\?\](?:\[[^\]]*\])?|{status})\)?$");
     Regex::new(&format!("(?i)^{status}$")).ok().zip(Regex::new(&at_end).ok())
+});
+
+/// What someone writes where no entry is yet.
+static NOTHING: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    let nothing =
+        r"(?i)^(?:nothing(?: here)?|none|n/a|tb[da]|no (?:\w+ )?changes)(?: (?:so far|yet))?[.!]?$";
+    Regex::new(nothing).ok()
 });
 
 /// A date, and one that misses a part.
@@ -48,6 +56,8 @@ static DATES: LazyLock<Option<(Regex, Regex)>> = LazyLock::new(|| {
         r"\d{4}[-/.]\d\d?[-/.]\d\d?".to_owned(),
         r"\d\d?[-/.]\d\d?[-/.]\d{4}".to_owned(),
         r"\d{4}-\d\d".to_owned(),
+        r"\d\d?/\d\d?/\d\d".to_owned(),
+        format!(r"\d{{4}}[\s-]{MONTH}[\s-]\d\d?"),
         format!(r"{MONTH}\.?,?[\s-]+(?:{day})?\d{{4}}"),
     ];
     let written = Regex::new(&format!(r"(?i)\b(?:{})\b", written.join("|")));
@@ -76,7 +86,8 @@ pub(super) struct Section {
     pub(super) last_text: Option<usize>,
     /// The end of the last block, without link definitions below it.
     pub(super) end: usize,
-    pub(super) has_text: bool,
+    /// What readers see below the heading, a line for each item or paragraph.
+    words: String,
     pub(super) html: String,
     pub(super) closed: bool,
     /// What a tag has before the version. A heading can have it too.
@@ -94,7 +105,7 @@ impl Section {
             last_text: None,
             end: heading.end,
             heading,
-            has_text: false,
+            words: String::new(),
             html: String::new(),
             closed: false,
             tag_prefix: tag_prefix.to_owned(),
@@ -122,9 +133,9 @@ impl Section {
 
     pub(super) fn read_entry(&mut self, event: &Event) {
         match event {
-            Event::Text(_) | Event::Code(_) | Event::Start(Tag::Image { .. }) => {
-                self.has_text = true;
-            }
+            Event::Text(text) | Event::Code(text) => self.words.push_str(text),
+            Event::Start(Tag::Image { .. }) => self.words.push_str("[image] "),
+            Event::End(TagEnd::Item | TagEnd::Paragraph) => self.words.push('\n'),
             Event::Html(part) | Event::InlineHtml(part) => self.html.push_str(part),
             _ => {}
         }
@@ -192,7 +203,7 @@ impl Section {
             let rest = name.strip_prefix(prefix)?;
             rest.starts_with(|first: char| first.is_ascii_digit()).then_some(rest)
         };
-        number(&self.tag_prefix).or_else(|| number("v")).unwrap_or(name)
+        number(&self.tag_prefix).or_else(|| number("v")).or_else(|| number("V")).unwrap_or(name)
     }
 
     /// Whether the heading names a version, and not `1.0 compatibility`.
@@ -221,9 +232,17 @@ impl Section {
         self.name().eq_ignore_ascii_case("unreleased")
     }
 
-    /// Whether anything but empty subheadings and comments is in it.
+    /// Whether anything but empty subheadings, comments and a line like
+    /// `Nothing yet.` is in it.
     pub(super) fn has_entries(&self) -> bool {
-        self.has_text || shows_something(&self.html)
+        let nothing = |line: &str| NOTHING.as_ref().is_some_and(|nothing| nothing.is_match(line));
+        let lines = self.words.lines().map(str::trim).filter(|line| !line.is_empty());
+        shows_something(&self.html) || lines.into_iter().any(|line| !nothing(line))
+    }
+
+    /// Whether readers see anything in it.
+    pub(super) fn has_text(&self) -> bool {
+        !self.words.is_empty() || shows_something(&self.html)
     }
 
     /// The source of the section without its heading.
