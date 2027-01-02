@@ -19,6 +19,9 @@ const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 /// What the section says when there is neither an entry nor a listed commit.
 const MAINTENANCE_ENTRY: &str = "### Changed\n\n- Maintenance release without functional changes.";
 
+/// What stands before the two tags in a link to a comparison.
+const COMPARE: &str = "/compare/";
+
 /// One `##` section: its heading, what that says and where its text ends.
 struct Section {
     heading: Range<usize>,
@@ -299,8 +302,7 @@ fn paragraphs<'a>(entries: &'a [String], mut before: &'a str, newline: &str) -> 
     let mut text = String::new();
     for entries in entries {
         text.push_str(&blank);
-        // Indented code would go on with a list that is right above it.
-        if entries.starts_with([' ', '\t']) && ends_with_list(before) {
+        if joins_block(before, entries) {
             text.push_str("<!-- -->");
             text.push_str(&blank);
         }
@@ -310,12 +312,30 @@ fn paragraphs<'a>(entries: &'a [String], mut before: &'a str, newline: &str) -> 
     text
 }
 
-/// Whether text below `text` that is indented would belong to a list item.
-fn ends_with_list(text: &str) -> bool {
-    let line = text.lines().rfind(|line| line.starts_with(|at: char| !at.is_whitespace()));
-    line.is_some_and(|line| {
-        line.starts_with(['-', '*', '+']) || line.starts_with(|at: char| at.is_ascii_digit())
-    })
+/// Whether indented `entries` would belong to what stands above them, such as
+/// the last item of a list. An example of a heading would turn into one there.
+fn joins_block(before: &str, entries: &str) -> bool {
+    if !entries.starts_with([' ', '\t']) {
+        return false;
+    }
+    let text = format!("{before}\n\n{entries}");
+    let first_line = before.len() + 2..text.len() - entries.len() + first_line_length(entries);
+    let mut depth = 0_usize;
+    for (event, range) in Parser::new_ext(&text, Options::empty()).into_offset_iter() {
+        if depth == 0 && first_line.contains(&range.start) {
+            return false;
+        }
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
+    }
+    true
+}
+
+fn first_line_length(text: &str) -> usize {
+    text.find('\n').unwrap_or(text.len())
 }
 
 /// Take back the sections of versions that were never tagged.
@@ -375,23 +395,37 @@ fn reopen(source: &str, untagged: &Untagged, next: &str, notes: &str) -> (String
         text = without_compare_link(&text, section.name());
     }
     let list_commits = !described && !entries.is_empty() && !notes.trim().is_empty();
-    (compare_from_tag(&text, untagged), list_commits)
+    (compare_from_tag(&text, untagged, next), list_commits)
 }
 
-/// Let comparisons that start at an untagged version start at the last tag.
-fn compare_from_tag(source: &str, untagged: &Untagged) -> String {
-    let Ok(base) = Regex::new(r"/compare/([^\d\s]*(\S+?))\.\.\.") else { return source.to_owned() };
+/// Let the comparisons of `Unreleased` and `next` start at the last tag, if they
+/// start at an untagged version. Those of other projects are not this release's.
+fn compare_from_tag(source: &str, untagged: &Untagged, next: &str) -> String {
     let parser = Parser::new_ext(source, Options::empty());
-    let mut edits: Vec<Range<usize>> = Vec::new();
-    for (_, link) in parser.reference_definitions().iter() {
-        let Some(found) = base.captures(&source[link.span.clone()]) else { continue };
-        if untagged.holds(&found[2]) {
-            let from = found.get(1).map_or(0..0, |from| from.range());
-            edits.push(link.span.start + from.start..link.span.start + from.end);
-        }
-    }
+    let mut edits: Vec<Range<usize>> = ["unreleased", next]
+        .iter()
+        .filter_map(|name| {
+            let span = &parser.reference_definitions().get(name)?.span;
+            let (from, to) = compared(&source[span.clone()])?;
+            let own = if *name == next { split_tag(to).1 == next } else { to == "HEAD" };
+            let start = span.start + source[span.clone()].rfind(COMPARE)? + COMPARE.len();
+            (own && untagged.holds(split_tag(from).1)).then_some(start..start + from.len())
+        })
+        .collect();
     edits.sort_by_key(|range| std::cmp::Reverse(range.start));
     edits.iter().fold(source.to_owned(), |text, range| replace(&text, range, untagged.tag))
+}
+
+/// What a link to a comparison compares: `v1.0.0` and `v1.1.0`.
+fn compared(link: &str) -> Option<(&str, &str)> {
+    let (_, tags) = link.trim_end().rsplit_once(COMPARE)?;
+    tags.split_once("...")
+}
+
+/// `v` and `1.2.2` of `v1.2.2`. A prefix can have digits of its own, as in `sdk2-v1.2.2`.
+fn split_tag(tag: &str) -> (&str, &str) {
+    let number = Regex::new(r"\d+\.\d+\.\d+").ok().and_then(|number| number.find(tag));
+    number.map_or((tag, ""), |number| tag.split_at(number.start()))
 }
 
 /// The commits of a release, for a section without entries.
@@ -515,12 +549,12 @@ impl<'a> UnreleasedLink<'a> {
         Some(Self { name: part("name")?, url: part("url")?, from: part("from")?, range })
     }
 
-    /// `v` of `v1.2.2`. A prefix can have digits of its own, as in `sdk2-v1.2.2`.
+    /// What the tags have before the version.
     fn prefix(&self) -> &'a str {
-        Regex::new(r"\d+\.\d+\.\d+")
-            .ok()
-            .and_then(|number| number.find(self.from))
-            .map_or("", |number| &self.from[..number.start()])
+        match split_tag(self.from) {
+            (prefix, version) if !version.is_empty() => prefix,
+            _ => "",
+        }
     }
 }
 
@@ -549,8 +583,10 @@ fn without_compare_link(source: &str, version: &str) -> String {
     let parser = Parser::new_ext(source, Options::empty());
     let Some(link) = parser.reference_definitions().get(version) else { return source.to_owned() };
     let start = link.span.start;
+    let compared = compared(&source[link.span.clone()]);
+    let own_comparison = compared.is_some_and(|(_, to)| split_tag(to).1 == version);
     let own_line = source[..start].is_empty() || source[..start].ends_with('\n');
-    if !own_line || !source[link.span.clone()].contains("/compare/") {
+    if !own_line || !own_comparison {
         return source.to_owned();
     }
     let end = source[start..].find('\n').map_or(source.len(), |length| start + length + 1);

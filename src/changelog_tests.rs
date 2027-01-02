@@ -1,3 +1,4 @@
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 use semver::Version;
 
 use super::{
@@ -226,8 +227,12 @@ const LINK_FROM_0_2_2: &str = "[Unreleased]: https://example.com/compare/v0.2.2.
 
 /// 0.2.3 was merged and never tagged. 1.0.0 takes its place.
 fn corrected(source: &str, notes: &str) -> String {
+    corrected_after("v0.2.2", source, notes)
+}
+
+fn corrected_after(tag: &str, source: &str, notes: &str) -> String {
     let (released, merged) = (Version::new(0, 2, 2), Version::new(0, 3, 0));
-    let untagged = Untagged { released: &released, tag: "v0.2.2", merged: &merged };
+    let untagged = Untagged { released: &released, tag, merged: &merged };
     date_corrected_release(source, &untagged, "1.0.0", DATE, notes)
 }
 
@@ -366,15 +371,54 @@ fn a_correction_keeps_indented_code_as_it_is() {
     for (own, moved) in [
         ("\nBreaking change.\n", format!("Breaking change.\n\n{example}")),
         ("\n- Breaking.\n", format!("- Breaking.\n\n<!-- -->\n\n{example}")),
+        // The second line belongs to the item, although it is not indented.
+        ("\n- Breaking.\nNew API.\n", format!("- Breaking.\nNew API.\n\n<!-- -->\n\n{example}")),
+        ("\n- Breaking.\n\nNew API.\n", format!("- Breaking.\n\nNew API.\n\n{example}")),
         ("", format!("LIST\n\n<!-- -->\n\n{example}")),
     ] {
         let source = format!("## [Unreleased]\n{own}\n## [0.2.3] - 2026-12-30\n\n{example}\n\n");
         let expected = format!("## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n{moved}\n\n");
         assert_corrected(&[(&source, &expected)]);
         let source = corrected(&format!("{source}{OLD}"), CORRECTED);
-        assert_eq!(release_date(&source, "2.0.0"), None);
         assert!(sections(&source).iter().all(|section| section.name() != "2.0.0"), "{source}");
+        // A heading in a list item is no section, but readers would see it.
+        let mut blocks = Parser::new_ext(&source, Options::empty())
+            .filter(|event| matches!(event, Event::Start(_) | Event::Text(_)));
+        let mut block = None;
+        let found = blocks.find(|event| match event {
+            Event::Text(text) => text.contains("2.0.0"),
+            other => {
+                block = Some(other.clone());
+                false
+            }
+        });
+        assert!(found.is_some(), "{source}");
+        assert_eq!(block, Some(Event::Start(Tag::CodeBlock(CodeBlockKind::Indented))), "{source}");
     }
+}
+
+#[test]
+fn a_correction_leaves_the_links_of_other_projects_alone() {
+    let upstream = "[upstream]: https://example.com/lib/compare/v0.2.3...v0.2.4\n[0.3.0]: https://example.com/lib/compare/v0.2.3...v0.2.4\n";
+    let source = format!(
+        "## [Unreleased]\n\n- New.\n\n## [0.2.3]\n\n- See [upstream].\n\n## [0.3.0]\n\n- More.\n\n{OLD}{LINKS_FROM_0_2_3}{upstream}"
+    );
+    assert_eq!(
+        corrected(&source, CORRECTED),
+        format!(
+            "## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n- New.\n\n- See [upstream].\n\n- More.\n\n{OLD}{LINKS_FROM_1_0_0}{upstream}"
+        )
+    );
+}
+
+#[test]
+fn a_correction_knows_tags_with_a_digit_in_their_prefix() {
+    let links =
+        |text: &str| text.replace("compare/v", "compare/sdk2-v").replace("...v", "...sdk2-v");
+    let source =
+        format!("## [Unreleased]\n\n## [0.2.3]\n\n- A fix.\n\n{OLD}{}", links(LINKS_FROM_0_2_3));
+    let source = corrected_after("sdk2-v0.2.2", &source, CORRECTED);
+    assert!(source.ends_with(&format!("{OLD}{}", links(LINKS_FROM_1_0_0))), "{source}");
 }
 
 #[test]
