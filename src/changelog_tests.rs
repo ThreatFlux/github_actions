@@ -333,6 +333,50 @@ fn a_correction_lists_only_the_commits_when_nobody_wrote_an_entry() {
     }
 }
 
+/// Someone dated the section of 1.0.0 by hand, so it keeps that date.
+#[test]
+fn a_correction_completes_a_section_that_has_a_date() {
+    let list = "### Bug Fixes\n- fix: a bug (abc1234)";
+    for (entries, rest) in [(list, ""), ("- A fix.", "\n\n- A fix."), ("### Fixed", "")] {
+        assert_corrected(&[
+            (
+                &format!(
+                    "## [Unreleased]\n\n## [1.0.0] - 2026-12-31\n\n## [0.2.3] - 2026-12-30\n\n{entries}\n\n"
+                ),
+                &format!("## [Unreleased]\n\n## [1.0.0] - 2026-12-31\n\nLIST{rest}\n\n"),
+            ),
+            (
+                "## [1.0.0] - 2026-12-31\n\n- Breaking.\n\n## [0.2.3] - 2026-12-30\n\n- Old.\n\n",
+                "## [1.0.0] - 2026-12-31\n\n- Breaking.\n\n- Old.\n\n",
+            ),
+        ]);
+    }
+    // Its comparison can be there as well, from the version that has no tag.
+    let source = format!(
+        "## [1.0.0] - 2026-12-31\n\n- Breaking.\n\n{OLD}{}",
+        LINKS_FROM_1_0_0.replace("v0.2.2", "v0.2.3")
+    );
+    assert_eq!(corrected(&source, CORRECTED), source.replace("v0.2.3", "v0.2.2"));
+}
+
+/// An example of a heading has to stay code, or it starts a section.
+#[test]
+fn a_correction_keeps_indented_code_as_it_is() {
+    let example = "    ## [2.0.0] - Planned\n\n- Fix for code blocks.";
+    for (own, moved) in [
+        ("\nBreaking change.\n", format!("Breaking change.\n\n{example}")),
+        ("\n- Breaking.\n", format!("- Breaking.\n\n<!-- -->\n\n{example}")),
+        ("", format!("LIST\n\n<!-- -->\n\n{example}")),
+    ] {
+        let source = format!("## [Unreleased]\n{own}\n## [0.2.3] - 2026-12-30\n\n{example}\n\n");
+        let expected = format!("## [Unreleased]\n\n## [1.0.0] - 2027-01-02\n\n{moved}\n\n");
+        assert_corrected(&[(&source, &expected)]);
+        let source = corrected(&format!("{source}{OLD}"), CORRECTED);
+        assert_eq!(release_date(&source, "2.0.0"), None);
+        assert!(sections(&source).iter().all(|section| section.name() != "2.0.0"), "{source}");
+    }
+}
+
 #[test]
 fn a_correction_without_listed_commits_keeps_the_entries_as_they_are() {
     let source = format!("## [Unreleased]\n\n## [0.2.3]\n\n- A fix.\n\n{OLD}");

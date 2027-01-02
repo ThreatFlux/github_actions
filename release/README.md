@@ -139,7 +139,8 @@ take the release notes from it.
 - When a merged version was too low for its changes and never got a tag, the
   entries of its section go to the version that replaces it, and the comparison
   starts at the last tag. If nobody wrote about the later commits, the section
-  lists all commits above these entries.
+  lists all commits above these entries. This also completes a section for that
+  version that already has a date, which it keeps.
 - Only headings of the document itself count, not those in a quote, a list, a
   code block or a comment.
 - A `[Unreleased]: …/compare/vA.B.C...HEAD` link moves to the new version, and

@@ -127,7 +127,7 @@ impl Section {
 
     /// The source of the section without its heading.
     fn body<'a>(&self, source: &'a str) -> &'a str {
-        source[self.heading.end..self.end].trim()
+        without_blank_lines(&source[self.heading.end..self.end])
     }
 
     /// `list` as a block to put right below the heading.
@@ -165,7 +165,7 @@ impl Section {
 /// new section. Without such entries the section lists `notes`, the commits of
 /// the release as Markdown.
 pub fn date_release(source: &str, version: &str, date: &str, notes: &str) -> String {
-    date_section(source, version, date, notes, false)
+    date_section(source, version, date, notes, None)
 }
 
 /// Like `date_release`, for a version that replaces the `untagged` ones.
@@ -177,28 +177,30 @@ pub fn date_corrected_release(
     notes: &str,
 ) -> String {
     let (source, list_commits) = reopen(source, untagged, version, notes);
-    date_section(&source, version, date, notes, list_commits)
+    date_section(&source, version, date, notes, Some(list_commits))
 }
 
-/// With `list_commits`, the section lists them above the entries it has.
+/// A `correction` also completes a section that has a date. With `Some(true)` the
+/// section lists the commits above the entries it has.
 fn date_section(
     source: &str,
     version: &str,
     date: &str,
     notes: &str,
-    list_commits: bool,
+    correction: Option<bool>,
 ) -> String {
     let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
     let sections = sections(source);
     let commits = |section: &Section| {
-        let silent = section.has_entries() && !list_commits;
+        let silent = section.has_entries() && correction != Some(true);
         if silent { String::new() } else { section.list_below(source, &listed(notes, newline)) }
     };
     if let Some(section) = sections.iter().find(|section| section.name() == version) {
-        if date_in(&section.text).is_some() {
-            return source.to_owned();
-        }
-        let (range, text) = section.date_edit(source, date, newline);
+        let (range, text) = match (date_in(&section.text), correction) {
+            (Some(_), None) => return source.to_owned(),
+            (Some(_), _) => (section.heading.start..section.heading.start, String::new()),
+            (None, _) => section.date_edit(source, date, newline),
+        };
         // Brackets without a link of their own can use a comparison to link to.
         let brackets = format!("[{version}]");
         let own = text.contains(&brackets) || section.text.contains(&brackets);
@@ -272,9 +274,16 @@ fn written(body: &str, listed: &[&str]) -> String {
     }
     kept.truncate(heading.filter(|_| emptied).unwrap_or(kept.len()));
     let newline = if body.contains("\r\n") { "\r\n" } else { "\n" };
-    let text = kept.join(newline).trim().to_owned();
+    let text = without_blank_lines(&kept.join(newline)).to_owned();
     let shown = sections(&format!("## Entries\n\n{text}")).iter().any(Section::has_entries);
     if shown { text } else { String::new() }
+}
+
+/// The text without the blank lines around it. Indentation stays: it makes code.
+fn without_blank_lines(text: &str) -> &str {
+    let first = text.len() - text.trim_start().len();
+    let line = text[..first].rfind('\n').map_or(0, |end| end + 1);
+    text[line..].trim_end()
 }
 
 /// Whether the lines after a list item add to it.
@@ -284,12 +293,37 @@ fn is_continued(after: &[&str]) -> bool {
     lazy || next.is_some_and(|next| next.starts_with([' ', '\t']))
 }
 
+/// All `entries`, each after a blank line, to stand below `before`.
+fn paragraphs<'a>(entries: &'a [String], mut before: &'a str, newline: &str) -> String {
+    let blank = newline.repeat(2);
+    let mut text = String::new();
+    for entries in entries {
+        text.push_str(&blank);
+        // Indented code would go on with a list that is right above it.
+        if entries.starts_with([' ', '\t']) && ends_with_list(before) {
+            text.push_str("<!-- -->");
+            text.push_str(&blank);
+        }
+        text.push_str(entries);
+        before = entries;
+    }
+    text
+}
+
+/// Whether text below `text` that is indented would belong to a list item.
+fn ends_with_list(text: &str) -> bool {
+    let line = text.lines().rfind(|line| line.starts_with(|at: char| !at.is_whitespace()));
+    line.is_some_and(|line| {
+        line.starts_with(['-', '*', '+']) || line.starts_with(|at: char| at.is_ascii_digit())
+    })
+}
+
 /// Take back the sections of versions that were never tagged.
 ///
 /// A merged proposal can turn out to have too low a version. Nobody can get that
 /// version, so its entries move to the section of `next`, or to `Unreleased`, and
-/// the `[Unreleased]` link starts at the last real tag. Sections of later versions
-/// that someone plans stay as they are.
+/// comparisons start at the last real tag. Sections of later versions that someone
+/// plans stay as they are.
 ///
 /// Also says whether the section has to list the commits beside these entries:
 /// when nobody wrote about the commits that came after them.
@@ -314,8 +348,8 @@ fn reopen(source: &str, untagged: &Untagged, next: &str, notes: &str) -> (String
     let entries: Vec<String> = entries.filter(|entries| !entries.is_empty()).collect();
     let mut edits = Vec::new();
     if !entries.is_empty() {
-        let moved: String =
-            entries.iter().flat_map(|entries| [newline, newline, entries]).collect();
+        let before = if described { receiver.map_or("", |own| own.body(source)) } else { notes };
+        let moved = paragraphs(&entries, before, newline);
         if let Some(receiver) = receiver {
             // Empty subheadings that are there stay empty.
             let end = if described { receiver.end } else { receiver.heading.end };
@@ -341,18 +375,23 @@ fn reopen(source: &str, untagged: &Untagged, next: &str, notes: &str) -> (String
         text = without_compare_link(&text, section.name());
     }
     let list_commits = !described && !entries.is_empty() && !notes.trim().is_empty();
-    (compare_from_tag(text, untagged), list_commits)
+    (compare_from_tag(&text, untagged), list_commits)
 }
 
-/// Let an `[Unreleased]` link that starts at an untagged version start at the tag.
-fn compare_from_tag(source: String, untagged: &Untagged) -> String {
-    match UnreleasedLink::find(&source) {
-        Some(link) if untagged.holds(&link.from[link.prefix().len()..]) => {
-            let from = format!("[{}]: {}{}...HEAD", link.name, link.url, untagged.tag);
-            replace(&source, &link.range, &from)
+/// Let comparisons that start at an untagged version start at the last tag.
+fn compare_from_tag(source: &str, untagged: &Untagged) -> String {
+    let Ok(base) = Regex::new(r"/compare/([^\d\s]*(\S+?))\.\.\.") else { return source.to_owned() };
+    let parser = Parser::new_ext(source, Options::empty());
+    let mut edits: Vec<Range<usize>> = Vec::new();
+    for (_, link) in parser.reference_definitions().iter() {
+        let Some(found) = base.captures(&source[link.span.clone()]) else { continue };
+        if untagged.holds(&found[2]) {
+            let from = found.get(1).map_or(0..0, |from| from.range());
+            edits.push(link.span.start + from.start..link.span.start + from.end);
         }
-        _ => source,
     }
+    edits.sort_by_key(|range| std::cmp::Reverse(range.start));
+    edits.iter().fold(source.to_owned(), |text, range| replace(&text, range, untagged.tag))
 }
 
 /// The commits of a release, for a section without entries.
@@ -491,6 +530,9 @@ fn update_compare_links(source: &str, version: &str, own: bool, newline: &str) -
     let Some(link) = UnreleasedLink::find(source) else { return source.to_owned() };
     let UnreleasedLink { range, name, url, from } = &link;
     let to = format!("{}{version}", link.prefix());
+    if *from == to {
+        return source.to_owned();
+    }
     let parser = Parser::new_ext(source, Options::empty());
     let own = if own && parser.reference_definitions().get(version).is_none() {
         // What stands before the link, such as the mark of a quote, goes on.
