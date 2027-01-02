@@ -14,6 +14,8 @@ fn an_anchor_stays_right_above_its_heading() {
         "<a name=\"v1.0.0\"></a><a name=\"first\"></a>",
         "<a name=\"v1.0.0\"></a>\n<a name=\"first\"></a>",
         "<a name=\"v1.0.0\"><!-- reserved --></a>",
+        "<a name=\"v1.0.0\"></a>\n",
+        "<a id='100---2026-01-01'></a>\n\n",
     ] {
         let old = format!("{anchor}\n## [v1.0.0] - 2026-01-01\n\n- First.\n");
         for start in ["", "# Changelog\n\n", "<a name=\"unreleased\"></a>\n## [Unreleased]\n\n"] {

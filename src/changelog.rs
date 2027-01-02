@@ -7,13 +7,13 @@
 
 use std::{
     ops::Range,
-    sync::LazyLock,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use regex::Regex;
 use semver::Version;
 
+#[path = "changelog_anchors.rs"]
+mod anchors;
 #[path = "changelog_blocks.rs"]
 mod blocks;
 #[path = "changelog_correction.rs"]
@@ -23,6 +23,7 @@ mod links;
 #[path = "changelog_section.rs"]
 mod section;
 
+use anchors::above_anchor;
 use blocks::{definitions, end_of_text, outer_blocks};
 pub use correction::Untagged;
 use correction::reopen;
@@ -157,44 +158,6 @@ fn date_section(source: &str, release: &Release, correction: Option<bool>) -> St
 fn line_start(source: &str, at: usize) -> usize {
     let before = source[..at].trim_end_matches([' ', '\t']);
     if before.is_empty() || before.ends_with('\n') { before.len() } else { at }
-}
-
-/// Anchors at the end of a paragraph, from the start of a line on, with the comments
-/// in and behind them. With more space in front, it is an example in a block of code.
-/// A line with only `<a name="x"/>` or `<a name="x">` would hide a heading below it.
-static ANCHORS: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    let comment = "<!--(?:[^-]|-[^-]|--[^>])*-->";
-    let inner = format!(r"(?:\s|{comment})*</a\s*>");
-    let first = format!(r"<a\s[^<>]*>[ \t]*(?:</a\s*>|{comment}{inner})");
-    let other = format!(r"(?:<a\s[^<>]*>{inner}|<a\s[^<>]*/>|{comment})");
-    Regex::new(&format!(r"(?i)(?:^|\n)( {{0,3}}{first}(?:\s*{other})*)$")).ok()
-});
-
-/// Whether one of these tags links to something. What a comment says does not count.
-fn has_link(anchors: &str) -> bool {
-    static LINK: LazyLock<Option<Regex>> =
-        LazyLock::new(|| Regex::new(r"(?is)<!--.*?-->|(<a\s(?:[^<>]*\s)?href\s*=)").ok());
-    let mut found = LINK.iter().flat_map(|link| link.captures_iter(anchors));
-    found.any(|link| link.get(1).is_some())
-}
-
-/// Some tools write `<a name="v1.2.3"></a>` right above a heading, where it has to stay.
-fn above_anchor(source: &str, at: usize) -> usize {
-    let before = source[..at].trim_end();
-    let gap = source[before.len()..].split('#').next().unwrap_or_default();
-    if !gap.trim().is_empty() || gap.matches('\n').count() != 1 {
-        return at;
-    }
-    let lines = before.split_inclusive('\n').rev().take_while(|line| !line.trim().is_empty());
-    let mut paragraph = &before[before.len() - lines.map(str::len).sum::<usize>()..];
-    while let Some(anchors) = ANCHORS.as_ref().and_then(|any| any.captures(paragraph)?.get(1)) {
-        if !has_link(anchors.as_str()) {
-            return before.len() - anchors.len();
-        }
-        // A link stays where it is, and an anchor can still follow it.
-        paragraph = anchors.as_str().split_once('\n').map_or("", |(_, rest)| rest);
-    }
-    at
 }
 
 /// Where a section for `version` goes without `Unreleased`: above the newest version

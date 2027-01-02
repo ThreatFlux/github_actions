@@ -7,7 +7,7 @@ use regex::Regex;
 use semver::Version;
 
 use super::{
-    above_anchor,
+    anchors::above_anchor,
     blocks::{definitions, end_of_text},
     line_start, replace, without_blank_lines,
 };
@@ -518,7 +518,8 @@ pub(super) fn detached(part: &str) -> String {
 
 /// Whether readers see anything of this HTML: text, or a picture.
 fn shows_something(html: &str) -> bool {
-    let (Ok(comment), Ok(tag)) = (Regex::new(r"(?s)<!--.*?(?:-->|$)"), Regex::new(r"(?s)<[^>]*>"))
+    let (Ok(comment), Ok(tag)) =
+        (Regex::new(r"(?s)<!--.*?(?:-->|$)"), Regex::new(r#"(?s)<(?:"[^"]*"|'[^']*'|[^>"'])*>"#))
     else {
         return true;
     };
