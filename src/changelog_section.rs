@@ -6,7 +6,7 @@ use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use semver::Version;
 
-use super::without_blank_lines;
+use super::{replace, without_blank_lines};
 
 /// What a heading can end with instead of a date, and what stands before that.
 const MONTH: &str = concat!(
@@ -92,6 +92,9 @@ pub(super) struct Section {
     words: String,
     /// Where these words are.
     places: Vec<Range<usize>>,
+    /// The blocks outside any other, and the comments and anchors in all of them.
+    blocks: Vec<Range<usize>>,
+    hidden: Vec<Range<usize>>,
     pub(super) html: String,
     pub(super) closed: bool,
     /// What a tag has before the version. A heading can have it too.
@@ -112,6 +115,8 @@ impl Section {
             heading,
             words: String::new(),
             places: Vec::new(),
+            blocks: Vec::new(),
+            hidden: Vec::new(),
             html: String::new(),
             closed: false,
             tag_prefix: tag_prefix.to_owned(),
@@ -133,6 +138,7 @@ impl Section {
             _ if depth == 0 => {
                 self.end = range.end;
                 if heading.is_none() {
+                    self.blocks.push(range.clone());
                     self.read_entry(event, range);
                 }
             }
@@ -150,7 +156,20 @@ impl Section {
             }
             Event::Start(Tag::Image { .. }) => self.words.push_str("[image] "),
             Event::End(TagEnd::Item | TagEnd::Paragraph) => self.words.push('\n'),
-            Event::Html(part) | Event::InlineHtml(part) => self.html.push_str(part),
+            Event::Start(Tag::HtmlBlock) => self.hidden.push(range),
+            Event::Html(part) => self.html.push_str(part),
+            Event::InlineHtml(part) => {
+                self.html.push_str(part);
+                // An anchor has two parts.
+                let last = self.hidden.last_mut().filter(|last| last.end == range.start);
+                match last {
+                    Some(last) if part.as_ref() == "</a>" => last.end = range.end,
+                    _ if part.starts_with("<!--") || part.starts_with("<a ") => {
+                        self.hidden.push(range);
+                    }
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }
@@ -269,34 +288,28 @@ impl Section {
         shows_something(&self.html) || lines.into_iter().any(|line| !nothing(line))
     }
 
-    /// Remove the lines that say there is nothing yet from a section without entries.
-    /// Comments, anchors and link definitions stay, also those between them.
+    /// Remove the blocks that say there is nothing yet from a section without entries.
+    /// Comments, anchors and link definitions in them stay, as blocks of their own.
     pub(super) fn without_nothing(&self, source: &str) -> String {
         if self.places.is_empty() || self.has_entries() {
             return source.to_owned();
         }
-        let rest = &source[self.end..];
-        let end = self.end + rest.len() - rest.trim_start_matches(['\r', '\n']).len();
-        let mut kept = source[..self.heading.end].to_owned();
-        let mut removed = false;
-        let mut start = self.heading.end;
-        for line in source[start..end].split_inclusive('\n') {
-            let is_nothing =
-                self.places.iter().any(|at| at.start < start + line.len() && start < at.end);
-            let is_empty_quote =
-                line.contains('>') && line.trim_matches(['>', ' ', '\r', '\n']).is_empty();
-            let hidden = hidden_parts(line);
-            if is_empty_quote || is_nothing && hidden.is_empty() {
-                removed = true;
-            } else if is_nothing {
-                kept.push_str(&hidden);
-                kept.push_str(&line[line.trim_end().len()..]);
-            } else if !(removed && line.trim().is_empty() && ends_with_blank_line(&kept)) {
-                kept.push_str(line);
-            }
-            start += line.len();
-        }
-        kept + &source[end..]
+        let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
+        let within = |block: &Range<usize>, part: &Range<usize>| {
+            block.start <= part.start && part.end <= block.end
+        };
+        let mut kept: Vec<_> = self.hidden.iter().cloned().chain(definitions(source)).collect();
+        kept.sort_by_key(|part| part.start);
+        let says_nothing = |block: &&Range<usize>| self.places.iter().any(|at| within(block, at));
+        self.blocks.iter().filter(says_nothing).rev().fold(source.to_owned(), |text, block| {
+            let parts = kept.iter().filter(|part| within(block, part));
+            let parts: String = parts
+                .flat_map(|part| [source[part.clone()].trim_end(), newline, newline])
+                .collect();
+            let after = &source[block.end..];
+            let gap = after.len() - after.trim_start_matches(['\r', '\n']).len();
+            replace(&text, &(block.start..block.end + gap), &parts)
+        })
     }
 
     /// Whether readers see anything in it.
@@ -380,19 +393,6 @@ fn without_date(name: &str) -> &str {
         name.get(at..)?.strip_prefix('-').and_then(date_in).map(|_| at)
     };
     status().or_else(date).map_or(name, |end| &name[..end])
-}
-
-/// The comments and anchors in a line, which readers do not see.
-fn hidden_parts(line: &str) -> String {
-    let hidden = Regex::new(r"<!--.*?-->|<a\s[^>]*>\s*</a>");
-    hidden.map_or_else(
-        |_| line.to_owned(),
-        |hidden| hidden.find_iter(line).map(|part| part.as_str()).collect(),
-    )
-}
-
-fn ends_with_blank_line(text: &str) -> bool {
-    text.lines().next_back().is_none_or(|line| line.trim().is_empty())
 }
 
 /// Whether readers see anything of this HTML: text, or a picture.

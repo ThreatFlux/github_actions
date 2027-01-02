@@ -212,8 +212,11 @@ def build(source: Path, commit: str, folder: Path, arguments: list[str]) -> dict
     shutil.copytree(source, checkout, symlinks=True)
     execute(["git", "checkout", "--quiet", "--force", "--detach", commit], checkout, environment)
     execute(["git", "clean", "--quiet", "-ffdx"], checkout, environment)
+    # These win over what the repository or the caller sets. Cargo refuses a second --target-dir.
+    target = environment["CARGO_TARGET_DIR"]
+    folders = ["--target-dir", target, "--config", f"build.build-dir={json.dumps(target)}"]
     messages = execute(
-        ["cargo", "build", "--locked", "--message-format=json-render-diagnostics", *arguments], checkout, environment)
+        ["cargo", "build", "--locked", "--message-format=json-render-diagnostics", *arguments, *folders], checkout, environment)
     return built_programs(messages)
 
 

@@ -204,9 +204,20 @@ fn a_filled_section_no_longer_says_there_is_nothing() {
     assert_eq!(
         date_release(&format!("## [1.1.0] - TBD\n\n{between}{old}"), "1.1.0", DATE, NOTES),
         format!(
-            "## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n  [#7]: https://example.com/7\n\n<!-- here -->\n\n{old}"
+            "## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n[#7]: https://example.com/7\n\n<!-- here -->\n\n{old}"
         )
     );
+    // What was hidden stays hidden.
+    for (nothing, kept) in [
+        ("- None <!--\n  a note\n  -->\n\n", "<!--\n  a note\n  -->\n\n"),
+        ("- None\n\n  <!--\n  a note\n  -->\n\n", "<!--\n  a note\n  -->\n\n"),
+        ("> None <a name=\"x\"></a>\n\n", "<a name=\"x\"></a>\n\n"),
+        ("<b>None</b>\n\n", ""),
+    ] {
+        let source = format!("## [1.1.0] - TBD\n\n{nothing}{old}");
+        let expected = format!("## [1.1.0] - 2027-01-02\n\n{LISTED}\n\n{kept}{old}");
+        assert_eq!(date_release(&source, "1.1.0", DATE, NOTES), expected);
+    }
     for kept in ["- No changes.\n- A fix.\n", "- No changes.\n\nSee the guide.\n"] {
         let source = format!("## [1.1.0] - TBD\n\n{kept}");
         assert_eq!(

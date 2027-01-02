@@ -281,16 +281,25 @@ fn main() {
     println!("cargo:rustc-env=COMMIT={}", std::env::var("GITHUB_SHA").unwrap());
 }
 """, encoding="utf-8")
-        (self.source / ".cargo").mkdir()
-        (self.source / ".cargo/config.toml").write_text(
-            f'[build]\nbuild-dir = "{self.root}/shared"\n', encoding="utf-8")
         (self.source / "src/bin/demo.rs").write_text('fn main() { println!("{}", info::COMMIT); }\n', encoding="utf-8")
         self.extra = ('[dependencies]\ninfo = { path = "info" }\n',
                       'dependencies = ["info"]\n\n[[package]]\nname = "info"\nversion = "0.1.0"\n')
         self.commits = [self.release(version) for version in ("1.2.0", "1.3.0")]
+        shared = f'"{self.root}/shared"'
+        for build in (f"--config 'build.build-dir={shared}'", f"--config 'build.target-dir={shared}'"):
+            with self.subTest(build=build):
+                status, log, runs = self.capture("--commands", "demo", f"--build={build}")
+                self.assertEqual(status, 0, log)
+                self.assertEqual([runs[side][0]["output"] for side in ("before", "after")], self.commits)
+        (self.source / ".cargo").mkdir()
+        (self.source / ".cargo/config.toml").write_text(f"[build]\nbuild-dir = {shared}\n", encoding="utf-8")
+        self.commits = [self.release(version) for version in ("1.4.0", "1.5.0")]
         status, log, runs = self.capture("--commands", "demo")
         self.assertEqual(status, 0, log)
         self.assertEqual([runs[side][0]["output"] for side in ("before", "after")], self.commits)
+        self.assertFalse((self.root / "shared").exists())
+        (self.root / "out.json").unlink()
+        self.assertEqual(self.capture("--commands", "demo", f"--build=--target-dir {shared}")[::2], (1, None))
 
     def test_a_program_shows_the_commit_it_is_built_from(self):
         (self.source / "src/bin/demo.rs").write_text("""fn main() {

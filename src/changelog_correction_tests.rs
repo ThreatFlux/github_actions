@@ -449,4 +449,12 @@ fn a_correction_replaces_a_line_that_says_there_is_nothing() {
         corrected("## [1.0.0]\n\n- A fix.\n\n## [0.2.3]\n\n- No changes.\n", CORRECTED).trim_end(),
         "## [1.0.0] - 2027-01-02\n\n- A fix."
     );
+    // Without the list, this definition would be code.
+    let source = "## [1.0.0] - TBD\n\n- None\n\n    [#7]: https://example.com/7\n\n- Nothing yet.\n\n## [0.2.3]\n\n- Fix [#7].\n";
+    assert_eq!(
+        corrected(source, CORRECTED).trim_end(),
+        format!(
+            "## [1.0.0] - 2027-01-02\n\n{CORRECTED}\n\n### Changed\n\n- Fix [#7].\n\n[#7]: https://example.com/7"
+        )
+    );
 }

@@ -269,7 +269,7 @@ not successful; it does not report an unperformed requested bump as a green skip
 | `required-workflows` | empty | Comma-separated workflow names that must pass for the target commit. |
 | `changelog-file` | empty | Changelog that gets a [dated section](#a-dated-changelog-section) for the new version. |
 | `release-pictures` | empty | Commands to [show before and after](#before-and-after-pictures) on the release pull request, one per line. Needs `create-pr`. |
-| `release-pictures-build` | empty | Extra `cargo build --locked` arguments for those programs. |
+| `release-pictures-build` | empty | Extra `cargo build --locked` arguments for those programs, without `--target-dir`. |
 | `release-pictures-packages` | empty | Space-separated Ubuntu packages that this build needs on top of the runner image. |
 | `dispatch-workflows` | empty | Comma-separated workflow files to dispatch on the new tag. |
 | `dispatch-version-workflow` | empty | The one of those workflow files that takes the released version as a `version` input. |
