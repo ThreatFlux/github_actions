@@ -1,0 +1,54 @@
+name: Reusable Vendored Crates
+
+# Called on a schedule by a repository that carries a vendored copy of a crate.
+# It compares .github/vendored-crates.toml with crates.io and keeps one issue
+# per crate, opened only when the newest stable release has everything that the
+# copy was made for.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Compare vendored crates with upstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # Keeps the one issue per vendored crate.
+    concurrency:
+      group: vendored-crates-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repository
+          persist-credentials: false
+      - name: Checkout the check at the workflow ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || 'ThreatFlux/github_actions' }}
+          ref: ${{ job.workflow_sha }}
+          path: check
+          persist-credentials: false
+      - name: Set up a Python that reads TOML 1.1, as Cargo does
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15.3'
+      - name: Compare each record with crates.io
+        id: compare
+        run: python3 -I check/scripts/vendored_crates.py check --root repository --results "$RUNNER_TEMP/vendored.json"
+      # A branch can hold an unmerged record, so only the default branch may write issues.
+      - name: Open, update or close the issues
+        if: >-
+          !cancelled() && steps.compare.outputs.compared == 'true' &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch || 'main')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -I check/scripts/vendored_crates.py notify
+          --repository "$GITHUB_REPOSITORY" --results "$RUNNER_TEMP/vendored.json"

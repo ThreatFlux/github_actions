@@ -20,6 +20,7 @@ A Rust CLI and a container action that keep GitHub Actions and cargo dependencie
 - [Release flow](#release-flow)
 - [Reusable Auto Release Workflow](#reusable-auto-release-workflow)
 - [Reusable Crate Chain Workflow](#reusable-crate-chain-workflow)
+- [Reusable Vendored Crates Workflow](#reusable-vendored-crates-workflow)
 - [Migrating to the Unified Action](#migrating-to-the-unified-action)
 - [Development](#development)
 - [Security](#security)
@@ -1007,6 +1008,13 @@ was created by mistake, then re-run.
 repository to new versions of the ThreatFlux crates it uses once they are live on
 crates.io. [docs/CRATE_CHAIN.md](docs/CRATE_CHAIN.md) has its inputs, an example,
 and the update order it belongs to.
+
+## Reusable Vendored Crates Workflow
+
+[`reusable-vendored-crates.yml`](.github/workflows/reusable-vendored-crates.yml)
+opens an issue when a crate that a repository vendors can go back to its
+upstream release. [docs/VENDORED_CRATES.md](docs/VENDORED_CRATES.md) has the
+record it reads and an example.
 
 ## Migrating to the Unified Action
 
